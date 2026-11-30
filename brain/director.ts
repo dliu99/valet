@@ -139,6 +139,25 @@ export function readGoal(answers: Answers, skills: readonly Skill[], weights?: R
 	return { ...top, skill, amount };
 }
 
+export interface GatedReading extends GoalReading {
+	/** Whether the gate lets the top choice run. */
+	acts: boolean;
+	/** The choice probabilities after prompts.json's weights; null when none apply. The raw ones stay in the answers. */
+	weighted: Record<string, number> | null;
+}
+
+/**
+ * The one choice gate, called by runGoal and by brain/eval.ts: prompts.json's weights (only when `weights.model` is
+ * `model`, the decider's DecisionModel id), renormalised, then the top choice runs if at least `gate.sure` likely and
+ * `gate.margin` ahead of the next.
+ */
+export function gatedChoice(answers: Answers, skills: readonly Skill[], prompts: Pick<Prompts, "weights">, model: string, gate: Gate = GATE): GatedReading {
+	const weights = prompts.weights?.model === model ? prompts.weights.skills : undefined;
+	const reading = readGoal(answers, skills, weights);
+	const choice = answers[CHOICE_ID];
+	return { ...reading, acts: reading.p >= gate.sure && reading.margin >= gate.margin, weighted: weights && choice?.type === "choice" ? weighted(choice.probabilities ?? {}, weights) : null };
+}
+
 export interface SkillRun {
 	result: SkillResult;
 	log: string[];
@@ -171,7 +190,6 @@ export interface Helpers {
 
 export async function runGoal(goal: Goal, deps: ProgramDeps, signal: AbortSignal, skills: readonly Skill[] = SKILLS, scratch: Scratch = {}, more: Helpers = {}): Promise<GoalReport> {
 	const words = more.prompts?.() ?? { texts: {}, history: [] };
-	const weights = words.weights?.model === deps.model.id ? words.weights.skills : undefined;
 	const gate = more.gate ?? GATE;
 	const names = skills.map((k) => k.name);
 	const clash = names.find((n, i) => isEnd(n) || names.indexOf(n) !== i);
@@ -268,7 +286,7 @@ export async function runGoal(goal: Goal, deps: ProgramDeps, signal: AbortSignal
 	}
 	for (n = 1; n <= max; n++) {
 		if (signal.aborted) return end("interrupted", "stopped from outside");
-		let reading: GoalReading | undefined;
+		let reading: GatedReading | undefined;
 		let only = false;
 		try {
 			const t0 = performance.now();
@@ -280,7 +298,7 @@ export async function runGoal(goal: Goal, deps: ProgramDeps, signal: AbortSignal
 			const offered = applyPrompts(readySkills(skills, facts), words);
 			decided = look.frames.wrist;
 			if (offered.length === 1 && !offered[0]!.amount) {
-				reading = { choice: offered[0]!.name, p: 1, margin: 1, skill: offered[0]! };
+				reading = { choice: offered[0]!.name, p: 1, margin: 1, skill: offered[0]!, acts: true, weighted: null };
 				only = true;
 			} else await deps.model.decide(compileGoal(goal, offered, { arm, frame: look.frames.wrist, held: scratch.held, facts, recent, view: deps.view }, currentTexts(skills, words).choice), {
 				role: "step",
@@ -288,8 +306,8 @@ export async function runGoal(goal: Goal, deps: ProgramDeps, signal: AbortSignal
 				tick: n,
 				facts: { arm, recent, framesMs },
 				plan: (a): DecisionPlan => {
-					reading = readGoal(a, offered, weights);
-					return { reading: { action: reading.choice, p: reading.p }, motion: null, step: amountText(reading.skill, reading.amount) };
+					reading = gatedChoice(a, offered, words, deps.model.id, gate);
+					return { reading: { action: reading.choice, p: reading.p, ...(reading.weighted ? { weighted: reading.weighted } : {}) }, motion: null, step: amountText(reading.skill, reading.amount) };
 				},
 			});
 		} catch (e) {
@@ -298,7 +316,7 @@ export async function runGoal(goal: Goal, deps: ProgramDeps, signal: AbortSignal
 		const { choice, p, skill, amount } = reading!;
 		const how = amount !== undefined ? { amount } : {};
 
-		if (p < gate.sure || reading!.margin < gate.margin) {
+		if (!reading!.acts) {
 			await record(n, { skill: choice, ...how, p, ok: false, why: "unsure; ran nothing", ms: 0 });
 			if (++unsure >= UNSURE_HANDBACK) {
 				const r = await handback("unsure", `the decider was unsure ${unsure} steps in a row (last: ${choice} at p ${p.toFixed(2)})`);

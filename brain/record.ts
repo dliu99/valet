@@ -255,7 +255,8 @@ export function fileSink(path: string): Sink {
 
 /** What the caller made of the answers, kept with the decision. */
 export interface DecisionPlan {
-	reading: { action: string; p: number };
+	/** p is after prompts.json's weights when `weighted` (the weighted probabilities) is there; the raw ones are the answers'. */
+	reading: { action: string; p: number; weighted?: Record<string, number> };
 	motion: Motion | null;
 	step: string | null;
 }

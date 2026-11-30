@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Skill } from "./skills.ts";
 
@@ -63,6 +63,25 @@ export function applyPrompts(skills: readonly Skill[], p: Prompts): Skill[] {
 		says: p.texts[k.name] ?? k.says,
 		...(k.amount ? { amount: { ...k.amount, says: p.texts[`${k.name}.amount`] ?? k.amount.says } } : {}),
 	}));
+}
+
+/** Offline only (brain/eval.ts, a person): applies edits to known targets and saves prompts.json; returns why each refused one was. */
+export function savePromptEdits(runsDir: string, skills: readonly Skill[], edits: readonly Omit<PromptEdit, "at" | "was">[]): string[] {
+	const p = readPrompts(runsDir);
+	const now = currentTexts(skills, p);
+	const refused: string[] = [];
+	for (const e of edits) {
+		const text = e.text?.trim() ?? "";
+		if (!(e.target in now)) refused.push(`${e.target}: no such target (targets: ${Object.keys(now).join(", ")})`);
+		else if (!text || text.length > MAX_TEXT) refused.push(`${e.target}: the text must be 1 to ${MAX_TEXT} characters`);
+		else {
+			p.history.push({ ...e, text, at: Date.now(), was: now[e.target] });
+			p.texts[e.target] = text;
+			now[e.target] = text;
+		}
+	}
+	writeFileSync(join(runsDir, FILE), `${JSON.stringify(p, null, 1)}\n`);
+	return refused;
 }
 
 /**

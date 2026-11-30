@@ -20,6 +20,7 @@ export function systemOne(opts: SystemOneOptions): DecisionModel {
 	return {
 		id: opts.id,
 		caps: { maxSide: opts.maxSide ?? 640 },
+		wire: (req) => wireRequest(opts.model, req),
 		async decide(req, ctx) {
 			const request = wireRequest(opts.model, req);
 			const headers: Record<string, string> = { "Content-Type": "application/json", ...IMAGE_OPT_IN };

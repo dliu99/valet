@@ -6,7 +6,7 @@ import { createRegistry, type ConversationId } from "@earendil-works/pi-durable"
 import { armClient, type ArmClient } from "./arm.ts";
 import { DECIDER_KINDS, loadConfig, loadEnv, type Config, type DeciderKind } from "./config.ts";
 import { makeDecider } from "./decision.ts";
-import { runGoal, runSkill, type Exit } from "./director.ts";
+import { runGoal, runSkill, thresholdsFor, type Exit } from "./director.ts";
 import { overseerExtension, startOverseer } from "./overseer.ts";
 import type { ProgramDeps } from "./program.ts";
 import { readPrompts } from "./prompts.ts";
@@ -100,7 +100,7 @@ async function doGoal(text: string | undefined, what: string | undefined, stepsA
 		void follow(store, id);
 		const recorder = new Recorder(store.framesDir, conversationSink(store, id));
 		const overseer = claude ? await startOverseer(store, id, claude, recorder) : undefined;
-		const helpers = { prompts: () => readPrompts(config.runsDir), ...(overseer ? { overseer } : {}) };
+		const helpers = { prompts: () => readPrompts(config.runsDir, decider.id), thresholds: thresholdsFor(config.runsDir, decider.id), ...(overseer ? { overseer } : {}) };
 		const report = await runGoal({ text, what, ...(steps ? { steps } : {}) }, { arm, model: recorded(decider, recorder), recorder, view: config.viewpoints.wrist }, stopOnCtrlC(), SKILLS, {}, helpers);
 		await updateRun(store, id, (r) => Object.assign(r, { status: RUN_STATUS[report.exit], endedAt: Date.now(), summary: `${report.exit}: ${report.reason}` }));
 		console.log(`run #${id}: ${report.exit}: ${report.reason}`);

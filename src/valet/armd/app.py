@@ -14,12 +14,12 @@ from PIL import Image
 from .errors import ArmdError
 from .fake import DEFAULT_BOX, FakeArm
 from .fakecam import FakeCameras
-from .frames import JPEG_QUALITY, Cameras, FileCameras, NoFrame, encode, fresh_capture, fresh_frames, turned
+from .frames import Cameras, FileCameras, NoFrame, encode, fresh_capture, fresh_frames, turned
 from .guard import Clock, Guard, Servos
 from .kinematics import GRIPPER, MOTORS, ROLL, URDF_PATH, Kinematics
 from .motion import Mover
 from .poses import PoseBook
-from .segment import DEFAULT_SIZE, SIZES, Segmenter, best, describe, edge_band, outline
+from .segment import DEFAULT_SIZE, SIZES, Segmenter, describe, edge_band
 from .settings import Settings
 
 POSES_FILE = Path("runs/armd/poses.json")
@@ -128,8 +128,7 @@ class Armd:
     def segment(self, body: dict) -> dict:
         """SAM 3 on the current frame of one camera (upright, as /frames serves it), or on `image` (a base64 JPEG
         or PNG, such as a recorded upright frame, with the `wrist_roll_deg` it was turned upright at so the
-        corners the turn filled count as edge), best mask per prompt. With `overlay`, also the frame with the
-        first prompt's mask outlined. Runs beside motion, never inside it: it reads the joints once, for the
+        corners the turn filled count as edge), best mask per prompt. Runs beside motion, never inside it: it reads the joints once, for the
         wrist's upright turn."""
         prompts, cam = body.get("prompts"), body.get("cam", "wrist")
         size, max_side, given = body.get("size", DEFAULT_SIZE), body.get("max_side"), body.get("image")
@@ -167,16 +166,10 @@ class Armd:
         prompts = list(dict.fromkeys(prompts))
         found, timing = self.segmenter.segment(image, prompts, size)
         band = edge_band(sensor)
-        out = {"size": size, **timing, "results": {p: describe(found.get(p, []), band, bool(body.get("mask"))) for p in prompts}}
-        mark = best(found.get(prompts[0], []))
-        if body.get("overlay") and mark is not None:
-            buf = io.BytesIO()
-            outline(image, mark.mask).save(buf, "JPEG", quality=JPEG_QUALITY)
-            data = buf.getvalue()
-            out["overlay"] = {**frame, "sha256": hashlib.sha256(data).hexdigest(), "data_b64": base64.b64encode(data).decode("ascii")}
         if not body.get("frame"):
             frame = {k: v for k, v in frame.items() if k != "data_b64"}
-        return {"frame": frame, **out}
+        return {"frame": frame, "size": size, **timing,
+                "results": {p: describe(found.get(p, []), band, bool(body.get("mask"))) for p in prompts}}
 
     def pose_book(self) -> dict:
         return self.poses.as_json()

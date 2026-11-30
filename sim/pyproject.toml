@@ -10,9 +10,6 @@ dependencies = [
     "pillow>=11",
 ]
 
-[project.scripts]
-valet-sim = "valet_sim.server:main"
-
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"

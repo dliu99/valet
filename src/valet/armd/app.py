@@ -29,7 +29,7 @@ BOX_FIELDS = ("x", "y", "w", "d", "h")
 
 class Armd:
     def __init__(self, settings: Settings, servos: Servos, cameras: Cameras, kind: str, poses_path: Path,
-                 clock: Clock | None = None, fake: FakeArm | None = None):
+                 clock: Clock | None = None, fake: FakeArm | None = None, sim=None):
         self.settings = settings
         self.kind = kind
         self.kin = Kinematics()
@@ -39,6 +39,7 @@ class Armd:
         self._locator = None
         self.cameras = cameras
         self.fake = fake
+        self.sim = sim
         self.segmenter = Segmenter()
         self._motion = threading.Lock()
 
@@ -139,17 +140,42 @@ class Armd:
             capture, now = fresh_capture(self.cameras, cam)
         except NoFrame as e:
             raise ArmdError(503, "no_frame", f"no {cam} frame: {e}") from None
-        roll = float(self.guard.read().q[ROLL])
+        q = self.guard.read().q
+        roll = float(q[ROLL])
         frame = encode(cam, capture, now, max_side, roll)
         image = Image.open(io.BytesIO(base64.b64decode(frame["data_b64"]))).convert("RGB")
         sensor = np.asarray(turned(cam, Image.new("L", capture.image.size, 255), max_side, roll)) > 127
         prompts = list(dict.fromkeys(prompts))
-        found, timing = self.segmenter.segment(image, prompts, size)
+        if self.sim is not None:
+            t0 = time.monotonic()
+            found = self.sim.segment(cam, prompts, lambda raw: turned(cam, raw, max_side, roll))
+            timing = {"ms": round((time.monotonic() - t0) * 1000.0), "segmenter": "sim"}
+        else:
+            found, timing = self.segmenter.segment(image, prompts, size)
         band = edge_band(sensor)
         if not body.get("frame"):
             del frame["data_b64"]
-        return {"frame": frame, "size": size, **timing,
-                "results": {p: describe(found.get(p, []), band, bool(body.get("mask"))) for p in prompts}}
+        results = {p: describe(found.get(p, []), band, bool(body.get("mask"))) for p in prompts}
+        if cam == "wrist":
+            for p, r in results.items():
+                if r["found"] and r["whole"]:
+                    r["fit"] = self._fit(q, found[p][0].mask, r["centroid"], self.sim.occluders(p) if self.sim else None)
+        return {"frame": frame, "size": size, **timing, "results": results}
+
+    def _fit(self, q: np.ndarray, mask: np.ndarray, centroid: dict, hidden: np.ndarray | None) -> dict | None:
+        """The upright box that best explains a whole wrist mask (fit.py), started where the mask's middle meets the
+        plane 2.5 cm up. Null when that ray misses the table."""
+        from .fit import fit_box
+
+        if self._locator is None:
+            self._locator = self._new_locator()
+        h, w = mask.shape
+        start = self._locator.locate(q, centroid["u"], centroid["v"], w / h, 0.025)
+        if not start["hit"]:
+            return None
+        t0 = time.monotonic()
+        fit = fit_box(self._locator, q, mask, np.array(start["xyz_m"][:2]), hidden)
+        return fit and {**fit, "ms": round((time.monotonic() - t0) * 1000.0)}
 
     def pose_book(self) -> dict:
         return self.poses.as_json()
@@ -171,6 +197,33 @@ class Armd:
             self.mover.forget_grip()
         return fake.truth()
 
+    # The sim's grading routes: a benchmark harness resets episodes and scores them; no decider or skill reads them.
+
+    def sim_reset(self, seed: object) -> dict:
+        sim = self._sim()
+        if isinstance(seed, bool) or not isinstance(seed, int):
+            raise ArmdError(400, "bad_request", "body is {seed: int}, a benchmark episode")
+        self.guard.interrupt("sim reset")
+        with self._motion:
+            self.guard.relax("sim reset")
+            out = sim.reset(seed)
+            self.guard.hold()
+            self.mover.forget_grip()
+        return out
+
+    def sim_truth(self, image: bool) -> dict:
+        return self._sim().truth(image)
+
+    def sim_score(self) -> dict:
+        return self._sim().score()
+
+    def sim_settle(self, seconds: object) -> dict:
+        sim = self._sim()
+        if isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or not 0 <= seconds <= 10:
+            raise ArmdError(400, "bad_request", "seconds is a number from 0 to 10")
+        with self._motion:
+            return sim.settle(float(seconds))
+
     def close(self) -> None:
         close = getattr(self.guard.servos, "close", None)
         if close:
@@ -180,6 +233,11 @@ class Armd:
         if self.fake is None:
             raise ArmdError(404, "not_found", "fake mode only")
         return self.fake
+
+    def _sim(self):
+        if self.sim is None:
+            raise ArmdError(404, "not_found", "sim mode only")
+        return self.sim
 
 
 def open_fake(settings: Settings, clock: Clock | None = None, poses_path: Path = FAKE_POSES_FILE) -> Armd:
@@ -191,15 +249,12 @@ def open_fake(settings: Settings, clock: Clock | None = None, poses_path: Path =
     return Armd(settings, arm, FakeCameras(kin, arm), "fake", poses_path, clock=clock, fake=arm)
 
 
-def open_sim(settings: Settings, clock: Clock | None = None, poses_path: Path = SIM_POSES_FILE, spec=None) -> Armd:
-    from .guard import RealClock
-    from .sim import SimSpec, open_world
-    from .simscene import SceneSpec
+def open_sim(settings: Settings, seed: int = 0, realtime: bool = False, poses_path: Path = SIM_POSES_FILE) -> Armd:
+    """valet_sim's benchmark scene at episode `seed`. Its table is at z = 0, whatever valet.toml says of the real one."""
+    from .sim import open_world
 
-    clock = clock or RealClock()
-    spec = spec or SimSpec(scene=SceneSpec(table_z=settings.table_z))
-    _, arm, cameras = open_world(spec, clock, Kinematics())
-    return Armd(settings, arm, cameras, "sim", poses_path, clock=clock, fake=arm)
+    servos, cameras, clock, bench = open_world(seed, realtime, Kinematics())
+    return Armd(replace(settings, table_z=0.0), servos, cameras, "sim", poses_path, clock=clock, sim=bench)
 
 
 def open_so101(settings: Settings, poses_path: Path = POSES_FILE) -> Armd:

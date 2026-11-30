@@ -6,10 +6,12 @@ speed limit, as a real STS3215 does, and the servos are softer than Menagerie's 
 
 from __future__ import annotations
 
+import math
 import queue
 import threading
 import time
 from dataclasses import dataclass, field, replace
+from functools import lru_cache
 from typing import Callable
 
 import numpy as np
@@ -26,7 +28,9 @@ CURRENT_FILTER_S = 0.08
 @dataclass(frozen=True)
 class ServoModel:
     """Menagerie's kp 998 tracks within 0.03 deg but pulls 1.6-2.7 A on every goal step; the real arm read
-    0.1-0.25 A moving at 8-25 deg/s, and kp 80 reads 0.4 A at 30 deg/s and 0.6 A at 60."""
+    0.1-0.25 A moving at 8-25 deg/s. Current is the torque beyond the joint's damping: that damping stands for the
+    motor's back-EMF, which costs no current, and counting it read 0.7 A on a freely closing jaw, so armd's 0.9 A
+    grip stop tripped at first touch instead of on a squeeze."""
 
     kp: float = 80.0
     kv: float = 1.5
@@ -71,6 +75,8 @@ class Sim:
         self.qadr = np.array([m.jnt_qposadr[j] for j in jid])
         self.range = np.degrees(m.jnt_range[jid])
         self.act = np.array([mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_ACTUATOR, j) for j in MOTORS])
+        self.dadr = np.array([m.jnt_dofadr[j] for j in jid])
+        self.damping = m.dof_damping[self.dadr].copy()
         for a in self.act:
             m.actuator_gainprm[a, 0] = spec.servo.kp
             m.actuator_biasprm[a, 1:3] = [-spec.servo.kp, -spec.servo.kv]
@@ -80,16 +86,20 @@ class Sim:
         self.box_qadr = m.jnt_qposadr[mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_JOINT, "box")]
         self.target_geom = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_GEOM, "target")
         self.jaws = {mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, b) for b in ("gripper", "moving_jaw_so101_v1")}
+        self.robot_geoms = np.array([g for g in range(m.ngeom) if m.geom_bodyid[g] not in (0, self.box_body)])
         self.rng = np.random.default_rng(spec.seed)
         self.renderer = _RenderThread(self, spec.image_size)
         self.reset(spec.scene.box, spec.scene.target_xy)
 
-    def reset(self, box: BoxSpec | None = None, target_xy: tuple[float, float] | None = None) -> None:
+    def reset(self, box: BoxSpec | None = None, target_xy: tuple[float, float] | None = None, seed: int | None = None) -> None:
+        """A fresh episode in the same model. `seed` restarts the camera noise, so an episode's frames repeat."""
         with self.lock:
             m, d = self.model, self.data
             box = box or self.spec.scene.box
+            self._resize_box(box)
             mujoco.mj_resetData(m, d)
-            m.geom_size[self.box_geom] = [box.w / 2, box.d / 2, box.h / 2]
+            if seed is not None:
+                self.rng = np.random.default_rng(seed)
             yaw = np.radians(box.yaw_deg)
             d.qpos[self.box_qadr:self.box_qadr + 7] = [box.x, box.y, box.h / 2, np.cos(yaw / 2), 0, 0, np.sin(yaw / 2)]
             if target_xy is not None and self.target_geom >= 0:
@@ -105,9 +115,33 @@ class Sim:
             mujoco.mj_forward(m, d)
             self._t0 = self.clock() if self.clock else 0.0
 
+    def _resize_box(self, box: BoxSpec) -> None:
+        """Gives the compiled box another size, mass and friction, with the collision bounds and inertia that
+        compiling the scene afresh would give: a box larger than its compiled bounds would pass through the jaws."""
+        m = self.model
+        half = np.array([box.w, box.d, box.h]) / 2
+        m.geom_size[self.box_geom] = half
+        m.geom_rbound[self.box_geom] = float(np.linalg.norm(half))
+        m.geom_aabb[self.box_geom] = [0.0, 0.0, 0.0, *half]
+        m.geom_friction[self.box_geom][0] = box.friction
+        m.body_mass[self.box_body] = box.mass_kg
+        hx, hy, hz = half ** 2
+        m.body_inertia[self.box_body] = box.mass_kg / 3 * np.array([hy + hz, hx + hz, hx + hy])
+        mujoco.mj_setConst(m, self.data)
+
     def step(self, seconds: float) -> None:
         with self.lock:
             self._run_until(self.data.time + seconds)
+
+    def advance_to(self, t: float) -> None:
+        """Steps the physics until simulated time reaches `t` (within one timestep)."""
+        with self.lock:
+            self._run_until(t)
+
+    def now(self) -> float:
+        with self.lock:
+            self.sync()
+            return float(self.data.time)
 
     def sync(self) -> None:
         if self.clock is None:
@@ -141,18 +175,29 @@ class Sim:
             self.sync()
             return dict(zip(MOTORS, (float(v) for v in np.degrees(self.data.qpos[self.qadr]))))
 
+    def torque_on(self) -> bool:
+        return not (self.model.opt.disableflags & int(mujoco.mjtDisableBit.mjDSBL_ACTUATION))
+
+    def amps(self) -> dict[str, float]:
+        with self.lock:
+            self.sync()
+            return dict(zip(MOTORS, (float(a) for a in self._amps())))
+
+    def _amps(self) -> np.ndarray:
+        if not self.torque_on():
+            return np.zeros(len(MOTORS))
+        return self.spec.servo.idle_amps + self.spec.servo.amps_per_nm * self.torque_avg
+
     def state(self) -> dict:
         with self.lock:
             self.sync()
             d = self.data
-            torque_on = not (self.model.opt.disableflags & int(mujoco.mjtDisableBit.mjDSBL_ACTUATION))
-            amps = self.spec.servo.idle_amps + self.spec.servo.amps_per_nm * self.torque_avg if torque_on else np.zeros(len(MOTORS))
             return {
                 "t": round(float(d.time), 3),
                 "joints": {j: round(float(v), 2) for j, v in zip(MOTORS, np.degrees(d.qpos[self.qadr]))},
                 "goals": {j: round(float(v), 2) for j, v in zip(MOTORS, np.degrees(self.goal))},
-                "amps": {j: round(float(a), 3) for j, a in zip(MOTORS, amps)},
-                "torque": torque_on,
+                "amps": {j: round(float(a), 3) for j, a in zip(MOTORS, self._amps())},
+                "torque": self.torque_on(),
                 "grasp_point": [round(float(v), 4) for v in d.site_xpos[self.site]],
             }
 
@@ -162,23 +207,45 @@ class Sim:
             self.sync()
             d = self.data
             pos = d.xpos[self.box_body]
-            up = d.xmat[self.box_body].reshape(3, 3)[:, 2]
+            rot = d.xmat[self.box_body].reshape(3, 3)
+            up = rot[:, 2]
             touching = self._box_touches()
             target = self.model.geom_pos[self.target_geom][:2] if self.target_geom >= 0 else None
             return {
                 "box": {"x": round(float(pos[0]), 4), "y": round(float(pos[1]), 4), "z": round(float(pos[2]), 4),
+                        "yaw_deg": round(math.degrees(math.atan2(float(rot[1, 0]), float(rot[0, 0]))), 1),
                         "tilt_deg": round(float(np.degrees(np.arccos(np.clip(abs(up[2]), 0, 1)))), 1),
                         "w": self.box.w, "d": self.box.d, "h": self.box.h},
                 "held": bool(self.jaws <= touching and self._bottom_m() > 0.003),
                 "touching_jaws": bool(self.jaws & touching),
                 "lifted_m": round(self.lifted_m, 4),
                 "target": None if target is None else [round(float(v), 4) for v in target],
+                "target_size_m": self.spec.scene.target_size_m,
             }
 
     def frame(self, cam: str = "wrist") -> Image.Image:
         """The upright frame: for the wrist camera, what the real pipeline delivers after turning the raw image."""
         image = Image.fromarray(self.renderer.render(CAMERAS[cam]))
         return develop(image, self.spec.optics, self.rng) if cam == "wrist" else image
+
+    def masks(self, cam: str = "wrist") -> dict[str, np.ndarray]:
+        """The box's, the target square's and the arm's own visible pixels in the frame `frame(cam)` delivers, from
+        MuJoCo's segmentation render put through the same lens. A perfect segmenter's answer: what SAM 3 approximates
+        on the real arm, never pose truth."""
+        seg = self.renderer.render(CAMERAS[cam], segmentation=True)
+        ids, kinds = seg[..., 0], seg[..., 1]
+        if cam == "wrist" and self.spec.optics.barrel_k1:
+            sy, sx = barrel_map(*ids.shape, self.spec.optics.barrel_k1)
+            ids, kinds = ids[sy, sx], kinds[sy, sx]
+        geom = int(mujoco.mjtObj.mjOBJ_GEOM)
+        out = {name: (kinds == geom) & (ids == g) if g >= 0 else np.zeros(ids.shape, bool)
+               for name, g in (("box", self.box_geom), ("target", self.target_geom))}
+        out["robot"] = (kinds == geom) & np.isin(ids, self.robot_geoms)
+        return out
+
+    def image_boxes(self, cam: str = "wrist") -> dict:
+        """Where the box and the target square show in `frame(cam)`: bounding boxes in 0..1, None when out of sight."""
+        return {name: mask_box(m) for name, m in self.masks(cam).items() if name != "robot"}
 
     def grasp_point(self) -> np.ndarray:
         with self.lock:
@@ -194,7 +261,8 @@ class Sim:
             ctrl = d.ctrl[self.act]
             d.ctrl[self.act] = ctrl + np.clip(self.goal - ctrl, -max_step, max_step)
             mujoco.mj_step(m, d)
-            self.torque_avg += alpha * (np.abs(d.actuator_force[self.act]) - self.torque_avg)
+            load = d.actuator_force[self.act] - self.damping * d.qvel[self.dadr]
+            self.torque_avg += alpha * (np.abs(load) - self.torque_avg)
             if self.jaws <= self._box_touches():
                 self.lifted_m = max(self.lifted_m, self._bottom_m())
 
@@ -219,9 +287,9 @@ class _RenderThread:
         self.jobs: queue.Queue = queue.Queue()
         threading.Thread(target=self._serve, daemon=True, name="valet-sim-render").start()
 
-    def render(self, camera: str) -> np.ndarray:
+    def render(self, camera: str, segmentation: bool = False) -> np.ndarray:
         done: queue.Queue = queue.Queue(maxsize=1)
-        self.jobs.put((camera, done))
+        self.jobs.put((camera, segmentation, done))
         ok, out = done.get(timeout=10)
         if not ok:
             raise RuntimeError(f"render failed: {out}")
@@ -231,24 +299,48 @@ class _RenderThread:
         w, h = self.size
         renderer = mujoco.Renderer(self.sim.model, h, w)
         while True:
-            camera, done = self.jobs.get()
+            camera, segmentation, done = self.jobs.get()
             try:
+                if segmentation:
+                    renderer.enable_segmentation_rendering()
                 with self.sim.lock:
                     self.sim.sync()
                     renderer.update_scene(self.sim.data, camera=camera)
                 done.put((True, renderer.render().copy()))
             except Exception as e:
                 done.put((False, f"{type(e).__name__}: {e}"))
+            finally:
+                if segmentation:
+                    renderer.disable_segmentation_rendering()
+
+
+def mask_box(mask: np.ndarray) -> dict | None:
+    """A mask's bounding box in 0..1 of its frame, and which frame edges it reaches; None when it is empty."""
+    ys, xs = np.nonzero(mask)
+    if not len(xs):
+        return None
+    h, w = mask.shape
+    x0, x1, y0, y1 = int(xs.min()), int(xs.max()), int(ys.min()), int(ys.max())
+    touches = [side for side, at in (("left", x0 == 0), ("right", x1 == w - 1), ("top", y0 == 0), ("bottom", y1 == h - 1)) if at]
+    return {"left": round(x0 / w, 4), "top": round(y0 / h, 4), "right": round((x1 + 1) / w, 4),
+            "bottom": round((y1 + 1) / h, 4), "area": round(len(xs) / (w * h), 5), "touches": touches}
+
+
+@lru_cache(maxsize=4)
+def barrel_map(h: int, w: int, k1: float) -> tuple[np.ndarray, np.ndarray]:
+    """For each pixel of the distorted frame, the row and column of the rendered one it shows."""
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    nx, ny = (xx - w / 2) / (w / 2), (yy - h / 2) / (w / 2)
+    scale = 1.0 + k1 * (nx * nx + ny * ny)
+    return (np.clip(ny * scale * (w / 2) + h / 2, 0, h - 1).astype(int), np.clip(nx * scale * (w / 2) + w / 2, 0, w - 1).astype(int))
 
 
 def develop(image: Image.Image, optics: Optics, rng: np.random.Generator) -> Image.Image:
     a = np.asarray(image, np.float32) / 255.0
     h, w = a.shape[:2]
     if optics.barrel_k1:
-        yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
-        nx, ny = (xx - w / 2) / (w / 2), (yy - h / 2) / (w / 2)
-        scale = 1.0 + optics.barrel_k1 * (nx * nx + ny * ny)
-        a = a[np.clip(ny * scale * (w / 2) + h / 2, 0, h - 1).astype(int), np.clip(nx * scale * (w / 2) + w / 2, 0, w - 1).astype(int)]
+        sy, sx = barrel_map(h, w, optics.barrel_k1)
+        a = a[sy, sx]
     if optics.vignette:
         yy, xx = np.mgrid[0:h, 0:w]
         a = a * (1.0 - optics.vignette * (((xx - w / 2) / (w / 2)) ** 2 + ((yy - h / 2) / (w / 2)) ** 2))[..., None]

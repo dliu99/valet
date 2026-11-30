@@ -271,7 +271,7 @@ export async function runGoal(goal: Goal, deps: ProgramDeps, signal: AbortSignal
 		return null;
 	};
 	/**
-	 * Jev stopped short of the goal: Claude looks, may rewrite Jev's words, and may name the step to take instead of
+	 * Jev stopped short of the goal: Claude looks and may name the step to take instead of
 	 * stopping. Code runs that step if its precondition holds, at most MAX_REPLANS times a goal.
 	 */
 	const handback = async (exit: Exit, reason: string): Promise<GoalReport | null> => {

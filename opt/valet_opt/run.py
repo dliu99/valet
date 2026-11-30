@@ -16,6 +16,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .adapter import ErrorWeightedSelector, WordsAdapter, templates, total_chars
+from . import evalcli
 from .evalcli import AUTO, HAND, ROOT, Decider, Ledger, amount_levels, current_texts, paired, read_items, run_eval
 
 
@@ -44,12 +45,13 @@ console.log(JSON.stringify({ skip, only }));"""
     return doc["decider"], set(d["skip"]), set(d["only"])
 
 
-def reflection_lm(model: str, base: str | None):
+def reflection_lm(model: str, base: str | None, max_tokens: int, extra: dict | None):
     from gepa.lm import LM
 
+    kw = {"extra_body": extra} if extra else {}
     if base:  # an OpenAI-compatible server, e.g. Ollama's /v1
-        return LM(model, max_tokens=2000, api_base=base, api_key="local")
-    return LM(model, max_tokens=2000)
+        return LM(model, max_tokens=max_tokens, api_base=base, api_key="local", **kw)
+    return LM(model, max_tokens=max_tokens, **kw)
 
 
 def report_on(decider: Decider, diff: dict[str, str], select_ids: set[str], ledger: Ledger, width: int, repeat: int) -> dict:
@@ -74,6 +76,8 @@ def main() -> None:
     ap.add_argument("--chat")
     ap.add_argument("--reflection", default="anthropic/claude-haiku-5-5")
     ap.add_argument("--reflection-base", help="api_base of an OpenAI-compatible reflection server (Ollama: http://127.0.0.1:11434/v1)")
+    ap.add_argument("--reflection-max-tokens", type=int, default=2000, help="more for a model that thinks before it answers")
+    ap.add_argument("--reflection-extra", help='JSON added to each reflection request body; Ollama thinking models: \'{"think": false}\', or they spend max_tokens thinking and answer nothing')
     ap.add_argument("--no-images", action="store_true", help="for a reflection LM that cannot see: leave the wrist frames out")
     ap.add_argument("--budget", type=int, default=600, help="GEPA max_metric_calls")
     ap.add_argument("--minibatch", type=int, default=8)
@@ -83,12 +87,15 @@ def main() -> None:
     ap.add_argument("--call-price", type=float, default=0.0, help="USD per decider call, for the cost line")
     ap.add_argument("--repeat", type=int, default=2, help="passes per step in the val report")
     ap.add_argument("--noise", type=float, default=0.03, help="the least gain in mean step score that counts beyond noise")
+    ap.add_argument("--runs", help="another runs dir for eval (its own prompts.json and calibration.json), e.g. to start from older words")
     ap.add_argument("--out")
     ap.add_argument("--save", action="store_true", help="save the winner to this decider's words if it beats today's on val beyond noise")
     a = ap.parse_args()
 
     load_env()
     os.chdir(ROOT)
+    if a.runs:
+        evalcli.RUNS = Path(a.runs).resolve()
     decider = Decider(a.decider, a.chat)
     ledger = Ledger()
     t0 = time.monotonic()
@@ -108,7 +115,7 @@ def main() -> None:
     import gepa
 
     adapter = WordsAdapter(decider, base, levels, ledger, width=a.width, seed=a.seed, images=not a.no_images)
-    lm = reflection_lm(a.reflection, a.reflection_base)
+    lm = reflection_lm(a.reflection, a.reflection_base, a.reflection_max_tokens, json.loads(a.reflection_extra) if a.reflection_extra else None)
     result = gepa.optimize(
         seed_candidate=base,
         trainset=train,

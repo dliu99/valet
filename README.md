@@ -35,9 +35,17 @@ scores a decider on the labelled steps.
 
 A chat model is `provider/model`: `anthropic/claude-haiku-5-5`, `google/gemini-3.5-flash-lite`, or
 `local/<model>` for a model on an OpenAI-compatible server (`[local] base_url`, Ollama's
-`http://127.0.0.1:11434/v1` by default), e.g. `local/hf.co/ornith-ai/Ornith-1.5-35B-A3B-GGUF:latest`.
+`http://127.0.0.1:11434/v1` by default), e.g. `local/ornith-8k` (below).
 The same names work for `[overseer] model` / `--overseer`. Load one local model at a time and
 `ollama stop <model>` when done.
+
+Ollama's OpenAI-compatible endpoint ignores `num_ctx`, and Ornith otherwise loads with its full 262k context
+(~27 GB instead of ~22 GB). A decision needs ~2-3k tokens, so make an 8k variant once and name that:
+
+```bash
+printf 'FROM hf.co/ornith-ai/Ornith-1.5-35B-A3B-GGUF:latest\nPARAMETER num_ctx 8192\n' > /tmp/Modelfile
+ollama create ornith-8k -f /tmp/Modelfile        # then local/ornith-8k
+```
 
 ## Run
 

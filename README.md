@@ -100,6 +100,10 @@ of top-1 on val and Haiku's gained none, so pass `--reflection anthropic/claude-
 picked. GEPA trains on the train split and selects on `--select` val steps. The report covers all of val, hand and
 auto sets apart, with two passes each, plus a paired comparison over runs. `--save` writes the winner to this decider's
 words through `eval --save`, and only when the paired interval clears zero and the gain clears the noise floor.
+On h2o the same search gained nothing beyond noise (h2o is deterministic, so one pass is enough: `--repeat 1 --noise 0`).
+A local reflection LM goes through `--reflection openai/<model> --reflection-base http://127.0.0.1:11434/v1`. Ornith
+answered blank on most proposals even with `--reflection-extra '{"think": false}'`: it still reasons until the
+8k-context model runs out of tokens.
 
 ## Sim and bench
 

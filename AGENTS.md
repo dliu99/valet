@@ -21,15 +21,11 @@
   response. Keep it that way: the debug UI and replay depend on it.
 - Question ids are never sent to the model, so the question text must carry its whole meaning.
 - pi-ai and pi-durable are pinned to 1.5.2, because their APIs change without notice.
-- Nothing in this codebase is sacred. If a dependency or layer (pi-ai, pi-durable, anything else) is the
-  wrong fit for where this is going, such as local models or DSPy, replace or delete it rather than
-  preserving it for its own sake. The same goes for code: delete what is unused or unlikely to work.
+- Nothing in this codebase is sacred: replace a dependency that is the wrong fit, and delete code that is
+  unused or unlikely to work.
 - The words Jev reads (`runs/prompts.json`) and the thresholds code acts on are tuned offline against
   labelled steps (`npm run eval`), never rewritten during a live run. Keep a change only when it wins on
   steps it was not tuned on, and give every decider its own numbers: Jev, h2o and a chat model are
   calibrated differently.
-- One Mac (M1 Max, 64 GB) runs everything. Load at most one local model of each kind at a time (Ornith
-  through Ollama ~24 GB, h2o-lightning ~10 GB, SAM 3 ~2 GB), run one MuJoCo sim at a time, and stop what
-  you started when you are done (`ollama stop <model>`).
 - Never set `allow_motion = true` or run against the real arm unless the person says so.
 - Imports of LeRobot and placo stay inside the functions that need them, so armd runs without them.

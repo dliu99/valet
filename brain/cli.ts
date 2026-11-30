@@ -1,11 +1,10 @@
 #!/usr/bin/env node
 import { parseArgs } from "node:util";
-import type { MutableModels } from "@earendil-works/pi-ai/models";
-import { builtinModels } from "@earendil-works/pi-ai/providers/all";
 import { createRegistry, type ConversationId } from "@earendil-works/pi-durable";
 import { armClient, type ArmClient } from "./arm.ts";
 import { DECIDER_KINDS, loadConfig, loadEnv, type Config, type DeciderKind } from "./config.ts";
 import { makeDecider } from "./decision.ts";
+import { chatModels, splitModel, type ChatModels } from "./models.ts";
 import { runGoal, runSkill, type Exit } from "./director.ts";
 import { overseerExtension, startOverseer } from "./overseer.ts";
 import type { ProgramDeps } from "./program.ts";
@@ -22,15 +21,17 @@ const HELP = `valet: Jev picks every step of the SO-101 from code skills, Claude
                             run one skill on the arm (find_object, approach, descend, close, lift, ...)
   valet ui                  the debug UI over runs/valet.sqlite, read-only
 
-  --decider <kind>          jev | h2o | chat (default from [decider], jev)
-  --overseer <p/m>          the model that checks the key states, any pi-ai chat model (default from [overseer])
+  --decider <kind>          jev | gemini | h2o | chat (default from [decider], jev)
+  --chat <p/m>              with --decider chat: the chat model, e.g. anthropic/claude-haiku-5-5, local/<ollama model>
+  --overseer <p/m>          the model that checks the key states: anthropic/..., google/..., local/<ollama model>
+                            (default from [overseer])
   --armd <url>              armd's URL (default from [armd], http://127.0.0.1:8750)
   --config <file>           valet.toml (default: ./valet.toml if present)
   --runs <dir>              where runs are kept (default runs)
   --port <n>                the debug UI's port (default 8760)
   --ui                      with do: serve the debug UI while the run goes
 
-Keys (TYPESAFE_API_KEY, ANTHROPIC_API_KEY, GEMINI_API_KEY) come from .env here, else from the main checkout's .env.
+Keys (TYPESAFE_API_KEY for jev, GEMINI_API_KEY for gemini and google/..., ANTHROPIC_API_KEY) come from .env here, else from the main checkout's .env.
 `;
 
 async function main(): Promise<number> {
@@ -38,6 +39,7 @@ async function main(): Promise<number> {
 		allowPositionals: true,
 		options: {
 			decider: { type: "string" },
+			chat: { type: "string" },
 			overseer: { type: "string" },
 			armd: { type: "string" },
 			config: { type: "string" },
@@ -64,36 +66,37 @@ async function main(): Promise<number> {
 		if (!DECIDER_KINDS.includes(values.decider as DeciderKind)) throw new Error(`--decider must be one of ${DECIDER_KINDS.join(", ")}`);
 		config.decider.kind = values.decider as DeciderKind;
 	}
+	if (values.chat) config.decider.chat = values.chat;
 	if (values.armd) config.armdUrl = values.armd;
 
 	if (cmd === "ui") {
 		const store = await openStore(config.runsDir, { readOnly: true });
-		const models = builtinModels();
-		await serveUI({ store, config, models, port: config.uiPort });
+		await serveUI({ store, config, chat: chatModels(config), port: config.uiPort });
 		console.log(`debug UI (read-only) on http://127.0.0.1:${config.uiPort}`);
 		return new Promise(() => {});
 	}
 
 	const arm = armClient(config.armdUrl);
-	const models = builtinModels();
-	if (cmd === "do") return doGoal(arg, values.what, values.steps, config, arm, models, Boolean(values.ui), values["no-claude"] ? null : splitModel(values.overseer ?? config.overseer));
-	return oneSkill(arg, values.what, values.amount, config, arm, models);
+	const chat = chatModels(config);
+	if (cmd === "do") return doGoal(arg, values.what, values.steps, config, arm, chat, Boolean(values.ui), values["no-claude"] ? null : (values.overseer ?? config.overseer));
+	return oneSkill(arg, values.what, values.amount, config, arm, chat);
 }
 
-async function doGoal(text: string | undefined, what: string | undefined, stepsArg: string | undefined, config: Config, arm: ArmClient, models: MutableModels, withUI: boolean, claude: { provider: string; modelId: string } | null): Promise<number> {
+async function doGoal(text: string | undefined, what: string | undefined, stepsArg: string | undefined, config: Config, arm: ArmClient, chat: ChatModels, withUI: boolean, overseerSpec: string | null): Promise<number> {
 	if (!text || !what) throw new Error('valet do "<goal>" --what "<object>" [--steps N]');
 	const steps = stepsArg === undefined ? undefined : Number(stepsArg);
 	if (steps !== undefined && !(Number.isInteger(steps) && steps > 0)) throw new Error("--steps is a whole number above 0");
-	if (claude && !models.getModel(claude.provider, claude.modelId)) throw new Error(`no pi-ai chat model ${claude.provider}/${claude.modelId}`);
-	const decider = await makeDecider(config.decider.kind, { config, models });
+	if (overseerSpec) chat.resolve(overseerSpec);
+	const claude = overseerSpec ? splitModel(overseerSpec) : null;
+	const decider = await makeDecider(config.decider.kind, { config, chat });
 	const registry = createRegistry();
-	const store = await openStore(config.runsDir, { models, registry });
+	const store = await openStore(config.runsDir, { models: chat.models, registry });
 	registry.install(overseerExtension({ store }));
 	try {
 		await stopUnfinishedRuns(store);
 		const id = await startRun(store, { kind: "do", goal: `${text} (${what})`, planner: claude ? `${claude.provider}/${claude.modelId}` : "none", decider: decider.id });
 		if (withUI) {
-			await serveUI({ store, config, models, port: config.uiPort });
+			await serveUI({ store, config, chat, port: config.uiPort });
 			console.log(`debug UI on http://127.0.0.1:${config.uiPort}`);
 		}
 		console.log(`run #${id}: ${text}\nobject ${what}, decider ${decider.id}, armd ${arm.url}`);
@@ -112,13 +115,13 @@ async function doGoal(text: string | undefined, what: string | undefined, stepsA
 
 const RUN_STATUS: Record<Exit, RunStatus> = { done: "done", stuck: "stopped", unsure: "stopped", budget: "stopped", interrupted: "stopped", failed: "failed" };
 
-async function oneSkill(name: string | undefined, what: string | undefined, amountArg: string | undefined, config: Config, arm: ArmClient, models: MutableModels): Promise<number> {
+async function oneSkill(name: string | undefined, what: string | undefined, amountArg: string | undefined, config: Config, arm: ArmClient, chat: ChatModels): Promise<number> {
 	if (!name || !what) throw new Error('valet skill <name> --what "<object>" [--amount N]');
 	const skill = skillNamed(name);
 	const amount = amountArg === undefined ? undefined : Number(amountArg);
 	if (amount !== undefined && (!skill.amount || !Number.isFinite(amount))) throw new Error(skill.amount ? "--amount is a number" : `${name} takes no amount`);
-	const decider = await makeDecider(config.decider.kind, { config, models });
-	const store = await openStore(config.runsDir, { models });
+	const decider = await makeDecider(config.decider.kind, { config, chat });
+	const store = await openStore(config.runsDir, { models: chat.models });
 	try {
 		await stopUnfinishedRuns(store);
 		await arm.hold();
@@ -201,12 +204,6 @@ async function follow(store: Store, id: ConversationId): Promise<void> {
 	watch.start(async (call) => {
 		if (call.kind === "value") show(call.value.entries as never);
 	});
-}
-
-function splitModel(spec: string): { provider: string; modelId: string } {
-	const i = spec.indexOf("/");
-	if (i < 1) throw new Error(`expected provider/model, got ${JSON.stringify(spec)}`);
-	return { provider: spec.slice(0, i), modelId: spec.slice(i + 1) };
 }
 
 main().then(

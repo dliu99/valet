@@ -5,7 +5,7 @@
  * looking at the frame. Every decision is asked again with today's skills (offered by their `ready` on the recorded
  * facts) and today's wording (runs/prompts.json, plus any variant being tried), and scored the way the director acts.
  *
- *   npm run eval -- [--variants <file.json>] [--repeat N] [--only <id,id>] [--clear] [--save <variant>]
+ *   npm run eval -- [--decider <kind>] [--chat <provider/model>] [--variants <file.json>] [--repeat N] [--only <id,id>] [--clear] [--save <variant>]
  *
  * A variants file maps a name to the texts it changes, by prompt target (`choice`, a skill's name, `<skill>.amount`):
  * { "short_descend": { "descend": "..." } }. The current wording always runs first, as `current`.
@@ -15,6 +15,7 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import type { ArmState, Frame } from "./arm.ts";
 import { DECIDER_KINDS, loadConfig, loadEnv, type DeciderKind } from "./config.ts";
+import { chatModels } from "./models.ts";
 import { makeDecider, topChoice, type Answers, type DecisionRequest } from "./decision.ts";
 import { CHOICE_ID, compileGoal, readySkills, SKILL_MARGIN, SKILL_SURE, type GoalStep } from "./director.ts";
 import { applyPrompts, CHOICE_TARGET, currentTexts, readPrompts, savePromptEdits, type Prompts } from "./prompts.ts";
@@ -241,6 +242,7 @@ async function main(): Promise<number> {
 			clear: { type: "boolean" },
 			save: { type: "string" },
 			decider: { type: "string" },
+			chat: { type: "string" },
 			width: { type: "string" },
 			config: { type: "string" },
 			runs: { type: "string" },
@@ -251,6 +253,7 @@ async function main(): Promise<number> {
 	const config = loadConfig(values.config);
 	const runsDir = values.runs ?? config.runsDir;
 	const kind = (values.decider ?? "jev") as DeciderKind;
+	if (values.chat) config.decider.chat = values.chat;
 	if (!DECIDER_KINDS.includes(kind)) throw new Error(`--decider must be one of ${DECIDER_KINDS.join(", ")}`);
 	let items = readLabelled(values.set ?? join(runsDir, "eval", "steps.jsonl"));
 	if (values.only) items = items.filter((i) => values.only!.split(",").includes(i.id));
@@ -265,7 +268,7 @@ async function main(): Promise<number> {
 	const outDir = join(runsDir, "eval");
 	mkdirSync(join(outDir, "log"), { recursive: true });
 	const recorder = new Recorder(join(runsDir, "frames"), fileSink(join(outDir, "log", `${stamp}.jsonl`)));
-	const decider = await makeDecider(kind, { config });
+	const decider = await makeDecider(kind, { config, chat: chatModels(config) });
 	const ask: Asker = { model: recorded(decider, recorder), recorder, view: config.viewpoints.wrist };
 	const width = Number(values.width ?? 4);
 	const passes = Math.max(1, Number(values.repeat ?? 1));

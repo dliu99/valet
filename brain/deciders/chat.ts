@@ -14,12 +14,12 @@ fall between two levels;
 top-left corner.
 `;
 
-export function chatDecider(models: Models, provider: string, modelId: string): DecisionModel {
-	const model = models.getModel(provider, modelId) as Model<Api> | undefined;
-	if (!model) throw new Error(`no pi-ai chat model ${provider}/${modelId}`);
-	if (!model.input.includes("image")) throw new Error(`${provider}/${modelId} does not take images`);
+/** Any pi-ai chat model that takes images, asked for JSON probabilities, with thinking off. A benchmark, not calibrated. */
+export function chatDecider(models: Models, model: Model<Api>): DecisionModel {
+	const name = `${model.provider}/${model.id}`;
+	if (!model.input.includes("image")) throw new Error(`${name} does not take images`);
 	return {
-		id: `chat:${provider}/${modelId}`,
+		id: `chat:${name}`,
 		caps: { maxSide: 1024 },
 		async decide(req, ctx) {
 			const names = Object.keys(req.images) as ImageName[];
@@ -33,19 +33,41 @@ export function chatDecider(models: Models, provider: string, modelId: string): 
 			}
 			content.push({ type: "text", text: `Questions:\n${JSON.stringify(describe(req.questions), null, 2)}\n\n${FORMAT}` });
 			let request: unknown = null;
-			const reply = await models.complete(model, { systemPrompt: SYSTEM, messages: [{ role: "user", content, timestamp: Date.now() }] }, {
+			// completeSimple without `reasoning` turns thinking off on every provider (anthropic, google, local).
+			const reply = await models.completeSimple(model, { systemPrompt: SYSTEM, messages: [{ role: "user", content, timestamp: Date.now() }] }, {
+				// OpenAI-compatible servers (Ollama) take a JSON schema, so every question gets an answer; others ignore it.
+				samplingParams: { response_format: { type: "json_schema", json_schema: { name: "answers", strict: true, schema: answerSchema(req.questions) } } },
 				onPayload: (payload: unknown) => {
 					request = payload;
 					return undefined;
 				},
-			} as never);
+			});
 			const usage = reply.usage ? { input: reply.usage.input, output: reply.usage.output } : null;
 			ctx.exchange?.({ request, response: reply, usage });
-			if (reply.stopReason === "error" || reply.stopReason === "aborted") throw new DecisionError(`${provider}/${modelId}: ${reply.errorMessage ?? reply.stopReason}`);
+			if (reply.stopReason === "error" || reply.stopReason === "aborted") throw new DecisionError(`${name}: ${reply.errorMessage ?? reply.stopReason}`);
 			const text = reply.content.flatMap((c) => (c.type === "text" ? [c.text] : [])).join("");
 			return readChatAnswers(req.questions, text);
 		},
 	};
+}
+
+function answerSchema(questions: Record<string, Question>) {
+	const num = { type: "number" };
+	const obj = (properties: Record<string, unknown>) => ({ type: "object", properties, required: Object.keys(properties), additionalProperties: false });
+	return obj(
+		Object.fromEntries(
+			Object.entries(questions).map(([id, q]) => [
+				id,
+				q.type === "choice"
+					? obj({ probabilities: obj(Object.fromEntries(Object.keys(q.criteria).map((k) => [k, num]))) })
+					: q.type === "bool"
+						? obj({ probability: num })
+						: q.type === "box"
+							? obj({ box: obj({ left: num, top: num, right: num, bottom: num }), confidence: num })
+							: obj({ score: num, confidence: num }),
+			]),
+		),
+	);
 }
 
 function describe(questions: Record<string, Question>) {

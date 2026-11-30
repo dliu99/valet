@@ -288,7 +288,7 @@ async function main(): Promise<number> {
 
 if (import.meta.url === `file://${process.argv[1]}`)
 	main().then(
-		(code) => process.exit(code),
+		(code) => process.stdout.write("", () => process.exit(code)),
 		(e) => {
 			console.error(`bench: ${(e as Error).message}`);
 			process.exit(1);

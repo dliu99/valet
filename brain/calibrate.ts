@@ -235,7 +235,7 @@ async function main(): Promise<number> {
 
 if (import.meta.main)
 	main().then(
-		(code) => process.exit(code),
+		(code) => process.stdout.write("", () => process.exit(code)),
 		(e) => {
 			console.error(`calibrate: ${(e as Error).message}`);
 			process.exit(1);

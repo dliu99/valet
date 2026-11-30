@@ -207,7 +207,7 @@ async function follow(store: Store, id: ConversationId): Promise<void> {
 }
 
 main().then(
-	(code) => process.exit(code),
+	(code) => process.stdout.write("", () => process.exit(code)),
 	(e) => {
 		console.error(`valet: ${(e as Error).message}`);
 		process.exit(1);

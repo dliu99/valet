@@ -15,6 +15,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 HAND = ROOT / "runs/eval/steps.jsonl"
 AUTO = ROOT / "runs/eval/auto.jsonl"
+# The runs dir eval reads words, thresholds and frames from (valet-opt --runs); the labelled sets stay the ones above.
+RUNS = ROOT / "runs"
 
 
 @dataclass(frozen=True)
@@ -60,7 +62,7 @@ def current_texts(decider_id: str) -> dict[str, str]:
     """Every prompt target and the text this decider reads for it now."""
     js = (
         'import {currentTexts, readPrompts} from "./brain/prompts.ts"; import {SKILLS} from "./brain/skills.ts";'
-        f"console.log(JSON.stringify(currentTexts(SKILLS, readPrompts('runs', {json.dumps(decider_id)}))))"
+        f"console.log(JSON.stringify(currentTexts(SKILLS, readPrompts({json.dumps(str(RUNS))}, {json.dumps(decider_id)}))))"
     )
     return json.loads(subprocess.run(["node", "--input-type=module", "-e", js], cwd=ROOT, capture_output=True, text=True, check=True).stdout)
 
@@ -86,7 +88,7 @@ def run_eval(decider: Decider, ids: list[str] | None, variants: dict[str, dict[s
     import time
 
     sets = sets or f"{HAND},{AUTO}"
-    cmd = ["node", "brain/eval.ts", "--json", *decider.args(), "--set", sets, "--split", split, "--width", str(width), "--repeat", str(repeat)]
+    cmd = ["node", "brain/eval.ts", "--json", *decider.args(), "--set", sets, "--split", split, "--width", str(width), "--repeat", str(repeat), "--runs", str(RUNS)]
     tmp = None
     if ids is not None:
         cmd += ["--only", ",".join(ids)]

@@ -1,4 +1,4 @@
-import type { Robot } from "./program.ts";
+import { OPEN_GAP_CM, type Placed, type Robot } from "./program.ts";
 
 /** A place for the grasp point: pan from the arm's forward axis (positive toward its right), reach from the base axis, height above the table. */
 export interface Spot {
@@ -37,6 +37,61 @@ export interface Facts {
 	object_set_down: boolean;
 	/** Lift checked the grip by sight and the object was not in it. */
 	grip_failed_check: boolean;
+	/** What SAM 3's mask of the object in this picture says, measured from the fixed jaw's tip; absent while held. */
+	object_mask?: MaskFacts;
+}
+
+/** Plain facts from SAM 3's mask of the object, in cm around the fixed jaw's tip (the arm's grasp point). */
+export type MaskFacts = {
+	object_in_picture: boolean;
+	/** The picture edges the mask runs into: the object goes on past them. */
+	object_cut_off_by: string;
+	/** Sideways, at the object's middle height: positive is to the jaw's right, toward the opening. */
+	object_left_side_right_of_fixed_jaw_cm?: number;
+	object_middle_right_of_fixed_jaw_cm?: number;
+	/** Along the jaws' reach: positive means the jaw tips reach past the object's middle, away from the base. */
+	jaw_tips_past_object_middle_cm?: number;
+	/** The object's middle is in the opening right of the fixed jaw, and the tips reach past it. */
+	object_in_jaw_opening?: boolean;
+};
+
+/** What placeMask gives for one mask: the stats facts are read from. */
+export interface SeenMask {
+	found: boolean;
+	whole?: boolean;
+	touches?: readonly string[];
+	centre?: Placed;
+	leftmost?: Placed;
+	rightmost?: Placed;
+}
+
+/**
+ * The mask's facts around the fixed jaw's tip at `arm`. A side the mask cuts off at the picture's edge is not the
+ * object's side, so it is left out.
+ */
+export function maskFacts(m: SeenMask, arm: { pan_deg: number; reach_m: number }): MaskFacts {
+	if (!m.found) return { object_in_picture: false, object_cut_off_by: "nothing" };
+	const touches = m.touches ?? [];
+	const tip = { pan_deg: arm.pan_deg, reach_cm: arm.reach_m * 100 };
+	const around = (p: Placed) => {
+		if (!p) return null;
+		const a = (p.pan_deg - tip.pan_deg) / DEG;
+		return { right: p.reach_cm * Math.sin(a), out: p.reach_cm * Math.cos(a) - tip.reach_cm };
+	};
+	const left = touches.includes("left") ? null : around(m.leftmost ?? null);
+	const right = touches.includes("right") ? null : around(m.rightmost ?? null);
+	const centre = around(m.centre ?? null);
+	const middle = left && right ? (left.right + right.right) / 2 : centre?.right;
+	const past = centre ? -centre.out : undefined;
+	const half = (v: number) => Math.round(v * 2) / 2;
+	return {
+		object_in_picture: true,
+		object_cut_off_by: touches.length ? touches.map((t) => `the ${t} edge`).join(" and ") : "nothing",
+		...(left ? { object_left_side_right_of_fixed_jaw_cm: half(left.right) } : {}),
+		...(middle !== undefined ? { object_middle_right_of_fixed_jaw_cm: half(middle) } : {}),
+		...(past !== undefined ? { jaw_tips_past_object_middle_cm: half(past) } : {}),
+		...(middle !== undefined && past !== undefined ? { object_in_jaw_opening: middle > 1 && middle < OPEN_GAP_CM - 1 && past >= -1 && past < 6 } : {}),
+	};
 }
 
 const NEAR_CM = 1.5;
@@ -88,7 +143,7 @@ async function letGo(r: Robot, s: Scratch): Promise<string> {
 	return `${put}opened (${o.result})`;
 }
 
-export function factsOf(arm: { pan_deg: number; reach_m: number; height_m: number; grip: string }, s: Scratch): Facts {
+export function factsOf(arm: { pan_deg: number; reach_m: number; height_m: number; grip: string }, s: Scratch, mask?: SeenMask): Facts {
 	const here = { pan_deg: arm.pan_deg, reach_cm: arm.reach_m * 100, height_cm: arm.height_m * 100 };
 	const beside = s.target ? besideLeft(s.target, here.height_cm, { pitch_deg: s.pitch_deg ?? GRASP.pitch_deg }) : null;
 	const over = Boolean(s.held && s.place && apart(here, s.place) < NEAR_CM);
@@ -102,6 +157,7 @@ export function factsOf(arm: { pan_deg: number; reach_m: number; height_m: numbe
 		at_set_down_height: Boolean(s.held && here.height_cm < s.held.grasp.height_cm + 1.5),
 		object_set_down: Boolean(s.set_down),
 		grip_failed_check: Boolean(s.bad_grip),
+		...(mask && !s.held ? { object_mask: maskFacts(mask, arm) } : {}),
 	};
 }
 

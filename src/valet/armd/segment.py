@@ -161,6 +161,10 @@ def mask_png_b64(mask: np.ndarray) -> str:
     return base64.b64encode(buf.getvalue()).decode("ascii")
 
 
+def best(found: list[Instance]) -> Instance | None:
+    return found[0] if found and found[0].score >= FOUND_SCORE else None
+
+
 def describe(found: list[Instance], band: np.ndarray, with_mask: bool = False) -> dict:
     """The best-scoring instance of one prompt. `count` is how many instances cleared FOUND_SCORE."""
     count = sum(i.score >= FOUND_SCORE for i in found)
@@ -171,6 +175,21 @@ def describe(found: list[Instance], band: np.ndarray, with_mask: bool = False) -
     if with_mask:
         out["mask_png_b64"] = mask_png_b64(best.mask)
     return out
+
+
+OUTLINE_RGB = (255, 0, 200)
+
+
+def outline(image: Image.Image, mask: np.ndarray) -> Image.Image:
+    """The image with the mask's outline drawn on it in magenta, about 0.5% of the image's side thick, so a
+    decision model reading the picture can tell which of several objects is "the object"."""
+    m = Image.fromarray(mask.astype(np.uint8) * 255)
+    k = 2 * max(1, round(0.0025 * max(image.size))) + 1
+    edge = np.asarray(m.filter(ImageFilter.MaxFilter(k))) > 0
+    edge &= ~(np.asarray(m.filter(ImageFilter.MinFilter(k))) > 0)
+    out = np.asarray(image.convert("RGB")).copy()
+    out[edge] = OUTLINE_RGB
+    return Image.fromarray(out)
 
 
 def _iou(a: np.ndarray, b: np.ndarray) -> float:

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import io
 import threading
 import time
@@ -13,12 +14,12 @@ from PIL import Image
 from .errors import ArmdError
 from .fake import DEFAULT_BOX, FakeArm
 from .fakecam import FakeCameras
-from .frames import Cameras, FileCameras, NoFrame, encode, fresh_capture, fresh_frames, turned
+from .frames import JPEG_QUALITY, Cameras, FileCameras, NoFrame, encode, fresh_capture, fresh_frames, turned
 from .guard import Clock, Guard, Servos
 from .kinematics import GRIPPER, MOTORS, ROLL, URDF_PATH, Kinematics
 from .motion import Mover
 from .poses import PoseBook
-from .segment import DEFAULT_SIZE, SIZES, Segmenter, describe, edge_band
+from .segment import DEFAULT_SIZE, SIZES, Segmenter, best, describe, edge_band, outline
 from .settings import Settings
 
 POSES_FILE = Path("runs/armd/poses.json")
@@ -67,11 +68,14 @@ class Armd:
         try:
             u, v, aspect = (float(body[k]) for k in ("u", "v", "aspect"))
             height = float(body.get("height_m", 0.0))
+            joints = body.get("joints")
+            q = self.guard.read().q if joints is None else np.array([float(joints[m]) for m in MOTORS])
         except (KeyError, TypeError, ValueError) as e:
-            raise ArmdError(400, "bad_request", "body is {u, v, aspect, height_m?}: u, v in 0..1 of the upright wrist image") from e
+            raise ArmdError(400, "bad_request", "body is {u, v, aspect, height_m?, joints?}: u, v in 0..1 of the upright wrist "
+                            "image; joints ({motor: deg}, as /state gives them) place a recorded frame instead of the live one") from e
         if self._locator is None:
             self._locator = self._new_locator()
-        return self._locator.locate(self.guard.read().q, u, v, aspect, height)
+        return self._locator.locate(q, u, v, aspect, height)
 
     def _new_locator(self):
         from .locate import REAL_CAMERA, Locator
@@ -122,10 +126,13 @@ class Armd:
         return fresh_frames(self.cameras, cams, max_side, float(self.guard.read().q[ROLL]))
 
     def segment(self, body: dict) -> dict:
-        """SAM 3 on the current frame of one camera (upright, as /frames serves it), best mask per prompt.
-        Runs beside motion, never inside it: it reads the joints once, for the wrist's upright turn."""
+        """SAM 3 on the current frame of one camera (upright, as /frames serves it), or on `image` (a base64 JPEG
+        or PNG, such as a recorded upright frame, with the `wrist_roll_deg` it was turned upright at so the
+        corners the turn filled count as edge), best mask per prompt. With `overlay`, also the frame with the
+        first prompt's mask outlined. Runs beside motion, never inside it: it reads the joints once, for the
+        wrist's upright turn."""
         prompts, cam = body.get("prompts"), body.get("cam", "wrist")
-        size, max_side = body.get("size", DEFAULT_SIZE), body.get("max_side")
+        size, max_side, given = body.get("size", DEFAULT_SIZE), body.get("max_side"), body.get("image")
         if (not isinstance(prompts, list) or not 1 <= len(prompts) <= 8
                 or not all(isinstance(p, str) and 0 < len(p.strip()) <= 200 for p in prompts)):
             raise ArmdError(400, "bad_request", 'prompts is a list of 1 to 8 short object names, e.g. ["blue bottle cap"]')
@@ -135,21 +142,41 @@ class Armd:
             raise ArmdError(400, "bad_request", f"size is one of {list(SIZES)} (SAM 3's input side; default {DEFAULT_SIZE})")
         if max_side is not None and (isinstance(max_side, bool) or not isinstance(max_side, int) or max_side < 16):
             raise ArmdError(400, "bad_request", "max_side is an integer of at least 16")
-        try:
-            capture, now = fresh_capture(self.cameras, cam)
-        except NoFrame as e:
-            raise ArmdError(503, "no_frame", f"no {cam} frame: {e}") from None
-        roll = float(self.guard.read().q[ROLL])
-        frame = encode(cam, capture, now, max_side, roll)
-        image = Image.open(io.BytesIO(base64.b64decode(frame["data_b64"]))).convert("RGB")
-        sensor = np.asarray(turned(cam, Image.new("L", capture.image.size, 255), max_side, roll)) > 127
+        if given is not None:
+            try:
+                data = base64.b64decode(given, validate=True)
+                image = Image.open(io.BytesIO(data)).convert("RGB")
+            except (TypeError, ValueError, OSError) as e:
+                raise ArmdError(400, "bad_request", f"image is a base64 JPEG or PNG ({e})") from None
+            frame = {"cam": cam, "sha256": hashlib.sha256(data).hexdigest(), "width": image.width, "height": image.height,
+                     "mime": "image/jpeg", "data_b64": given}
+            roll = body.get("wrist_roll_deg")
+            if roll is not None and (isinstance(roll, bool) or not isinstance(roll, (int, float))):
+                raise ArmdError(400, "bad_request", "wrist_roll_deg is the roll the image was taken at, in degrees")
+            blank = Image.new("L", image.size, 255)
+            sensor = np.asarray(turned(cam, blank, None, float(roll)) if roll is not None else blank) > 127
+        else:
+            try:
+                capture, now = fresh_capture(self.cameras, cam)
+            except NoFrame as e:
+                raise ArmdError(503, "no_frame", f"no {cam} frame: {e}") from None
+            roll = float(self.guard.read().q[ROLL])
+            frame = encode(cam, capture, now, max_side, roll)
+            image = Image.open(io.BytesIO(base64.b64decode(frame["data_b64"]))).convert("RGB")
+            sensor = np.asarray(turned(cam, Image.new("L", capture.image.size, 255), max_side, roll)) > 127
         prompts = list(dict.fromkeys(prompts))
         found, timing = self.segmenter.segment(image, prompts, size)
         band = edge_band(sensor)
+        out = {"size": size, **timing, "results": {p: describe(found.get(p, []), band, bool(body.get("mask"))) for p in prompts}}
+        mark = best(found.get(prompts[0], []))
+        if body.get("overlay") and mark is not None:
+            buf = io.BytesIO()
+            outline(image, mark.mask).save(buf, "JPEG", quality=JPEG_QUALITY)
+            data = buf.getvalue()
+            out["overlay"] = {**frame, "sha256": hashlib.sha256(data).hexdigest(), "data_b64": base64.b64encode(data).decode("ascii")}
         if not body.get("frame"):
-            del frame["data_b64"]
-        return {"frame": frame, "size": size, **timing,
-                "results": {p: describe(found.get(p, []), band, bool(body.get("mask"))) for p in prompts}}
+            frame = {k: v for k, v in frame.items() if k != "data_b64"}
+        return {"frame": frame, **out}
 
     def pose_book(self) -> dict:
         return self.poses.as_json()

@@ -31,8 +31,12 @@ ROUTES: dict[tuple[str, str], Callable[[Armd, dict], dict]] = {
     ("POST", "/triangulate"): lambda app, body: app.triangulate(body),
     ("POST", "/segment"): lambda app, body: app.segment(body),
     ("POST", "/fake/reset"): lambda app, body: app.fake_reset(body.get("box")),
+    ("POST", "/sim/reset"): lambda app, body: app.sim_reset(body.get("seed")),
+    ("POST", "/sim/truth"): lambda app, body: app.sim_truth(bool(body.get("image"))),
+    ("GET", "/sim/score"): lambda app, body: app.sim_score(),
+    ("POST", "/sim/settle"): lambda app, body: app.sim_settle(body.get("seconds", 1.0)),
 }
-LOGGED = {"/act", "/hold", "/relax", "/fake/reset"}
+LOGGED = {"/act", "/hold", "/relax", "/fake/reset", "/sim/reset"}
 
 
 def _plain(o: object) -> object:

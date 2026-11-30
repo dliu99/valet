@@ -16,6 +16,8 @@ from pathlib import Path
 from .task import BENCHMARK_SEEDS
 
 SLOW_CALLS_PER_EPISODE = 5
+# Episodes that ended for a reason outside the policy (model quota, Ctrl-C, a crash): not results, rerun them.
+NOT_A_RESULT = {"quota", "interrupted", "error"}
 
 
 @dataclass(frozen=True)
@@ -41,6 +43,7 @@ def record(path: Path, episode: Episode) -> None:
 def load(roots: list[Path]) -> list[Episode]:
     files = [f for r in roots for f in ([r] if r.is_file() else r.rglob("episodes.jsonl")) if ".venv" not in f.parts]
     rows = [json.loads(line) for f in files for line in f.read_text().splitlines() if line.strip()]
+    rows = [r for r in rows if r.get("exit") not in NOT_A_RESULT]
     return [Episode(**{k: v for k, v in r.items() if k in Episode.__dataclass_fields__}) for r in rows]
 
 

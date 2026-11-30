@@ -12,8 +12,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# `uv pip install -e '.[sim]'` (not `uv sync`, which drops the hand-installed LeRobot)
-sim = ["mujoco>=3.3"]
+# `uv pip install -e '.[sim]'` (not `uv sync`, which drops the hand-installed LeRobot): valet_sim, the
+# benchmark scene `valet-armd serve --sim` runs, from ./sim
+sim = ["valet-sim"]
 # SAM 3 for POST /segment, through mlx-vlm on Apple silicon. mlx-vlm's own requirements pull in
 # opencv-python over LeRobot's opencv-python-headless (and a web server, datasets, mlx-audio), none
 # of which SAM 3 needs, so into the LeRobot venv install only what it imports:
@@ -23,6 +24,9 @@ sam = ["mlx-vlm>=0.8,<0.9; sys_platform == 'darwin'"]
 
 [project.scripts]
 valet-armd = "valet.armd.__main__:main"
+
+[tool.uv.sources]
+valet-sim = { path = "sim", editable = true }
 
 [build-system]
 requires = ["hatchling"]

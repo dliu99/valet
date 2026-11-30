@@ -1,10 +1,11 @@
 # valet
 
-An SO-101 arm driven by Jev ([TypeSafe](https://docs.typesafe.ai)). Claude gives Jev a goal; Jev looks
-through the wrist camera and picks every move and how far it goes.
+An SO-101 arm driven by a fast decision model (Jev by default). Each step it looks through the wrist camera
+and picks one small code skill (`brain/skills.ts`) and how far it goes; SAM 3 locates objects, and Claude
+checks the key states.
 
 - **armd** (Python, `src/valet/armd/`): the only process on the servo bus. HTTP on `127.0.0.1:8750`.
-- **the brain** (TypeScript, `brain/`): the tick loop, the recorder and the Claude planner.
+- **the brain** (TypeScript, `brain/`): the step loop (`director.ts`), the skills, the overseer and the recorder.
 
 ## Setup
 
@@ -52,12 +53,25 @@ ollama create ornith-8k -f /tmp/Modelfile        # then local/ornith-8k
 ```bash
 .venv/bin/python -m valet.hardware.camfeed --name Innomaker --out runs/live/wrist.jpg   # a terminal with camera permission
 uv run --no-sync valet-armd serve
-npm run valet -- run "pick up the bottle and move it left" --ui
+npm run valet -- do "pick up the bottle and move it 10 cm to the left" --what "bottle" --ui
 ```
 
-`valet ui` shows every tick: the frame, Jev's answers, the move and its result, and the exact wire
-request and response; any tick can be re-asked with an edited goal. Runs are kept in
+`valet ui` shows every step: the frame, the decider's answers, the skill and its result, and the exact wire
+request and response; any decision can be re-asked with edited state or questions, or on another decider. Runs are kept in
 `runs/valet.sqlite`, frames under `runs/frames/<sha256>.jpg`.
+
+## Improving the decisions offline
+
+The words a decider reads (`runs/prompts.json`) and the thresholds it acts on (`runs/calibration.json`) are
+tuned offline, per decider, against labelled steps, never during a run:
+
+```bash
+npm run label -- --runs <dir>                  # label recorded steps with hindsight (Claude Haiku judges)
+npm run eval -- --decider <kind> --split val   # score a decider; answers are cached, intervals by run
+npm run calibrate -- --decider <kind>          # fit when to act vs. stay unsure; kept only if it wins on val
+```
+
+`runs/eval/steps.jsonl` holds steps labelled by hand, `runs/eval/auto.jsonl` the ones `label` adds.
 
 ## Sim and bench
 

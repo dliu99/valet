@@ -199,20 +199,25 @@ class Armd:
 
     # The sim's grading routes: a benchmark harness resets episodes and scores them; no decider or skill reads them.
 
-    def sim_reset(self, seed: object) -> dict:
+    def sim_reset(self, seed: object, task: object = "box", errors: object = False) -> dict:
+        from valet_sim.tasks import TASKS
+
         sim = self._sim()
-        if isinstance(seed, bool) or not isinstance(seed, int):
-            raise ArmdError(400, "bad_request", "body is {seed: int}, a benchmark episode")
+        if isinstance(seed, bool) or not isinstance(seed, int) or task not in TASKS or not isinstance(errors, bool):
+            raise ArmdError(400, "bad_request", f"body is {{seed: int, task?: one of {', '.join(TASKS)}, errors?: bool}}")
         self.guard.interrupt("sim reset")
         with self._motion:
             self.guard.relax("sim reset")
-            out = sim.reset(seed)
+            out = sim.reset(seed, task, errors)
             self.guard.hold()
             self.mover.forget_grip()
         return out
 
-    def sim_truth(self, image: bool) -> dict:
-        return self._sim().truth(image)
+    def sim_truth(self, image: bool, close_lift: bool = False) -> dict:
+        if not close_lift:
+            return self._sim().truth(image)
+        with self._motion:
+            return self._sim().truth(image, close_lift=True)
 
     def sim_score(self) -> dict:
         return self._sim().score()

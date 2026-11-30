@@ -21,6 +21,8 @@ def main(argv: list[str] | None = None) -> int:
         s.add_argument("--sim", action="store_true", help="valet_sim's MuJoCo benchmark scene: no LeRobot, no serial port")
         s.add_argument("--seed", type=int, default=0, help="with --sim: the benchmark episode to start in (POST /sim/reset changes it)")
         s.add_argument("--realtime", action="store_true", help="with --sim: physics keep pace with the wall clock instead of running as fast as the CPU allows")
+        s.add_argument("--task", default="box", help="with --sim: the suite task to start in (valet_sim.tasks; POST /sim/reset changes it)")
+        s.add_argument("--errors", action="store_true", help="with --sim: start with the arm's realistic errors on (valet_sim.tasks.arm_errors)")
         s.add_argument("--allow-motion", action="store_true", help="with --fake or --sim only: let motions run without editing valet.toml")
         s.add_argument("--port", type=int, help="listen on this port instead of [armd] url's")
     a = p.parse_args(argv)
@@ -30,12 +32,15 @@ def main(argv: list[str] | None = None) -> int:
         if not (a.fake or a.sim):
             p.error("--allow-motion is for --fake and --sim; for the arm, set allow_motion in valet.toml")
         settings = replace(settings, allow_motion=True)
-    if (a.realtime or a.seed) and not a.sim:
-        p.error("--seed and --realtime are for --sim")
+    if (a.realtime or a.seed or a.task != "box" or a.errors) and not a.sim:
+        p.error("--seed, --task, --errors and --realtime are for --sim")
 
     def open_app():
         if a.sim:
-            return open_sim(settings, a.seed, a.realtime)
+            app = open_sim(settings, a.seed, a.realtime)
+            if a.task != "box" or a.errors:
+                app.sim_reset(a.seed, a.task, a.errors)
+            return app
         return open_fake(settings) if a.fake else open_so101(settings)
 
     if a.cmd == "check":

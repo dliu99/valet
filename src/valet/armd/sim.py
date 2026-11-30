@@ -11,20 +11,24 @@ from __future__ import annotations
 
 import math
 import time
+from dataclasses import replace
 from typing import Callable
 
 import numpy as np
 from PIL import Image
-from valet_sim.sim import CAMERAS, MOTORS as SIM_MOTORS, Sim, SimSpec, mask_box, with_box
-from valet_sim.task import episode, score
+from valet_sim.sim import CAMERAS, MOTORS as SIM_MOTORS, Errors, Sim, SimSpec, mask_box, with_box
+from valet_sim.task import episode
+from valet_sim.tasks import TASKS, arm_errors, setup
 
 from .frames import Capture, NoFrame, turned
 from .kinematics import ARM, MOTORS, ROLL, Kinematics
 from .segment import Instance
 
 SUPPLY_V = 12.0
-# What a prompt names, by its words, for the stand-in segmenter: SAM 3 is open-vocabulary, the sim has two things.
+# What a prompt names, by its words, for the stand-in segmenter: SAM 3 is open-vocabulary, the sim has a few kinds of
+# thing. The box task's box answers to all three words, as it always has.
 NAMED = (("target", ("square", "target", "blue")), ("box", ("box", "cube", "block")))
+TARGET_WORDS = NAMED[0][1]
 
 assert SIM_MOTORS == MOTORS, "valet_sim and armd name the motors differently"
 
@@ -110,14 +114,28 @@ class SimBench:
         self.kin = kin
         self.clock = clock
         self.seed = seed
+        self.task = "box"
+        self.errors = False
+        # the box task's model: its box is resized in place each episode, as before the suite, so it replays bit for bit
+        self.box_spec = sim.spec
 
-    def reset(self, seed: int) -> dict:
-        ep = episode(seed)
-        self.sim.reset(ep.box, ep.target_xy, seed=seed)
+    def reset(self, seed: int, task: str = "box", errors: bool = False) -> dict:
+        """Episode `seed` of `task`, on an arm with its errors on or off. The box task resets the box in place in the
+        model it started with; every other task (and any change of errors) compiles its own scene."""
+        s = setup(task, seed)
+        e = arm_errors(seed) if errors else Errors()
+        if s.box is not None:
+            spec = replace(self.box_spec, errors=e)
+            if self.sim.spec != spec:
+                self.sim.load(spec)
+            self.sim.reset(s.box, s.target_xy, seed=seed)
+        else:
+            self.sim.load(SimSpec(scene=s.scene, errors=e, seed=seed))
         if self.clock:
             self.clock.restart()
-        self.seed = seed
-        return {"seed": seed, "t_s": self.sim.now(), "realtime": self.clock is None}
+        self.seed, self.task, self.errors = seed, task, errors
+        return {"seed": seed, "task": task, "errors": errors, "group": TASKS[task].group, "goal": s.goal.__dict__,
+                "settle_s": TASKS[task].settle_s, "t_s": self.sim.now(), "realtime": self.clock is None}
 
     def settle(self, seconds: float) -> dict:
         if self.clock:
@@ -127,12 +145,16 @@ class SimBench:
         return {"t_s": round(self.sim.now(), 3)}
 
     def score(self) -> dict:
-        return {"seed": self.seed, "t_s": round(self.sim.now(), 3), **score(self.sim.truth())}
+        return {"seed": self.seed, "task": self.task, "errors": self.errors, "t_s": round(self.sim.now(), 3),
+                **TASKS[self.task].success(self.sim.truth())}
 
-    def truth(self, image: bool = False) -> dict:
+    def truth(self, image: bool = False, close_lift: bool = False) -> dict:
         """Everything a grader or a privileged oracle may want, in the arm's terms (cm, degrees) as well as the
-        world's. `box_from_tip` is the box's middle relative to armd's grasp point (the fixed jaw's tip): `right_cm`
-        across the arm's radial line through the box, toward the arm's right, `out_cm` along it, away from the base."""
+        world's. `box` is the goal object (the benchmark box in the box task) and `objects` every object by id.
+        `box_from_tip` is the box's middle relative to armd's grasp point (the fixed jaw's tip): `right_cm`
+        across the arm's radial line through the box, toward the arm's right, `out_cm` along it, away from the base.
+        `close_lift` (opt-in) plays closing the jaws and lifting 3 cm on a copy of the physics: which object stays
+        held. The episode itself is untouched."""
         t = self.sim.truth()
         q = np.array([self.sim.joints()[m] for m in MOTORS])
         pose = self.kin.pose(q)
@@ -157,8 +179,16 @@ class SimBench:
             "held": t["held"],
             "touching_jaws": t["touching_jaws"],
             "lifted_cm": round(t["lifted_m"] * 100, 2),
-            "score": score(t),
+            "score": TASKS[self.task].success(t),
+            "task": self.task,
+            "errors": self.errors,
+            "goal": t["goal"],
+            "objects": {name: {**_spot(self.kin, np.array([o["x"], o["y"]])), **o} for name, o in t["objects"].items()},
         }
+        if "true_arm" in t:
+            truth["true_arm"] = t["true_arm"]
+        if close_lift:
+            truth["close_lift"] = self.sim.close_lift()
         if t["target"] is not None:
             target = np.array(t["target"])
             to_target = target - box_xy
@@ -169,7 +199,8 @@ class SimBench:
         if image:
             roll = float(q[ROLL])
             masks = self.masks("wrist", lambda im: turned("wrist", im, None, roll))
-            truth["image"] = {name: mask_box(masks[name]) for name in ("box", "target")}
+            truth["image"] = {"box": mask_box(masks[t["goal"]]), "target": mask_box(masks["target"]),
+                              **{name: mask_box(masks[name]) for name in t["objects"]}}
         return truth
 
     def masks(self, cam: str, upright: Callable[[Image.Image], Image.Image]) -> dict[str, np.ndarray]:
@@ -182,17 +213,36 @@ class SimBench:
             out[name] = np.asarray(upright(image)) > 127
         return out
 
+    def categories(self) -> list[tuple[str, tuple[str, ...], list[str]]]:
+        """The scene's kinds of thing: (category, the nouns it answers to, its objects). A prompt gets every visible
+        object of the first category whose noun it contains, the largest first, as SAM 3 gives every instance of a
+        noun. Only category nouns count: colours, sizes and other attributes never pick one object out, so a
+        referring expression ("the clear jar", "the tallest bottle") is not grounded here. That needs a real grounding
+        model (SAM 3's own phrase grounding, Gemini Robotics-ER points or Jev boxes) choosing among the instances."""
+        if self.sim.spec.scene.box is not None:
+            return [("target", TARGET_WORDS, ["target"]), ("box", NAMED[1][1], ["box"])]
+        out: dict[str, tuple[tuple[str, ...], list[str]]] = {}
+        for t in self.sim.spec.scene.things:
+            out.setdefault(t.names[0], (t.names, []))[1].append(t.id)
+        return [("target", TARGET_WORDS, ["target"]), *((c, words, ids) for c, (words, ids) in out.items())]
+
     def segment(self, cam: str, prompts: list[str], upright: Callable[[Image.Image], Image.Image]) -> dict[str, list[Instance]]:
-        """/segment's answer in the sim: each prompt's object, by its words, with the mask the camera sees of it."""
+        """/segment's answer in the sim: each prompt's objects, by their category noun, with the masks the camera sees."""
         masks = self.masks(cam, upright)
         found: dict[str, list[Instance]] = {}
         self._hidden: dict[str, np.ndarray] = {}
+        objects = [n for n in masks if n not in ("robot", "target")]
         for prompt in prompts:
             words = prompt.lower()
-            name = next((n for n, keys in NAMED if any(k in words for k in keys)), None)
-            found[prompt] = [Instance(masks[name], 1.0)] if name and masks[name].any() else []
-            # the arm can stand in front of anything; the box only in front of the flat square under it
-            self._hidden[prompt] = masks["robot"] | masks["box"] if name == "target" else masks["robot"]
+            ids = next((ids for _, keys, ids in self.categories() if any(k in words for k in keys)), [])
+            seen = sorted((n for n in ids if n in masks and masks[n].any()), key=lambda n: -int(masks[n].sum()))
+            found[prompt] = [Instance(masks[n], 1.0) for n in seen]
+            # the arm can stand in front of anything; any object in front of the flat square or another object
+            hidden = masks["robot"].copy()
+            for n in objects:
+                if n not in ids or ids == ["target"]:
+                    hidden |= masks[n]
+            self._hidden[prompt] = hidden
         return found
 
     def occluders(self, prompt: str) -> np.ndarray | None:

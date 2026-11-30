@@ -31,8 +31,8 @@ ROUTES: dict[tuple[str, str], Callable[[Armd, dict], dict]] = {
     ("POST", "/triangulate"): lambda app, body: app.triangulate(body),
     ("POST", "/segment"): lambda app, body: app.segment(body),
     ("POST", "/fake/reset"): lambda app, body: app.fake_reset(body.get("box")),
-    ("POST", "/sim/reset"): lambda app, body: app.sim_reset(body.get("seed")),
-    ("POST", "/sim/truth"): lambda app, body: app.sim_truth(bool(body.get("image"))),
+    ("POST", "/sim/reset"): lambda app, body: app.sim_reset(body.get("seed"), body.get("task", "box"), body.get("errors", False)),
+    ("POST", "/sim/truth"): lambda app, body: app.sim_truth(bool(body.get("image")), bool(body.get("close_lift"))),
     ("GET", "/sim/score"): lambda app, body: app.sim_score(),
     ("POST", "/sim/settle"): lambda app, body: app.sim_settle(body.get("seconds", 1.0)),
 }

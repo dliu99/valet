@@ -6,7 +6,7 @@
  * motion and step as a run in runs/bench/<name> (`valet ui --runs runs/bench/<name>`), with the true state beside each
  * step as `valet.truth` entries that no decider ever sees. Formats: sim/README.md.
  *
- *   node brain/bench.ts --name <exp> [--decider oracle|jev|h2o|chat|...] [--seeds 0-19] [--variant <label>]
+ *   node brain/bench.ts --name <exp> [--decider oracle|jev|h2o|chat|...] [--seeds 0-19] [--variant <label>] [--task <suite task>] [--errors]
  *        [--steps N] [--armd <url>] [--runs <dir>] [--prompts <dir>] [--chat <provider/model>] [--config <valet.toml>]
  *        [--sure P] [--margin P] [--again]
  *
@@ -201,10 +201,27 @@ function seedList(spec: string): number[] {
 	});
 }
 
-function scored(file: string, experiment: string, variant: string): Set<number> {
+function scored(file: string, experiment: string, variant: string, task: string, errors: string): Set<number> {
 	if (!existsSync(file)) return new Set();
-	const rows = readFileSync(file, "utf8").split("\n").filter((l) => l.trim()).map((l) => JSON.parse(l) as { experiment: string; config: string; seed: number; exit?: string });
-	return new Set(rows.filter((r) => r.experiment === experiment && r.config === variant && !NOT_A_RESULT.has(r.exit ?? "")).map((r) => r.seed));
+	const rows = readFileSync(file, "utf8").split("\n").filter((l) => l.trim()).map((l) => JSON.parse(l) as { experiment: string; config: string; seed: number; exit?: string; task?: string; errors?: string });
+	return new Set(
+		rows
+			.filter((r) => r.experiment === experiment && r.config === variant && (r.task ?? "box") === task && (r.errors ?? "off") === errors && !NOT_A_RESULT.has(r.exit ?? ""))
+			.map((r) => r.seed),
+	);
+}
+
+/** POST /sim/reset for a suite task (valet_sim.tasks): the episode's goal sentence and how long the grader lets it settle. */
+async function resetTask(url: string, seed: number, task: string, errors: boolean) {
+	const res = await fetch(`${url}/sim/reset`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ seed, task, errors }), signal: AbortSignal.timeout(60_000) });
+	const data = (await res.json()) as { t_s: number; realtime: boolean; settle_s: number; goal: typeof GOAL; error?: string };
+	if (!res.ok) throw new Error(`armd POST /sim/reset: ${data.error ?? res.status}`);
+	return data;
+}
+
+async function settle(url: string, seconds: number): Promise<void> {
+	const res = await fetch(`${url}/sim/settle`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ seconds }) });
+	if (!res.ok) throw new Error(`armd POST /sim/settle: ${res.status}`);
 }
 
 /** The commit of the code that runs (this file's checkout), which need not be the working directory's. */
@@ -234,8 +251,12 @@ async function main(): Promise<number> {
 			again: { type: "boolean" },
 			sure: { type: "string" },
 			margin: { type: "string" },
+			task: { type: "string", default: "box" },
+			errors: { type: "boolean", default: false },
 		},
 	});
+	const task = values.task!;
+	const errors = values.errors ? "on" : "off";
 	if (!values.name) throw new Error("node brain/bench.ts --name <experiment> [--decider oracle] [--seeds 0-19] (see the top of brain/bench.ts)");
 	loadEnv();
 	// Before any decider exists: a client may keep the fetch it was made with.
@@ -258,9 +279,9 @@ async function main(): Promise<number> {
 	const variant = values.variant ?? (gate ? `${decider.id}@sure${gate.sure},margin${gate.margin}` : decider.id);
 	const results = join("experiments", values.name, "results", "episodes.jsonl");
 	const runsDir = values.runs ?? join("runs", "bench", values.name);
-	const done = values.again ? new Set<number>() : scored(results, values.name, variant);
+	const done = values.again ? new Set<number>() : scored(results, values.name, variant, task, errors);
 	const todo = seedList(values.seeds!).filter((s) => !done.has(s));
-	console.log(`bench ${values.name}/${variant}: decider ${decider.id}, armd ${config.armdUrl}, runs in ${runsDir}, ${todo.length} seeds to run${done.size ? ` (${done.size} already scored)` : ""}`);
+	console.log(`bench ${values.name}/${variant}: task ${task}, errors ${errors}, decider ${decider.id}, armd ${config.armdUrl}, runs in ${runsDir}, ${todo.length} seeds to run${done.size ? ` (${done.size} already scored)` : ""}`);
 
 	mkdirSync(dirname(results), { recursive: true });
 	const stepsFile = join(dirname(results), "steps.jsonl");
@@ -278,8 +299,9 @@ async function main(): Promise<number> {
 			const t = (current = tally());
 			const stop = new AbortController();
 			outer.signal.addEventListener("abort", () => stop.abort(outer.signal.reason), { once: true });
-			const reset = await sim.reset(seed);
-			const run = await startRun(store, { kind: "do", goal: `bench ${values.name}/${variant} seed ${seed}: ${GOAL.text} (${GOAL.what})`, planner: "none", decider: decider.id, ...(gate ? { gate } : {}) } as Parameters<typeof startRun>[1]);
+			const reset = await resetTask(config.armdUrl, seed, task, values.errors!);
+			const goal = reset.goal ?? GOAL;
+			const run = await startRun(store, { kind: "do", goal: `bench ${values.name}/${variant} seed ${seed}: ${goal.text} (${goal.what})`, planner: "none", decider: decider.id, ...(gate ? { gate } : {}) } as Parameters<typeof startRun>[1]);
 			const pending: Pending = { seed, split: splitOf(seed), before: null, label: null };
 			const stepped = (d: Record<string, unknown>, after: Truth) => {
 				const row = { experiment: values.name, config: variant, seed, split: pending.split, run, step: d.step, skill: d.skill, amount: d.amount ?? null, p: d.p ?? null, ok: d.ok, why: d.why, label: pending.label, before: pending.before, after };
@@ -293,7 +315,7 @@ async function main(): Promise<number> {
 			let report: GoalReport;
 			try {
 				const helpers = { ...(values.prompts ? { prompts: () => readPrompts(values.prompts!) } : {}), ...(gate ? { gate } : {}) } as Parameters<typeof runGoal>[5];
-				report = await runGoal({ text: GOAL.text, what: GOAL.what, id: `seed${seed}`, ...(steps ? { steps } : {}) }, deps, stop.signal, SKILLS, { where: GOAL.where }, helpers);
+				report = await runGoal({ text: goal.text, what: goal.what, id: `seed${seed}`, ...(steps ? { steps } : {}) }, deps, stop.signal, SKILLS, { where: goal.where }, helpers);
 			} catch (e) {
 				t.outage = `the bench caught: ${(e as Error).message}`;
 				report = { exit: "failed", reason: t.outage, steps: [] };
@@ -301,16 +323,22 @@ async function main(): Promise<number> {
 			if (t.limitedSince) t.limitedMs += performance.now() - t.limitedSince;
 			const wall = (performance.now() - t0) / 1000;
 			const waited = t.limitedMs / 1000;
+			// a task graded after a pause (a tower must still stand) gets it before its truth; it is not episode time
+			if (reset.settle_s) await settle(config.armdUrl, reset.settle_s);
 			const end = await sim.truth();
-			const s = end.score;
+			const s = end.score as typeof end.score & { success?: boolean; progress?: number; reason?: string };
 			const exit = t.quota ? "quota" : t.outage && report.exit === "failed" ? "error" : report.exit;
-			const simS = end.t_s - reset.t_s;
+			const simS = end.t_s - reset.t_s - (reset.settle_s ?? 0);
 			const row = {
 				experiment: values.name,
 				config: variant,
 				seed,
 				split: pending.split,
-				placed: s.placed,
+				task,
+				errors,
+				success: s.success ?? s.placed,
+				progress: s.progress ?? null,
+				placed: s.placed ?? s.success,
 				lifted: s.lifted,
 				/**
 				 * What the episode would take on the arm, with model quota to spare. In real time that is the wall clock;
@@ -333,9 +361,10 @@ async function main(): Promise<number> {
 				wall_s: r2(wall),
 				model_s: r2(t.modelMs / 1000 - waited),
 				rate_wait_s: r2(waited),
-				off_target_cm: r2(s.off_target_m * 100),
-				tilt_deg: s.tilt_deg,
-				released: s.released,
+				off_target_cm: s.off_target_m === undefined ? null : r2(s.off_target_m * 100),
+				tilt_deg: s.tilt_deg ?? null,
+				released: s.released ?? null,
+				score_reason: s.reason ?? null,
 				decider: decider.id,
 				/** The choice gate it ran with; null: the director's default. */
 				gate: gate ?? null,

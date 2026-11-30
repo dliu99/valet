@@ -354,17 +354,22 @@ class Sim:
         z0 = {name: float(d.xpos[o.body][2]) for name, o in self.objects.items()}
         tip0 = d.site_xpos[self.site].copy()
         aim = tip0 + [0.0, 0.0, lift_m]
+        # the joints that raise the grasp point straight up, hand held at its angle: solved on a kinematic copy
         arm = np.arange(g)
+        k = mujoco.MjData(m)
+        k.qpos[:] = d.qpos
         jacp, jacr = np.zeros((3, m.nv)), np.zeros((3, m.nv))
-        for _ in range(12):
-            mujoco.mj_jacSite(m, d, jacp, jacr, self.site)
-            jac = np.vstack([jacp, jacr])[:, self.dadr[arm]]
-            err = np.concatenate([aim - d.site_xpos[self.site], np.zeros(3)])
-            if np.linalg.norm(err[:3]) < 0.002:
+        for _ in range(20):
+            mujoco.mj_kinematics(m, k)
+            mujoco.mj_comPos(m, k)
+            err = np.concatenate([aim - k.site_xpos[self.site], np.zeros(3)])
+            if np.linalg.norm(err[:3]) < 0.0005:
                 break
-            self.goal[arm] += jac.T @ np.linalg.solve(jac @ jac.T + 1e-4 * np.eye(6), err)
-            self._run_until(d.time + 0.15)
-        self._run_until(d.time + 0.5)
+            mujoco.mj_jacSite(m, k, jacp, jacr, self.site)
+            jac = np.vstack([jacp, jacr])[:, self.dadr[arm]]
+            k.qpos[self.qadr[arm]] += jac.T @ np.linalg.solve(jac @ jac.T + 1e-4 * np.eye(6), err)
+        self.goal[arm] += k.qpos[self.qadr[arm]] - d.qpos[self.qadr[arm]]
+        self._run_until(d.time + 1.5)
         touches = self._touches()
         rose = {name: round((float(d.xpos[o.body][2]) - z0[name]) * 100, 2) for name, o in self.objects.items()}
         tip_rose = float(d.site_xpos[self.site][2] - tip0[2])

@@ -11,10 +11,17 @@ export interface Spot {
 export interface Scratch {
 	/** Where the object's axis stands, from find_object. */
 	target?: Spot;
+	/** The object's half-width across the jaws, measured by find_object; GRASP.radius_cm until then. */
+	radius_cm?: number;
+	/** The centre of the spot the goal names to set the object on (the goal's `to`), from find_target. */
+	onto?: Spot;
 	/** Where the jaws closed last. */
 	closed_at?: Spot;
-	/** The object rides in the jaws (checked by sight after lifting), and where it was picked up. */
-	held?: { what: string; grasp: Spot };
+	/**
+	 * The object rides in the jaws (checked by sight after lifting), where it was picked up, and where its axis sits
+	 * from the grasp point: `side_cm` toward the arm's right, `out_cm` away from the base.
+	 */
+	held?: { what: string; grasp: Spot; offset?: { side_cm: number; out_cm: number } };
 	/** Where the held object is to be set down. */
 	place?: Spot;
 	set_down?: boolean;
@@ -37,6 +44,10 @@ export interface Facts {
 	object_set_down: boolean;
 	/** Lift checked the grip by sight and the object was not in it. */
 	grip_failed_check: boolean;
+	/** Only when the goal names a spot to set the object on: that spot was found by sight. */
+	target_located?: boolean;
+	/** Only when the goal names a spot: the held object's axis is over it. */
+	over_target?: boolean;
 }
 
 const NEAR_CM = 1.5;
@@ -88,10 +99,12 @@ async function letGo(r: Robot, s: Scratch): Promise<string> {
 	return `${put}opened (${o.result})`;
 }
 
-export function factsOf(arm: { pan_deg: number; reach_m: number; height_m: number; grip: string }, s: Scratch): Facts {
+/** `to`: the goal's spot to set the object on, when it names one; its facts are left out when it does not. */
+export function factsOf(arm: { pan_deg: number; reach_m: number; height_m: number; grip: string }, s: Scratch, to?: string): Facts {
 	const here = { pan_deg: arm.pan_deg, reach_cm: arm.reach_m * 100, height_cm: arm.height_m * 100 };
-	const beside = s.target ? besideLeft(s.target, here.height_cm, { pitch_deg: s.pitch_deg ?? GRASP.pitch_deg }) : null;
+	const beside = s.target ? besideFixedJaw(s.target, here.height_cm, { pitch_deg: s.pitch_deg ?? GRASP.pitch_deg, radius_cm: s.radius_cm }) : null;
 	const over = Boolean(s.held && s.place && apart(here, s.place) < NEAR_CM);
+	const target = to ? { target_located: Boolean(s.onto), over_target: Boolean(s.held && s.onto && apart(heldAxis(here, s.held), s.onto) < NEAR_CM) } : {};
 	return {
 		object_located: Boolean(s.target),
 		jaws_beside_object: Boolean(beside && !s.held && apart(here, beside) < NEAR_CM),
@@ -102,6 +115,7 @@ export function factsOf(arm: { pan_deg: number; reach_m: number; height_m: numbe
 		at_set_down_height: Boolean(s.held && here.height_cm < s.held.grasp.height_cm + 1.5),
 		object_set_down: Boolean(s.set_down),
 		grip_failed_check: Boolean(s.bad_grip),
+		...target,
 	};
 }
 
@@ -113,6 +127,8 @@ export interface SkillResult {
 
 export interface SkillArgs {
 	what: string;
+	/** The spot the goal names to set the object on, when it names one. */
+	to?: string;
 	/** The skill's amount, in its unit, when it has one. */
 	amount?: number;
 	/** Asks Claude about the picture now, when the run has an overseer. */
@@ -170,9 +186,17 @@ export const GRASP = {
 	line_up_max_cm: 4,
 	/** Things the jaws must never come down on; descend asks about each first. */
 	keep_off: ["computer keyboard"],
-	/** How far the fixed jaw's inner face sits left of the object's near side. */
+	/**
+	 * Which side of the opening the fixed jaw is on, seen from behind the arm: -1 left, the moving jaw closing from the
+	 * right. Approach puts the fixed jaw beside the object, and a closed grip holds the object against it.
+	 */
+	fixed_jaw: -1 as -1 | 1,
+	/** How far the fixed jaw's inner face sits from the object's near side. */
 	clearance_cm: 1.5,
+	/** The object's half-width when find_object could not measure it (the white bottle's). */
 	radius_cm: 3.2,
+	/** The measured half-width is kept within these: a mask that takes in a neighbour or misses half the object reads wild. */
+	radius_range_cm: [1.5, 4.5] as const,
 	/**
 	 * How far past the object's axis the jaw tips go at a 55° tilt. Grips held with the tips 1.2-6 cm past the bottle's
 	 * axis and missed (shoving it out) below that; deep errs safe.
@@ -194,6 +218,7 @@ export const SCAN: readonly Partial<Spot & { pitch_deg: number }>[] = [
 ];
 
 type Box = { left: number; top: number; right: number; bottom: number };
+type Sighting = { axis: Spot; box: Box; how: string; radius_cm?: number };
 
 /**
  * The object's axis from one view, from SAM 3's mask, which hugs the object and leaves its shadow out. Looking steeply
@@ -201,7 +226,7 @@ type Box = { left: number; top: number; right: number; bottom: number };
  * base's near edge on the table, and the axis one radius on. Null when armd has no segmenter, or the mask is missing,
  * cut off by the picture's edge, or out of the arm's reach.
  */
-async function seeAxis(r: Robot, what: string): Promise<{ axis: Spot; box: Box; how: string } | null> {
+async function seeAxis(r: Robot, what: string): Promise<Sighting | null> {
 	const seen = await r.segment(what, { height_cm: GRASP.mid_height_cm }).catch((e) => (r.log(`find ${what}: no mask: ${(e as Error).message}`), null));
 	if (!seen?.found) return null;
 	if (!seen.whole) {
@@ -209,18 +234,39 @@ async function seeAxis(r: Robot, what: string): Promise<{ axis: Spot; box: Box; 
 		return null;
 	}
 	const steep = (seen.rays.centre?.dir[2] ?? 0) < -GRASP.steep_cos;
+	const [lo, hi] = GRASP.radius_range_cm;
+	const radius_cm = seen.leftmost && seen.rightmost ? r1(Math.min(hi, Math.max(lo, apart(seen.leftmost, seen.rightmost) / 2))) : undefined;
 	let axis: Spot;
 	if (steep && seen.centre) axis = { pan_deg: seen.centre.pan_deg, reach_cm: seen.centre.reach_cm, height_cm: 0 };
 	else if (seen.foot) {
 		const from = await r.arm();
 		const out = seen.foot.reach_cm >= from.reach_cm ? 1 : -1;
-		axis = { pan_deg: seen.foot.pan_deg, reach_cm: r1(seen.foot.reach_cm + out * GRASP.radius_cm), height_cm: 0 };
+		axis = { pan_deg: seen.foot.pan_deg, reach_cm: r1(seen.foot.reach_cm + out * (radius_cm ?? GRASP.radius_cm)), height_cm: 0 };
 	} else return null;
 	if (axis.reach_cm < GRASP.min_reach_cm || axis.reach_cm > GRASP.max_reach_cm) {
 		r.log(`find ${what}: mask ${JSON.stringify(seen.box)} puts it at reach ${axis.reach_cm} cm, out of the arm's range; ignored`);
 		return null;
 	}
-	return { axis, box: seen.box, how: steep ? "mask centre, from above" : "mask base, from the side" };
+	return { axis, box: seen.box, how: steep ? "mask centre, from above" : "mask base, from the side", ...(radius_cm ? { radius_cm } : {}) };
+}
+
+/**
+ * Where a flat spot on the table (a mat, a square of tape) is, from SAM 3's mask: its centre on the table plane, from
+ * any view. Null when the mask is missing, cut off by the picture's edge, or out of the arm's reach.
+ */
+async function seeFlat(r: Robot, what: string): Promise<Sighting | null> {
+	const seen = await r.segment(what, { height_cm: 0 }).catch((e) => (r.log(`find ${what}: no mask: ${(e as Error).message}`), null));
+	if (!seen?.found || !seen.centre) return null;
+	if (!seen.whole) {
+		r.log(`find ${what}: mask ${JSON.stringify(seen.box)} is cut off by the ${seen.touches.join(", ")} edge, so its centre is not the spot's; ignored`);
+		return null;
+	}
+	const axis = { pan_deg: seen.centre.pan_deg, reach_cm: r1(seen.centre.reach_cm), height_cm: 0 };
+	if (axis.reach_cm < GRASP.min_reach_cm || axis.reach_cm > GRASP.max_reach_cm) {
+		r.log(`find ${what}: mask ${JSON.stringify(seen.box)} puts it at reach ${axis.reach_cm} cm, out of the arm's range; ignored`);
+		return null;
+	}
+	return { axis, box: seen.box, how: "mask centre on the table" };
 }
 
 const apart = (a: Spot, b: Spot) => Math.hypot(a.reach_cm - b.reach_cm, ((a.pan_deg - b.pan_deg) / DEG) * (a.reach_cm + b.reach_cm) / 2);
@@ -238,38 +284,56 @@ export const lookAt = (axis: Spot, nudge_cm = 0) =>
  * Where an upright object's axis stands. One mask can take in a neighbour or miss the base, so one view is not trusted:
  * look again from a pose aimed at the first answer, and keep answers that agree within `agree_cm`.
  */
-export async function find(r: Robot, what: string, o: { agree_cm?: number; views?: number } = {}): Promise<SkillResult & { axis?: Spot }> {
+export async function find(r: Robot, what: string, o: { agree_cm?: number; views?: number; flat?: boolean } = {}): Promise<SkillResult & { axis?: Spot; radius_cm?: number }> {
+	const see = o.flat ? seeFlat : seeAxis;
 	if ((await r.arm()).height_cm < GRASP.hover_cm) await goTo(r, { height_cm: GRASP.hover_cm + 3 });
-	let first = await seeAxis(r, what);
+	let first = await see(r, what);
 	for (let i = 0; !first && i < SCAN.length; i++) {
 		await goTo(r, SCAN[i]!);
-		first = await seeAxis(r, what);
+		first = await see(r, what);
 	}
 	if (!first) return { ok: false, why: `${what} not in view from any scan pose` };
-	const seen = [first.axis];
-	r.log(`find ${what}: mask ${JSON.stringify(first.box)} (${first.how}) -> axis ${JSON.stringify(first.axis)}`);
+	const seen = [first];
+	r.log(`find ${what}: mask ${JSON.stringify(first.box)} (${first.how}) -> axis ${JSON.stringify(first.axis)}${first.radius_cm ? `, half-width ${first.radius_cm} cm` : ""}`);
 	for (let v = 1; v < (o.views ?? 4); v++) {
-		const last = seen.at(-1)!;
+		const last = seen.at(-1)!.axis;
 		await goTo(r, lookAt(last, v === 1 ? 0 : -3));
-		const next = await seeAxis(r, what);
+		const next = await see(r, what);
 		if (!next) continue;
-		r.log(`find ${what}: mask ${JSON.stringify(next.box)} (${next.how}) -> axis ${JSON.stringify(next.axis)}`);
-		const match = seen.find((s) => apart(s, next.axis) <= (o.agree_cm ?? 2));
-		seen.push(next.axis);
+		r.log(`find ${what}: mask ${JSON.stringify(next.box)} (${next.how}) -> axis ${JSON.stringify(next.axis)}${next.radius_cm ? `, half-width ${next.radius_cm} cm` : ""}`);
+		const match = seen.find((s) => apart(s.axis, next.axis) <= (o.agree_cm ?? 2));
+		seen.push(next);
 		if (match) {
-			const axis = { pan_deg: r1((match.pan_deg + next.axis.pan_deg) / 2), reach_cm: r1((match.reach_cm + next.axis.reach_cm) / 2), height_cm: 0 };
-			return { ok: true, why: `two views agree within ${o.agree_cm ?? 2} cm`, axis };
+			const axis = { pan_deg: r1((match.axis.pan_deg + next.axis.pan_deg) / 2), reach_cm: r1((match.axis.reach_cm + next.axis.reach_cm) / 2), height_cm: 0 };
+			const radii = [match.radius_cm, next.radius_cm].filter((x) => x !== undefined);
+			return { ok: true, why: `two views agree within ${o.agree_cm ?? 2} cm`, axis, ...(radii.length ? { radius_cm: r1(radii.reduce((a, b) => a + b, 0) / radii.length) } : {}) };
 		}
 	}
-	if (seen.length === 1 && first.how.includes("above")) return { ok: true, why: "one view from above; the others did not see it", axis: first.axis };
-	return { ok: false, why: `views disagree: ${JSON.stringify(seen)}` };
+	if (seen.length === 1 && (first.how.includes("above") || o.flat)) return { ok: true, why: "one view; the others did not see it", axis: first.axis, ...(first.radius_cm ? { radius_cm: first.radius_cm } : {}) };
+	return { ok: false, why: `views disagree: ${JSON.stringify(seen.map((s) => s.axis))}` };
 }
 
-/** The grasp-point spot that puts the fixed jaw `clearance` left of an upright object's side; the moving jaw closes from the right. */
-export function besideLeft(axis: Spot, height_cm: number, o: { radius_cm?: number; clearance_cm?: number; pitch_deg?: number } = {}): Spot {
+/** The grasp-point spot that puts the fixed jaw `clearance` beside an upright object's side, on GRASP.fixed_jaw's side. */
+export function besideFixedJaw(axis: Spot, height_cm: number, o: { radius_cm?: number | undefined; clearance_cm?: number; pitch_deg?: number } = {}): Spot {
 	const side = (o.radius_cm ?? GRASP.radius_cm) + (o.clearance_cm ?? GRASP.clearance_cm);
-	return { pan_deg: r1(axis.pan_deg - (side / axis.reach_cm) * DEG), reach_cm: r1(axis.reach_cm + depthAt(o.pitch_deg ?? GRASP.pitch_deg)), height_cm };
+	return { pan_deg: r1(axis.pan_deg + GRASP.fixed_jaw * (side / axis.reach_cm) * DEG), reach_cm: r1(axis.reach_cm + depthAt(o.pitch_deg ?? GRASP.pitch_deg)), height_cm };
 }
+
+/**
+ * Where a held object's axis sits from the grasp point: closing pushes it against the fixed jaw, so one half-width to
+ * the moving jaw's side of it, and as far in from the tips as it stood when the jaws closed.
+ */
+function heldOffset(s: Scratch, grasp: Spot): { side_cm: number; out_cm: number } {
+	const out_cm = s.target ? r1(s.target.reach_cm - grasp.reach_cm) : -depthAt(s.pitch_deg ?? GRASP.pitch_deg);
+	return { side_cm: r1(-GRASP.fixed_jaw * (s.radius_cm ?? GRASP.radius_cm)), out_cm };
+}
+
+/** Where the held object's axis is when the grasp point is at `here`. */
+const heldAxis = (here: Spot, held: NonNullable<Scratch["held"]>): Spot => {
+	const o = held.offset ?? { side_cm: 0, out_cm: 0 };
+	const reach_cm = here.reach_cm + o.out_cm;
+	return { pan_deg: here.pan_deg + (o.side_cm / reach_cm) * DEG, reach_cm, height_cm: 0 };
+};
 
 /** How far past the object's axis the tips go at a tilt, scaled from GRASP.depth_cm at 55°. */
 export const depthAt = (pitch_deg: number) => r1((GRASP.depth_cm * Math.cos((pitch_deg * Math.PI) / 180)) / Math.cos((55 * Math.PI) / 180));
@@ -312,6 +376,43 @@ async function carryTo(r: Robot, s: Scratch, cm: number): Promise<SkillResult> {
 	await goBy(r, { pan_deg: to.pan_deg - now.pan_deg });
 	const at = await goTo(r, { reach_cm: to.reach_cm });
 	return { ok: true, why: `carried over the spot ${Math.abs(cm)} cm ${cm >= 0 ? "left" : "right"} of where it was picked up; ${at.result}` };
+}
+
+/** Carries the held object at its carrying height until its axis (not the jaws) is over the found target's centre. */
+async function carryOnto(r: Robot, s: Scratch): Promise<SkillResult> {
+	const o = s.held!.offset ?? { side_cm: 0, out_cm: 0 };
+	const onto = s.onto!;
+	const reach_cm = r1(onto.reach_cm - o.out_cm);
+	const to = { pan_deg: r1(onto.pan_deg - (o.side_cm / onto.reach_cm) * DEG), reach_cm, height_cm: 0 };
+	s.place = to;
+	const now = await r.arm();
+	if (now.height_cm < GRASP.clear_cm) await goTo(r, { height_cm: GRASP.clear_cm });
+	await goBy(r, { pan_deg: to.pan_deg - now.pan_deg });
+	const at = await goTo(r, { reach_cm: to.reach_cm });
+	return { ok: at.result === "moved", why: `carried the object over the target at ${JSON.stringify(onto)} (jaws at pan ${to.pan_deg}°, reach ${to.reach_cm} cm); ${at.result}` };
+}
+
+/**
+ * The decider's eye for the last centimetres over the target: move the held object at carrying height, and take the
+ * target to be where the move says it is, so carry_to_target does not undo the correction.
+ */
+function shiftHeld(name: string, says: string, dir: { side?: 1 | -1; out?: 1 | -1 }): Skill {
+	return {
+		name,
+		says,
+		amount: { says: "How far should the held object move?", unit: "cm", levels: [0.5, 1, 2, 3, 5] },
+		ready: (f) => f.object_held && f.target_located === true && !f.at_set_down_height,
+		run: async (r, a, s) => {
+			const cm = a.amount ?? 1;
+			const now = await r.arm();
+			const pan = dir.side ? (-dir.side * cm / now.reach_cm) * DEG : 0;
+			const out = dir.out ? dir.out * cm : 0;
+			const m = await goBy(r, { ...(pan ? { pan_deg: r1(pan) } : {}), ...(out ? { reach_cm: out } : {}) });
+			if (s.onto) s.onto = { ...s.onto, pan_deg: r1(s.onto.pan_deg + pan), reach_cm: r1(s.onto.reach_cm + out) };
+			if (s.place) s.place = { ...s.place, pan_deg: r1(s.place.pan_deg + pan), reach_cm: r1(s.place.reach_cm + out) };
+			return { ok: m.result === "moved", why: `held object moved ${cm} cm ${name.replace("shift_", "")}: ${m.result}` };
+		},
+	};
 }
 
 
@@ -379,7 +480,19 @@ export const SKILLS: readonly Skill[] = [
 		run: async (r, a, s) => {
 			const found = await find(r, a.what);
 			if (found.axis) s.target = found.axis;
+			if (found.radius_cm) s.radius_cm = found.radius_cm;
 			s.set_down = false;
+			return found;
+		},
+	},
+	{
+		name: "find_target",
+		says: "Look for the spot the goal names to set the object on, and work out where it is on the desk.",
+		ready: (f) => f.target_located === false,
+		run: async (r, a, s) => {
+			if (!a.to) return { ok: false, why: "the goal names no spot to set the object on" };
+			const found = await find(r, a.to, { flat: true });
+			if (found.axis) s.onto = found.axis;
 			return found;
 		},
 	},
@@ -393,7 +506,7 @@ export const SKILLS: readonly Skill[] = [
 			for (const pitch_deg of GRASP.approach_pitches)
 				for (const hover of [GRASP.clear_cm + 1, GRASP.clear_cm]) {
 					try {
-						await r.moveTo({ ...besideLeft(s.target!, hover, { pitch_deg }), pitch_deg });
+						await r.moveTo({ ...besideFixedJaw(s.target!, hover, { pitch_deg, radius_cm: s.radius_cm }), pitch_deg });
 						s.pitch_deg = pitch_deg;
 						return { ok: true, why: `jaws open ${hover} cm up, above and left of the object at ${JSON.stringify(s.target)}, tilted ${pitch_deg}°` };
 					} catch (e) {
@@ -475,23 +588,35 @@ export const SKILLS: readonly Skill[] = [
 					why = `${why}; Claude ${v.agree ? "sees it held" : "agrees it is not held"}: ${v.why}`;
 				}
 			}
-			if (held) s.held = { what: a.what, grasp: s.closed_at ?? spotOf(before) };
-			else s.bad_grip = true;
+			if (held) {
+				const grasp = s.closed_at ?? spotOf(before);
+				s.held = { what: a.what, grasp, offset: heldOffset(s, grasp) };
+			} else s.bad_grip = true;
 			return { ok: held, why: held ? `the object rides in the jaws (${why})` : `the jaws hold something, but not the object (${why})`, ...(claude ? { claude_checked: true } : {}) };
 		},
 	},
 	{
+		name: "carry_to_target",
+		says: "Carry the held object, at its carrying height, until it is above the spot the goal names.",
+		ready: (f) => f.object_held && f.target_located === true && !f.over_target && !f.at_set_down_height,
+		run: (r, _a, s) => carryOnto(r, s),
+	},
+	shiftHeld("shift_left", "Move the held object a little toward image left (the arm's left), to bring it over the target spot.", { side: 1 }),
+	shiftHeld("shift_right", "Move the held object a little toward image right (the arm's right), to bring it over the target spot.", { side: -1 }),
+	shiftHeld("shift_out", "Move the held object a little away from the base (toward image up), to bring it over the target spot.", { out: 1 }),
+	shiftHeld("shift_in", "Move the held object a little toward the base (toward image down), to bring it over the target spot.", { out: -1 }),
+	{
 		name: "move_left",
 		says: "Carry the held object to the arm's left, at its carrying height.",
 		amount: { says: "How far left of where it was picked up should it go?", unit: "cm", levels: [5, 8, 10, 15, 20] },
-		ready: (f) => f.object_held && !f.at_set_down_height,
+		ready: (f) => f.object_held && !f.at_set_down_height && f.target_located === undefined,
 		run: (r, a, s) => carryTo(r, s, a.amount ?? 10),
 	},
 	{
 		name: "move_right",
 		says: "Carry the held object to the arm's right, at its carrying height.",
 		amount: { says: "How far right of where it was picked up should it go?", unit: "cm", levels: [5, 8, 10, 15, 20] },
-		ready: (f) => f.object_held && !f.at_set_down_height,
+		ready: (f) => f.object_held && !f.at_set_down_height && f.target_located === undefined,
 		run: (r, a, s) => carryTo(r, s, -(a.amount ?? 10)),
 	},
 	{

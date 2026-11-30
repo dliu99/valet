@@ -27,11 +27,12 @@ const HELP = `npm run bench -- [options]: valet do on armd's MuJoCo scenes, scor
   --seeds <list>       episode seeds (default 0,1,2)
   --steps <n>          decisions per episode (default 24)
   --minutes <n>        wall-clock limit per episode (default 12)
+  --place-at           the goal names the blue square instead of the oracle side and distance (find_target)
   --no-claude          no overseer: Jev alone (the scalable configuration)
   --overseer <p/m>     the overseer model (default from [overseer])
   --armd <url>         a sim armd (default from [armd])
   --out <file>         episode lines (default runs/bench/episodes.jsonl)
-  --label <text>       names this configuration in the table (default: decider, +claude when on)
+  --label <text>       names this configuration in the table (default: decider, +claude, +place_at when on)
   --report <file>      print the table for an episodes file and exit
 
 Start the sim first: uv run --no-sync valet-armd serve --sim --allow-motion [--config valet.toml]
@@ -80,8 +81,10 @@ export interface EpisodeLine {
 	slow_calls: number;
 	fast_calls: number;
 	decider: string;
-	/** The goal named the side and distance computed from ground truth (see src/valet/armd/simtask.py). */
-	oracle_instruction: true;
+	/** The goal named the side and distance computed from ground truth (see src/valet/armd/simtask.py); false when it named the square. */
+	oracle_instruction: boolean;
+	/** With a goal that names the square: find_target's answer came within LOCATED_CM of its true centre. */
+	target_located?: boolean;
 	goal: string;
 	exit: string;
 	reason: string;
@@ -117,20 +120,24 @@ function counting(arm: ArmClient, decider: DecisionModel, overseer: Overseer | u
 	};
 }
 
-async function episode(o: { url: string; store: Store; category: string; seed: number; label: string; steps: number; minutes: number; decider: DecisionModel; claude: { provider: string; modelId: string } | null; view: string; wordsDir: string; stop: AbortSignal }): Promise<EpisodeLine> {
+/** The scene's target, as a goal that names it (see simscene.py: a blue square on the table). */
+const TARGET_NAME = "blue square";
+
+async function episode(o: { url: string; store: Store; category: string; seed: number; label: string; placeAt: boolean; steps: number; minutes: number; decider: DecisionModel; claude: { provider: string; modelId: string } | null; view: string; wordsDir: string; stop: AbortSignal }): Promise<EpisodeLine> {
 	const start = await sim<Truth>(o.url, "POST", "/sim/reset", { category: o.category, seed: o.seed });
 	const what = start.what;
-	const goal = `Pick up the ${what} and set it down ${start.oracle.cm} cm to the arm's ${start.oracle.side} of where it was picked up.`;
-	const id = await startRun(o.store, { kind: "do", goal: `[bench ${o.category} ${o.seed}] ${goal} (${what})`, planner: o.claude ? `${o.claude.provider}/${o.claude.modelId}` : "none", decider: o.decider.id });
+	const goal = o.placeAt ? `Pick up the ${what} and set it down on the ${TARGET_NAME}.` : `Pick up the ${what} and set it down ${start.oracle.cm} cm to the arm's ${start.oracle.side} of where it was picked up.`;
+	const id = await startRun(o.store, { kind: "do", goal: `[bench ${o.category} ${o.seed}] ${goal} (${what}${o.placeAt ? ` onto ${TARGET_NAME}` : ""})`, planner: o.claude ? `${o.claude.provider}/${o.claude.modelId}` : "none", decider: o.decider.id });
 	const recorder = new Recorder(o.store.framesDir, conversationSink(o.store, id));
 	const overseer = o.claude ? await startOverseer(o.store, id, o.claude, recorder) : undefined;
 	const c = counting(armClient(o.url), o.decider, overseer);
 	const scratch: Scratch = {};
-	const seen = { located: false, wrong: false };
+	const seen = { located: false, wrong: false, target: false };
 	const watch = async () => {
 		const t = await sim<Truth>(o.url, "GET", "/sim/truth");
 		const [named, ...others] = t.objects;
 		if (scratch.target && named && apartCm(scratch.target, { pan_deg: named.pan_deg, reach_cm: named.reach_m * 100 }) <= LOCATED_CM) seen.located = true;
+		if (scratch.onto && apartCm(scratch.onto, { pan_deg: t.target.pan_deg, reach_cm: t.target.reach_m * 100 }) <= LOCATED_CM) seen.target = true;
 		if (others.some((x) => x.grasped)) seen.wrong = true;
 		return t;
 	};
@@ -139,7 +146,7 @@ async function episode(o: { url: string; store: Store; category: string; seed: n
 	const t0 = performance.now();
 	let report;
 	try {
-		report = await runGoal({ text: goal, what, steps: o.steps, id: `bench.${o.category}.${o.seed}` }, { arm: c.arm, model: recorded(c.decider, recorder), recorder, view: o.view }, limit, SKILLS, scratch, { prompts: () => readPrompts(o.wordsDir), ...(c.overseer ? { overseer: c.overseer } : {}) });
+		report = await runGoal({ text: goal, what, ...(o.placeAt ? { to: TARGET_NAME } : {}), steps: o.steps, id: `bench.${o.category}.${o.seed}` }, { arm: c.arm, model: recorded(c.decider, recorder), recorder, view: o.view }, limit, SKILLS, scratch, { prompts: () => readPrompts(o.wordsDir), ...(c.overseer ? { overseer: c.overseer } : {}) });
 	} finally {
 		clearInterval(poll);
 	}
@@ -162,7 +169,8 @@ async function episode(o: { url: string; store: Store; category: string; seed: n
 		slow_calls: c.n.slow,
 		fast_calls: c.n.fast,
 		decider: o.decider.id,
-		oracle_instruction: true,
+		oracle_instruction: !o.placeAt,
+		...(o.placeAt ? { target_located: seen.target } : {}),
 		goal,
 		exit: report.exit,
 		reason: report.reason,
@@ -189,13 +197,13 @@ export function table(lines: readonly EpisodeLine[]): string {
 		const k = `${l.label}|${l.category}`;
 		groups.set(k, [...(groups.get(k) ?? []), l]);
 	}
-	const head = ["config", "category", "n", "success", "lifted", "grasped", "located", "progress", "median_s", "slow/ep", "fast/ep", "scalable"];
+	const head = ["config", "category", "n", "success", "lifted", "grasped", "located", "target", "progress", "median_s", "slow/ep", "fast/ep", "scalable"];
 	const rows = [...groups.entries()].map(([k, ls]) => {
 		const [label, category] = k.split("|");
 		const n = ls.length;
 		const frac = (f: (l: EpisodeLine) => boolean) => `${ls.filter(f).length}/${n}`;
 		const slow = median(ls.map((l) => l.slow_calls));
-		return [label!, category!, String(n), frac((l) => l.placed), frac((l) => l.lifted), frac((l) => l.grasped), frac((l) => l.located), (ls.reduce((a, l) => a + l.progress, 0) / n).toFixed(2), String(Math.round(median(ls.map((l) => l.seconds)))), String(slow), String(median(ls.map((l) => l.fast_calls))), slow <= SLOW_CALLS_PER_EPISODE ? "yes" : "no"];
+		return [label!, category!, String(n), frac((l) => l.placed), frac((l) => l.lifted), frac((l) => l.grasped), frac((l) => l.located), ls.some((l) => !l.oracle_instruction) ? frac((l) => Boolean(l.target_located)) : "-", (ls.reduce((a, l) => a + l.progress, 0) / n).toFixed(2), String(Math.round(median(ls.map((l) => l.seconds)))), String(slow), String(median(ls.map((l) => l.fast_calls))), slow <= SLOW_CALLS_PER_EPISODE ? "yes" : "no"];
 	});
 	const widths = head.map((h, i) => Math.max(h.length, ...rows.map((r) => r[i]!.length)));
 	return [head, ...rows].map((r) => r.map((v, i) => v.padEnd(widths[i]!)).join("  ")).join("\n");
@@ -216,6 +224,7 @@ async function main(): Promise<number> {
 			steps: { type: "string" },
 			minutes: { type: "string" },
 			"no-claude": { type: "boolean" },
+			"place-at": { type: "boolean" },
 			overseer: { type: "string" },
 			armd: { type: "string" },
 			out: { type: "string" },
@@ -257,7 +266,8 @@ async function main(): Promise<number> {
 	if (spec) chat.resolve(spec);
 	const models = chat.models;
 	const decider = await makeDecider(config.decider.kind, { config, chat });
-	const label = values.label ?? `${decider.id}${claude ? "+claude" : ""}`;
+	const placeAt = Boolean(values["place-at"]);
+	const label = values.label ?? `${decider.id}${claude ? "+claude" : ""}${placeAt ? "+place_at" : ""}`;
 	const registry = createRegistry();
 	const store = await openStore(runsDir, { models, registry });
 	registry.install(overseerExtension({ store }));
@@ -274,7 +284,7 @@ async function main(): Promise<number> {
 			for (const seed of seeds) {
 				if (stop.signal.aborted) break;
 				console.log(`${label} ${category} seed ${seed} ...`);
-				const line = await episode({ url, store, category, seed, label, steps, minutes, decider, claude, view: config.viewpoints.wrist, wordsDir: config.runsDir, stop: stop.signal });
+				const line = await episode({ url, store, category, seed, label, placeAt, steps, minutes, decider, claude, view: config.viewpoints.wrist, wordsDir: config.runsDir, stop: stop.signal });
 				appendFileSync(out, JSON.stringify(line) + "\n");
 				done.push(line);
 				console.log(`  placed ${line.placed} lifted ${line.lifted} grasped ${line.grasped} located ${line.located} progress ${line.progress} | ${line.seconds} s, ${line.fast_calls} fast, ${line.slow_calls} slow | run #${line.run} ${line.exit}: ${line.reason}`);
@@ -282,7 +292,7 @@ async function main(): Promise<number> {
 	} finally {
 		await store.close();
 	}
-	console.log(`\n${table(done)}\n\n(goals are oracle instructions: side and distance from ground truth)\nlines appended to ${out}`);
+	console.log(`\n${table(done)}\n\n(${placeAt ? `goals name the ${TARGET_NAME}; find_target locates it by sight` : "goals are oracle instructions: side and distance from ground truth"})\nlines appended to ${out}`);
 	return 0;
 }
 

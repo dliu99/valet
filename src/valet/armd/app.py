@@ -29,7 +29,7 @@ BOX_FIELDS = ("x", "y", "w", "d", "h")
 
 class Armd:
     def __init__(self, settings: Settings, servos: Servos, cameras: Cameras, kind: str, poses_path: Path,
-                 clock: Clock | None = None, fake: FakeArm | None = None):
+                 clock: Clock | None = None, fake: FakeArm | None = None, sim=None):
         self.settings = settings
         self.kind = kind
         self.kin = Kinematics()
@@ -39,6 +39,7 @@ class Armd:
         self._locator = None
         self.cameras = cameras
         self.fake = fake
+        self.sim = sim
         self.segmenter = Segmenter()
         self._motion = threading.Lock()
 
@@ -171,10 +172,34 @@ class Armd:
             self.mover.forget_grip()
         return fake.truth()
 
+    def sim_truth(self) -> dict:
+        return self._sim().truth()
+
+    def sim_reset(self, body: dict) -> dict:
+        """A benchmark episode by category and seed (simtask.py); the arm goes back to its start pose, holding."""
+        from .simtask import CATEGORIES, episode
+
+        world = self._sim()
+        category, seed = body.get("category", CATEGORIES[0]), body.get("seed", 0)
+        if category not in CATEGORIES or isinstance(seed, bool) or not isinstance(seed, int):
+            raise ArmdError(400, "bad_request", f"body is {{category, seed}}: category one of {list(CATEGORIES)}, seed an integer")
+        ep = episode(category, seed, world.polar)
+        self.guard.interrupt("sim reset")
+        with self._motion:
+            world.reset(ep)
+            self.guard.hold()
+            self.mover.forget_grip()
+        return world.truth()
+
     def close(self) -> None:
         close = getattr(self.guard.servos, "close", None)
         if close:
             close()
+
+    def _sim(self):
+        if self.sim is None:
+            raise ArmdError(404, "not_found", "sim mode only")
+        return self.sim
 
     def _fake(self) -> FakeArm:
         if self.fake is None:
@@ -191,15 +216,14 @@ def open_fake(settings: Settings, clock: Clock | None = None, poses_path: Path =
     return Armd(settings, arm, FakeCameras(kin, arm), "fake", poses_path, clock=clock, fake=arm)
 
 
-def open_sim(settings: Settings, clock: Clock | None = None, poses_path: Path = SIM_POSES_FILE, spec=None) -> Armd:
+def open_sim(settings: Settings, clock: Clock | None = None, poses_path: Path = SIM_POSES_FILE, category: str = "generalization", seed: int = 0) -> Armd:
     from .guard import RealClock
     from .sim import SimSpec, open_world
     from .simscene import SceneSpec
 
     clock = clock or RealClock()
-    spec = spec or SimSpec(scene=SceneSpec(table_z=settings.table_z))
-    _, arm, cameras = open_world(spec, clock, Kinematics())
-    return Armd(settings, arm, cameras, "sim", poses_path, clock=clock, fake=arm)
+    world, arm, cameras = open_world(SimSpec(scene=SceneSpec(table_z=settings.table_z)), clock, Kinematics(), category, seed)
+    return Armd(settings, arm, cameras, "sim", poses_path, clock=clock, sim=world)
 
 
 def open_so101(settings: Settings, poses_path: Path = POSES_FILE) -> Armd:

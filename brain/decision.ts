@@ -35,6 +35,10 @@ export interface DecisionRequest {
 export interface Usage {
 	input: number;
 	output: number;
+	/** Thinking tokens, billed as output (Gemini's thoughtsTokenCount). */
+	thoughts?: number;
+	/** The exact model that answered. */
+	model?: string;
 }
 
 export interface Exchange {
@@ -92,6 +96,10 @@ export async function makeDecider(kind: DeciderKind, deps: DeciderDeps): Promise
 			model: config.decider.model || (jev ? "jev-latest" : "h2o-lightning-4b"),
 			apiKey: jev ? requireKey("TYPESAFE_API_KEY", "--decider jev") : undefined,
 		});
+	}
+	if (kind === "gemini") {
+		const { gemini, GEMINI_DECISION_MODEL } = await import("./deciders/gemini.ts");
+		return gemini({ apiKey: requireKey("GEMINI_API_KEY", "--decider gemini"), model: config.decider.model || GEMINI_DECISION_MODEL, boxModel: config.decider.boxModel, baseUrl: config.decider.baseUrl });
 	}
 	const { chatDecider } = await import("./deciders/chat.ts");
 	if (!deps.models) throw new Error("the chat decider needs a pi-ai Models collection");

@@ -6,9 +6,9 @@ import type { MutableModels } from "@earendil-works/pi-ai/models";
 import { builtinModels } from "@earendil-works/pi-ai/providers/all";
 import { createRegistry, type ConversationId } from "@earendil-works/pi-durable";
 import { armClient, type ArmClient } from "./arm.ts";
-import { DECIDER_KINDS, loadConfig, loadEnv, type Config, type DeciderKind } from "./config.ts";
+import { DECIDER_KINDS, loadConfig, loadEnv, probability, type Config, type DeciderKind } from "./config.ts";
 import { makeDecider } from "./decision.ts";
-import { runGoal, runSkill, type Exit } from "./director.ts";
+import { GATE, runGoal, runSkill, type Exit } from "./director.ts";
 import { overseerExtension, startOverseer } from "./overseer.ts";
 import { plannerExtension, planRun, type PlannerServices } from "./planner.ts";
 import type { ProgramDeps } from "./program.ts";
@@ -22,8 +22,10 @@ import { serveUI } from "./ui.ts";
 const HELP = `valet: Jev picks every move of the SO-101, Claude writes Jev's cards, armd owns the hardware.
 
   valet run "<goal>"        plan and carry out a goal on the arm
-  valet do "<goal>" --what "<object>" [--where "<place>"] [--steps N] [--no-claude]
-                            Jev picks skills (and how far) toward a goal on the arm, at most N steps (default 24)
+  valet do "<goal>" --what "<object>" [--where "<place>"] [--steps N] [--sure P] [--margin P] [--no-claude]
+                            Jev picks skills (and how far) toward a goal on the arm, at most N steps (default 24);
+                            a choice runs only when at least P sure and P ahead of the next (default from [decider],
+                            0.25 and 0.05; --sure 0 --margin 0 acts on the top choice)
   valet skill <name> --what "<object>" [--amount N]
                             run one skill on the arm (pick, place_left, place_right, place_back, ...)
   valet ask <task.json>     one decision on the current frames, no motion
@@ -31,7 +33,7 @@ const HELP = `valet: Jev picks every move of the SO-101, Claude writes Jev's car
                             re-ask a run's recorded ticks with a task; report agreement with the recorded actions
   valet ui                  the debug UI over runs/valet.sqlite, read-only
 
-  --decider <kind>          jev | h2o | chat (default from [decider], jev)
+  --decider <kind>          jev | h2o | chat | gemini (default from [decider], jev)
   --planner <p/m>           any pi-ai chat model, e.g. anthropic/claude-opus-5-5
   --armd <url>              armd's URL (default from [armd], http://127.0.0.1:8750)
   --config <file>           valet.toml (default: ./valet.toml if present)
@@ -39,7 +41,7 @@ const HELP = `valet: Jev picks every move of the SO-101, Claude writes Jev's car
   --port <n>                the debug UI's port (default 8760)
   --ui                      with run or do: serve the debug UI while the run goes
 
-Keys (TYPESAFE_API_KEY, ANTHROPIC_API_KEY) come from .env here, else from the main checkout's .env.
+Keys (TYPESAFE_API_KEY, ANTHROPIC_API_KEY, GEMINI_API_KEY) come from .env here, else from the main checkout's .env.
 `;
 
 async function main(): Promise<number> {
@@ -57,6 +59,8 @@ async function main(): Promise<number> {
 			what: { type: "string" },
 			where: { type: "string" },
 			steps: { type: "string" },
+			sure: { type: "string" },
+			margin: { type: "string" },
 			amount: { type: "string" },
 			ui: { type: "boolean" },
 			"no-claude": { type: "boolean" },
@@ -77,6 +81,7 @@ async function main(): Promise<number> {
 		config.decider.kind = values.decider as DeciderKind;
 	}
 	if (values.armd) config.armdUrl = values.armd;
+	for (const k of ["sure", "margin"] as const) if (values[k] !== undefined) config.decider.gate[k] = probability(`--${k}`, values[k]);
 
 	if (cmd === "ui") {
 		const store = await openStore(config.runsDir, { readOnly: true });
@@ -132,16 +137,17 @@ async function doGoal(text: string | undefined, what: string | undefined, where:
 	registry.install(overseerExtension({ store, skills: SKILLS }));
 	try {
 		await stopUnfinishedRuns(store);
-		const id = await startRun(store, { kind: "do", goal: `${text} (${what})`, planner: claude ? `${claude.provider}/${claude.modelId}` : "none", decider: decider.id });
+		const gate = { ...GATE, ...config.decider.gate };
+		const id = await startRun(store, { kind: "do", goal: `${text} (${what})`, planner: claude ? `${claude.provider}/${claude.modelId}` : "none", decider: decider.id, gate });
 		if (withUI) {
 			await serveUI({ store, config, models, port: config.uiPort });
 			console.log(`debug UI on http://127.0.0.1:${config.uiPort}`);
 		}
-		console.log(`run #${id}: ${text}\nobject ${what}, decider ${decider.id}, armd ${arm.url}`);
+		console.log(`run #${id}: ${text}\nobject ${what}, decider ${decider.id} (acts at p ${gate.sure}, ${gate.margin} ahead), armd ${arm.url}`);
 		void follow(store, id);
 		const recorder = new Recorder(store.framesDir, conversationSink(store, id));
 		const overseer = claude ? await startOverseer(store, id, claude, recorder) : undefined;
-		const helpers = { prompts: () => readPrompts(config.runsDir), ...(overseer ? { overseer } : {}) };
+		const helpers = { prompts: () => readPrompts(config.runsDir), gate, ...(overseer ? { overseer } : {}) };
 		const report = await runGoal({ text, what, ...(steps ? { steps } : {}) }, { arm, model: recorded(decider, recorder), recorder, view: config.viewpoints.wrist }, stopOnCtrlC(), SKILLS, where ? { where } : {}, helpers);
 		await updateRun(store, id, (r) => Object.assign(r, { status: RUN_STATUS[report.exit], endedAt: Date.now(), summary: `${report.exit}: ${report.reason}` }));
 		console.log(`run #${id}: ${report.exit}: ${report.reason}`);

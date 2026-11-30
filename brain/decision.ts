@@ -7,23 +7,9 @@ export type JsonObject = { [key: string]: Json };
 
 export type ImageName = Cam;
 
-export interface BoxQuestion {
-	type: "box";
-	instructions: string;
-}
-export interface Box {
-	left: number;
-	top: number;
-	right: number;
-	bottom: number;
-}
-export interface BoxAnswer {
-	type: "box";
-	box: Box;
-	confidence: number;
-}
-export type Question = ClassifierQuestion | BoxQuestion;
-export type Answer = ClassifierAnswer | BoxAnswer;
+/** Decision models answer yes/no, choice and score questions only; locating an object is SAM 3's job (armd /segment). */
+export type Question = ClassifierQuestion;
+export type Answer = ClassifierAnswer;
 export type Answers = Record<string, Answer>;
 
 export interface DecisionRequest {

@@ -153,13 +153,11 @@ export const GRASP = {
 	/** About the middle of the objects this arm picks, for reading their sides from above. */
 	mid_height_cm: 5,
 	min_reach_cm: 14,
-	/** A view whose centre ray is within about 25° of straight down reads the axis from the box's centre. */
+	/** A view whose centre ray is within about 25° of straight down reads the axis from the mask's centre. */
 	steep_cos: 0.9,
-	/** A box this close to the picture's edge is taken to be cut off by it. */
-	edge_margin: 0.04,
-	/** How far (in image widths) a held object's box may shift when the arm rises a few cm. */
+	/** How far (in image widths) a held object's mask centre may shift when the arm rises a few cm. */
 	held_max_shift: 0.06,
-	/** Jev's yes, by eye, that the object is between the jaws, enough to call it held when the box test is unsure. */
+	/** Jev's yes, by eye, that the object is between the jaws, enough to call it held when the mask test is unsure. */
 	held_seen: 0.6,
 	max_reach_cm: 42,
 	hover_cm: 13,
@@ -194,37 +192,18 @@ export const SCAN: readonly Partial<Spot & { pitch_deg: number }>[] = [
 ];
 
 type Box = { left: number; top: number; right: number; bottom: number };
-/**
- * The same from SAM 3's mask, which hugs the object and leaves its shadow out, so its lowest pixel is the base's near
- * edge. Null when armd has no segmenter, or the mask is missing or cut off by the picture's edge.
- */
-async function samAxis(r: Robot, what: string): Promise<{ axis: Spot; box: Box; how: string } | null> {
-	const seen = await r.segment(what, { height_cm: GRASP.mid_height_cm });
-	if (!seen.found || !seen.whole) return null;
-	const steep = (seen.rays.centre?.dir[2] ?? 0) < -GRASP.steep_cos;
-	let axis: Spot;
-	if (steep && seen.centre) axis = { pan_deg: seen.centre.pan_deg, reach_cm: seen.centre.reach_cm, height_cm: 0 };
-	else if (seen.foot) {
-		const from = await r.arm();
-		const out = seen.foot.reach_cm >= from.reach_cm ? 1 : -1;
-		axis = { pan_deg: seen.foot.pan_deg, reach_cm: r1(seen.foot.reach_cm + out * GRASP.radius_cm), height_cm: 0 };
-	} else return null;
-	if (axis.reach_cm < GRASP.min_reach_cm || axis.reach_cm > GRASP.max_reach_cm) return null;
-	return { axis, box: seen.box as Box, how: steep ? "SAM mask centre, from above" : "SAM mask base, from the side" };
-}
 
 /**
- * The object's axis from one view. Looking steeply down, the box's centre lies over the axis whatever the object's
- * height; from further off, the box's bottom edge is the object's near side on the table, and the axis one radius on.
+ * The object's axis from one view, from SAM 3's mask, which hugs the object and leaves its shadow out. Looking steeply
+ * down, the mask's centre lies over the axis whatever the object's height; from further off, its lowest pixel is the
+ * base's near edge on the table, and the axis one radius on. Null when armd has no segmenter, or the mask is missing,
+ * cut off by the picture's edge, or out of the arm's reach.
  */
 async function seeAxis(r: Robot, what: string): Promise<{ axis: Spot; box: Box; how: string } | null> {
-	const sam = await samAxis(r, what).catch(() => null);
-	if (sam) return sam;
-	const seen = await r.locate(what, { height_cm: GRASP.mid_height_cm });
-	if (!seen.found) return null;
-	const b = seen.box;
-	if (Math.min(b.left, b.top, 1 - b.right, 1 - b.bottom) < GRASP.edge_margin) {
-		r.log(`find ${what}: box ${JSON.stringify(b)} runs off the picture's edge, so its centre and bottom are not the object's; ignored`);
+	const seen = await r.segment(what, { height_cm: GRASP.mid_height_cm }).catch((e) => (r.log(`find ${what}: no mask: ${(e as Error).message}`), null));
+	if (!seen?.found) return null;
+	if (!seen.whole) {
+		r.log(`find ${what}: mask ${JSON.stringify(seen.box)} is cut off by the ${seen.touches.join(", ")} edge, so its centre and bottom are not the object's; ignored`);
 		return null;
 	}
 	const steep = (seen.rays.centre?.dir[2] ?? 0) < -GRASP.steep_cos;
@@ -236,16 +215,16 @@ async function seeAxis(r: Robot, what: string): Promise<{ axis: Spot; box: Box; 
 		axis = { pan_deg: seen.foot.pan_deg, reach_cm: r1(seen.foot.reach_cm + out * GRASP.radius_cm), height_cm: 0 };
 	} else return null;
 	if (axis.reach_cm < GRASP.min_reach_cm || axis.reach_cm > GRASP.max_reach_cm) {
-		r.log(`find ${what}: box ${JSON.stringify(seen.box)} puts it at reach ${axis.reach_cm} cm, out of the arm's range; ignored`);
+		r.log(`find ${what}: mask ${JSON.stringify(seen.box)} puts it at reach ${axis.reach_cm} cm, out of the arm's range; ignored`);
 		return null;
 	}
-	return { axis, box: seen.box, how: steep ? "box centre, from above" : "box bottom, from the side" };
+	return { axis, box: seen.box, how: steep ? "mask centre, from above" : "mask base, from the side" };
 }
 
 const apart = (a: Spot, b: Spot) => Math.hypot(a.reach_cm - b.reach_cm, ((a.pan_deg - b.pan_deg) / DEG) * (a.reach_cm + b.reach_cm) / 2);
 
 /**
- * A pose to look at `axis` from: 10 cm nearer the base and above, where the box's bottom edge shows the object's base;
+ * A pose to look at `axis` from: 10 cm nearer the base and above, where the mask's bottom edge shows the object's base;
  * an object close to the base is seen steeply from above instead.
  */
 export const lookAt = (axis: Spot, nudge_cm = 0) =>
@@ -254,7 +233,7 @@ export const lookAt = (axis: Spot, nudge_cm = 0) =>
 		: { pan_deg: axis.pan_deg, reach_cm: r1(Math.max(14, axis.reach_cm - 4 + nudge_cm)), height_cm: 16, pitch_deg: 60 };
 
 /**
- * Where an upright object's axis stands. Jev's box can run long past the object's base, so one view is not trusted:
+ * Where an upright object's axis stands. One mask can take in a neighbour or miss the base, so one view is not trusted:
  * look again from a pose aimed at the first answer, and keep answers that agree within `agree_cm`.
  */
 export async function find(r: Robot, what: string, o: { agree_cm?: number; views?: number } = {}): Promise<SkillResult & { axis?: Spot }> {
@@ -266,13 +245,13 @@ export async function find(r: Robot, what: string, o: { agree_cm?: number; views
 	}
 	if (!first) return { ok: false, why: `${what} not in view from any scan pose` };
 	const seen = [first.axis];
-	r.log(`find ${what}: box ${JSON.stringify(first.box)} (${first.how}) -> axis ${JSON.stringify(first.axis)}`);
+	r.log(`find ${what}: mask ${JSON.stringify(first.box)} (${first.how}) -> axis ${JSON.stringify(first.axis)}`);
 	for (let v = 1; v < (o.views ?? 4); v++) {
 		const last = seen.at(-1)!;
 		await goTo(r, lookAt(last, v === 1 ? 0 : -3));
 		const next = await seeAxis(r, what);
 		if (!next) continue;
-		r.log(`find ${what}: box ${JSON.stringify(next.box)} (${next.how}) -> axis ${JSON.stringify(next.axis)}`);
+		r.log(`find ${what}: mask ${JSON.stringify(next.box)} (${next.how}) -> axis ${JSON.stringify(next.axis)}`);
 		const match = seen.find((s) => apart(s, next.axis) <= (o.agree_cm ?? 2));
 		seen.push(next.axis);
 		if (match) {
@@ -294,26 +273,26 @@ export function besideLeft(axis: Spot, height_cm: number, o: { radius_cm?: numbe
 export const depthAt = (pitch_deg: number) => r1((GRASP.depth_cm * Math.cos((pitch_deg * Math.PI) / 180)) / Math.cos((55 * Math.PI) / 180));
 
 /**
- * Whether the object rides in the jaws: a held object moves with the wrist camera, so its box barely shifts when the
- * arm rises `cm`; one left on the desk shrinks and slides. Held a few cm from the lens, its box often runs off the
- * picture and takes in the jaws, so Jev's eye on the grip backs the box test up. Grip current alone also reads
- * "holding" on a jaw jammed on an edge or on something else.
+ * Whether the object rides in the jaws: a held object moves with the wrist camera, so its mask barely shifts or
+ * shrinks when the arm rises `cm`; one left on the desk shrinks and slides. Held a few cm from the lens, SAM can miss
+ * it or take in the jaws, so Jev's eye on the grip backs the mask test up. Grip current alone also reads "holding" on a
+ * jaw jammed on an edge or on something else.
  */
 export async function holds(r: Robot, what: string, cm = 3): Promise<{ held: boolean; why: string }> {
-	const a = await r.locate(what);
-	if (!a.found) return { held: false, why: `${what} not in view` };
+	const look = () => r.segment(what).catch((e) => ({ found: false as const, score: 0, error: (e as Error).message }));
+	const a = await look();
 	await goBy(r, { height_cm: cm });
-	const b = await r.locate(what);
-	if (!b.found) return { held: false, why: `${what} left the view when the arm rose ${cm} cm` };
-	const centre = (x: Box) => [(x.left + x.right) / 2, (x.top + x.bottom) / 2] as const;
-	const [ax, ay] = centre(a.box);
-	const [bx, by] = centre(b.box);
-	const moved = Math.hypot(bx - ax, by - ay);
-	const grew = (b.box.right - b.box.left) / Math.max(0.01, a.box.right - a.box.left);
-	const rode = moved <= GRASP.held_max_shift && grew > 0.85;
+	const b = a.found ? await look() : a;
+	let rode = false;
+	let test: string;
+	if (a.found && b.found) {
+		const moved = Math.hypot(b.centroid.u - a.centroid.u, b.centroid.v - a.centroid.v);
+		const grew = Math.sqrt(b.area / Math.max(1e-4, a.area));
+		rode = moved <= GRASP.held_max_shift && grew > 0.85;
+		test = `mask moved ${moved.toFixed(3)} and scaled ${grew.toFixed(2)}x when the arm rose ${cm} cm`;
+	} else test = `no mask of the ${what} ${a.found ? `after the arm rose ${cm} cm` : "before rising"}`;
 	const seen = await r.check(`Is the ${what} held between the gripper's two jaws?`);
-	const held = rode || seen >= GRASP.held_seen;
-	return { held, why: `box moved ${moved.toFixed(3)} and scaled ${grew.toFixed(2)}x when the arm rose ${cm} cm; held between the jaws by eye p ${seen}` };
+	return { held: rode || seen >= GRASP.held_seen, why: `${test}; held between the jaws by eye p ${seen}` };
 }
 
 /** The spot `cm` to the arm's left (negative: right) of `from` along a straight line, at the same reach. */

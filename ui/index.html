@@ -7,14 +7,14 @@
 <style>
 :root {
   --bg: #f6f5f2; --panel: #ffffff; --ink: #1d1d1b; --muted: #6b6a66; --line: #e3e1db;
-  --accent: #2f6fde; --yes: #2c8a4b; --no: #c2412d; --unsure: #b7791f; --code: #f1efe9; --box: #e8467c;
+  --accent: #2f6fde; --yes: #2c8a4b; --no: #c2412d; --unsure: #b7791f; --code: #f1efe9;
   --yes-bg: rgba(44, 138, 75, .1); --no-bg: rgba(194, 65, 45, .09); --unsure-bg: rgba(183, 121, 31, .12); --accent-bg: rgba(47, 111, 222, .09);
   --claude: #8250c4; --claude-bg: rgba(130, 80, 196, .09);
   --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 @media (prefers-color-scheme: dark) {
   :root { --bg: #151514; --panel: #1f1f1d; --ink: #ecebe6; --muted: #9b9a94; --line: #34332f;
-    --accent: #6b9cf0; --yes: #4fb873; --no: #e06b55; --unsure: #d9a441; --code: #262624; --box: #ff6f9c;
+    --accent: #6b9cf0; --yes: #4fb873; --no: #e06b55; --unsure: #d9a441; --code: #262624;
     --claude: #b58cf0; --claude-bg: rgba(181, 140, 240, .12); --yes-bg: rgba(79, 184, 115, .13); --no-bg: rgba(224, 107, 85, .12); --unsure-bg: rgba(217, 164, 65, .14); --accent-bg: rgba(107, 156, 240, .13); }
 }
 * { box-sizing: border-box; }
@@ -47,9 +47,6 @@ main { padding: 20px 24px 80px; min-width: 0; }
 .frame { position: relative; margin-bottom: 8px; }
 .frame img { width: 100%; display: block; border-radius: 6px; background: var(--code); }
 .frame .cap { font: 11px var(--mono); color: var(--muted); margin-top: 2px; }
-.ov { position: absolute; border: 2px solid var(--box); border-radius: 3px; box-shadow: 0 0 0 1px rgba(0, 0, 0, .35); pointer-events: none; }
-.ov.win { border: 1.5px dashed #2fbf71; }
-.ov.old { border-color: var(--muted); border-style: dotted; }
 .q { padding: 6px 0; border-top: 1px solid var(--line); }
 .q:first-child { border-top: 0; }
 .q .id { font-family: var(--mono); font-size: 11px; color: var(--muted); }
@@ -265,7 +262,7 @@ const UNSURE_WHY = /^unsure; ran nothing/;
 const store = { get: (k) => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch {} } };
 async function get(path) { const r = await fetch(path); return r.json(); }
 
-let config = { deciders: ["jev", "h2o", "chat"], decider: "jev", sure: 0.35, locateMin: 0.3, armd: "" };
+let config = { deciders: ["jev", "h2o", "chat"], decider: "jev", sure: 0.35, armd: "" };
 /** The shown run's decider's thresholds: its own from runs/calibration.json, else the director's constants. */
 const bar = () => ({ sure: config.sure, margin: config.margin, ...(config.calibration?.[detail?.run?.decider] ?? {}) });
 let library = { skills: [], error: null, file: "brain/skills.ts", mtime: 0, prompts: { texts: {}, history: [] }, defaults: {} };
@@ -706,13 +703,12 @@ function editsView(c) {
   ];
 }
 
-function shot(ref, caption, boxes = []) {
+function shot(ref, caption) {
   if (!ref) return h("div", { class: "m" }, "no frame recorded");
   const src = `/frames/${ref.sha256}.jpg`;
   return h("figure", { class: "shot" },
     h("a", { class: "shot-img", href: src, target: "_blank", title: "open the full frame" },
-      h("img", { src, width: ref.width, height: ref.height, alt: caption ?? ref.cam, loading: "lazy" }),
-      boxes.map((b) => h("div", { class: "ov", style: `left:${b.left * 100}%;top:${b.top * 100}%;width:${(b.right - b.left) * 100}%;height:${(b.bottom - b.top) * 100}%` }))),
+      h("img", { src, width: ref.width, height: ref.height, alt: caption ?? ref.cam, loading: "lazy" })),
     h("figcaption", {}, caption ? `${caption} · ` : "", ref.cam, ref.width ? ` ${ref.width}×${ref.height}` : "", ` · ${ref.sha256.slice(0, 10)}`));
 }
 
@@ -791,16 +787,12 @@ function looksView(s) {
 function lookView(t) {
   const items = Object.entries(t.questions || {}).map(([id, q]) => {
     const a = t.answers?.[id];
-    if (q.type === "box") {
-      const ok = a?.type === "box" && a.confidence >= config.locateMin;
-      return { kind: "locate", text: q.instructions, box: a?.box, p: a?.confidence, answer: a ? `confidence ${fx(a.confidence)}${ok ? ": found" : `: below ${config.locateMin}, not found`}` : "no answer" };
-    }
     if (q.type === "bool") return { kind: "check", text: q.instructions, p: a?.probability, answer: a ? `yes, p ${fx(a.probability)}` : "no answer" };
     if (q.type === "choice" && a?.type === "choice") return { kind: "choice", text: q.instructions, p: a.probabilities[a.choice], answer: `${a.choice}, p ${fx(a.probabilities[a.choice])}` };
     return { kind: q.type, text: q.instructions, answer: a ? JSON.stringify(a) : "no answer" };
   });
   return h("div", { class: "look" },
-    shot(t.frames?.[0], null, items.filter((x) => x.box).map((x) => x.box)),
+    shot(t.frames?.[0], null),
     h("div", {},
       items.map((x) => h("div", { class: "look-q" }, h("span", { class: "kind" }, x.kind), h("q", {}, x.text),
         h("div", { class: "look-a" }, x.p != null ? h("span", { class: "pbar" }, h("i", { style: `width:${x.p * 100}%` })) : null, x.answer))),

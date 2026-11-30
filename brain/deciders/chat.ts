@@ -10,8 +10,6 @@ const FORMAT = `Reply with one JSON object whose keys are the question ids:
 - a yes/no question: {"probability": p}, the probability that the answer is yes (true);
 - a score question: {"score": s, "confidence": c}, s the position on its levels, numbered from 0 in the order given, and may \
 fall between two levels;
-- a box question: {"box": {"left": l, "top": t, "right": r, "bottom": b}, "confidence": c}, edges as fractions 0..1 of the image from its \
-top-left corner.
 `;
 
 export function chatDecider(models: Models, provider: string, modelId: string): DecisionModel {
@@ -86,9 +84,5 @@ function readOne(id: string, q: Question, a: any): Answer {
 		return { type: "choice", choice, probabilities, confidence: probabilities[choice]! };
 	}
 	if (q.type === "bool") return { type: "bool", probability: p(a.probability) };
-	if (q.type === "box") {
-		if (!a.box) throw new DecisionError(`the chat model gave no box for ${id}`);
-		return { type: "box", box: { left: p(a.box.left), top: p(a.box.top), right: p(a.box.right), bottom: p(a.box.bottom) }, confidence: p(a.confidence) };
-	}
 	return { type: "score", score: Math.min(q.criteria.length - 1, Math.max(0, Number(a.score) || 0)), confidence: p(a.confidence) };
 }

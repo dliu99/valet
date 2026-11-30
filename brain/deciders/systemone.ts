@@ -65,7 +65,6 @@ export function wireRequest(model: string, req: DecisionRequest): JsonObject {
 }
 
 function wireQuestion(q: Question): JsonObject {
-	if (q.type === "box") return { type: "box", instructions: q.instructions };
 	if (q.type === "bool") return { type: "noul", instructions: q.instructions, criteria: q.criteria };
 	if (q.type === "choice") return { type: "choice", instructions: q.instructions, criteria: q.criteria };
 	return { type: "score", instructions: q.instructions, criteria: q.criteria };
@@ -96,11 +95,6 @@ function readAnswer(label: string, id: string, q: Question, a: any): Answer {
 	if (q.type === "bool") {
 		if (a.type !== "noul") throw new DecisionError(`${label} did not answer ${id} with a noul`);
 		return { type: "bool", probability: num(a.noul, "noul") };
-	}
-	if (q.type === "box") {
-		if (a.type !== "box" || !a.box) throw new DecisionError(`${label} did not answer ${id} with a box`);
-		const box = { left: num(a.box.left, "box.left"), top: num(a.box.top, "box.top"), right: num(a.box.right, "box.right"), bottom: num(a.box.bottom, "box.bottom") };
-		return { type: "box", box, confidence: num(a.confidence, "confidence") };
 	}
 	if (a.type !== "score") throw new DecisionError(`${label} did not answer ${id} with a score`);
 	return { type: "score", score: num(a.score, "score"), confidence: num(a.confidence, "confidence") };

@@ -108,6 +108,9 @@ export interface SegmentOptions {
 	maxSide?: number;
 	mask?: boolean;
 	frame?: boolean;
+	/** A recorded upright frame (base64 JPEG) to segment instead of the live one, and the wrist roll it was turned at. */
+	image?: string;
+	wrist_roll_deg?: number;
 }
 export const SEGMENT_TIMEOUT_MS = 60_000;
 
@@ -120,7 +123,8 @@ export interface ArmClient {
 	act(motion: Motion): Promise<MotionResult>;
 	hold(): Promise<ArmState>;
 	poses(): Promise<Poses>;
-	locate(u: number, v: number, aspect: number, heightM: number): Promise<Located>;
+	/** Where (u, v) of the upright wrist frame lies on a plane heightM above the table, at the live joints or the given ones. */
+	locate(u: number, v: number, aspect: number, heightM: number, joints?: Record<string, number>): Promise<Located>;
 	triangulate(a: Ray, b: Ray): Promise<Triangulated>;
 	segment(prompts: string[], opts?: SegmentOptions): Promise<Segmentation>;
 }
@@ -158,7 +162,7 @@ export function armClient(url: string, timeoutMs = 15_000): ArmClient {
 		act: (motion) => call("POST", "/act", { motion }),
 		hold: () => call("POST", "/hold"),
 		poses: () => call("GET", "/poses"),
-		locate: (u, v, aspect, heightM) => call("POST", "/locate", { u, v, aspect, height_m: heightM }),
+		locate: (u, v, aspect, heightM, joints) => call("POST", "/locate", { u, v, aspect, height_m: heightM, ...(joints ? { joints } : {}) }),
 		triangulate: (a, b) => call("POST", "/triangulate", { a, b }),
 		segment: (prompts, opts = {}) => {
 			const { maxSide, ...rest } = opts;

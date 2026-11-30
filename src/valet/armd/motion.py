@@ -24,6 +24,7 @@ JAMMED_IF_CLOSED_LESS_THAN_PCT = 5.0
 GRIP_MOVED_SINCE_PCT = 6.0
 DROPPED_IF_CLOSED_FURTHER_PCT = 1.5
 SHORT_OF_TARGET_M = 0.03
+FLOOR_M = 0.005
 LAST_GRASP_POSE = "last_grasp"
 DELTA_FIELDS = ("pan_deg", "reach_m", "height_m", "pitch_deg", "roll_deg")
 
@@ -140,12 +141,24 @@ class Mover:
         target = self._clamped(wanted)
         biggest = float(np.max(np.abs(target - start)[:ARM_JOINTS]))
         n = max(1, math.ceil(EASED_PEAK_OVER_MEAN_SPEED * biggest / speed / self.guard.tick_s))
-        followed = self.guard.follow(start + (target - start) * _smoothstep(k / n) for k in range(1, n + 1))
+        path = [start + (target - start) * _smoothstep(k / n) for k in range(1, n + 1)]
+        floor = self._below_floor(start, path)
+        if floor:
+            return Outcome(False, refused=floor)
+        followed = self.guard.follow(path)
         clamped = "clamped at the joint limits" if np.max(np.abs(target - wanted)) > 0.01 else None
         short = float(np.linalg.norm(self.kin.pose(followed.final.q).xyz - self.kin.pose(target).xyz))
         blocked = f"ended {short * 100:.1f} cm from the target (blocked)" if short > SHORT_OF_TARGET_M else None
         stopped = followed.stopped or clamped or blocked
         return Outcome(stopped is None, stopped=stopped)
+
+    def _below_floor(self, start: np.ndarray, path: list[np.ndarray]) -> str | None:
+        """The jaw tips may not go below the table plus FLOOR_M, nor further below it when they already are."""
+        floor = self.table_z + FLOOR_M
+        lowest = min(float(self.kin.tip(q)[2, 3]) for q in path)
+        if lowest >= floor or lowest >= float(self.kin.tip(start)[2, 3]) - 0.001:
+            return None
+        return f"the jaw tips would go down to {(lowest - self.table_z) * 100:.1f} cm over the table, under its {FLOOR_M * 100:.1f} cm floor"
 
     def grip(self, to: object, pct: object = None) -> Outcome:
         if to not in ("open", "close"):

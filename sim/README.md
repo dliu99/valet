@@ -41,6 +41,9 @@ square".
 
 Long-horizon (two objects in turn) is not in yet: runGoal acts on one object per goal.
 
+Without an overseer (`--no-claude`) the bench does not offer `line_up`, which can only fail then. A decider that
+answers no box questions (gemini-decision-1) cannot run `find_object` unless armd has SAM 3 for `/segment`.
+
 ## How close it is to the real arm
 
 | | Matched to the real SO-101 | Not matched |

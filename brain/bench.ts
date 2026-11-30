@@ -14,7 +14,7 @@ import { armClient, type ArmClient } from "./arm.ts";
 import { DECIDER_KINDS, loadConfig, loadEnv, type DeciderKind } from "./config.ts";
 import type { DecisionModel } from "./decision.ts";
 import { makeDecider } from "./decision.ts";
-import { runGoal } from "./director.ts";
+import { runGoal, thresholdsFor } from "./director.ts";
 import { overseerExtension, startOverseer, type Overseer } from "./overseer.ts";
 import { readPrompts } from "./prompts.ts";
 import { conversationSink, openStore, recorded, Recorder, startRun, updateRun, type Store } from "./record.ts";
@@ -146,7 +146,7 @@ async function episode(o: { url: string; store: Store; category: string; seed: n
 	const t0 = performance.now();
 	let report;
 	try {
-		report = await runGoal({ text: goal, what, ...(o.placeAt ? { to: TARGET_NAME } : {}), steps: o.steps, id: `bench.${o.category}.${o.seed}` }, { arm: c.arm, model: recorded(c.decider, recorder), recorder, view: o.view }, limit, SKILLS, scratch, { prompts: () => readPrompts(o.wordsDir), ...(c.overseer ? { overseer: c.overseer } : {}) });
+		report = await runGoal({ text: goal, what, ...(o.placeAt ? { to: TARGET_NAME } : {}), steps: o.steps, id: `bench.${o.category}.${o.seed}` }, { arm: c.arm, model: recorded(c.decider, recorder), recorder, view: o.view }, limit, SKILLS, scratch, { prompts: () => readPrompts(o.wordsDir, o.decider.id), thresholds: thresholdsFor(o.wordsDir, o.decider.id), ...(c.overseer ? { overseer: c.overseer } : {}) });
 	} finally {
 		clearInterval(poll);
 	}

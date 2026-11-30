@@ -54,6 +54,8 @@ export interface Label {
 	skill: string;
 	amount?: number;
 	why: string;
+	/** Other offered skills just as right from this state; a scorer should count them as right too. */
+	also?: string[];
 }
 
 /** The oracle closes once the tips are within these of where approach aims them for the box as it truly stands. */
@@ -74,6 +76,10 @@ export const ORACLE = {
 export function oracleStep(offered: readonly string[], f: Facts, t: Truth): Label {
 	const has = (k: string) => offered.includes(k);
 	const first = (...picks: Label[]): Label => picks.find((p) => has(p.skill)) ?? { skill: "stuck", why: `none of ${picks.map((p) => p.skill).join(", ")} is ready` };
+	const or = (label: Label, ...alternatives: string[]): Label => {
+		const also = alternatives.filter((k) => has(k) && k !== label.skill);
+		return also.length ? { ...label, also } : label;
+	};
 	const onSquare = (t.target_from_box?.dist_cm ?? Infinity) <= 3 && t.box.tilt_deg <= 15 && !t.held;
 
 	if (t.score.placed) return { skill: "done", why: `the box is on the square (${(t.score.off_target_m * 100).toFixed(1)} cm off), upright, let go` };
@@ -84,12 +90,12 @@ export function oracleStep(offered: readonly string[], f: Facts, t: Truth): Labe
 		if (f.at_set_down_height) return first({ skill: "open", why: "set down: let go" });
 		if (!t.held) return first({ skill: "lower", why: "the box is not in the jaws after all; set the grip down to let go" });
 		const d = t.target_from_box?.dist_cm ?? 0;
-		if (d > ORACLE.place_tolerance_cm && f.place_named) return first({ skill: "place_at", why: `the box is ${d} cm from the square` }, { skill: "lower", why: "place_at is not ready" });
+		if (d > ORACLE.place_tolerance_cm && f.place_named) return or(first({ skill: "place_at", why: `the box is ${d} cm from the square` }, { skill: "lower", why: "place_at is not ready" }), ...(d <= 3 ? ["lower"] : []));
 		return first({ skill: "lower", why: `the box is over the square (${d} cm off)` });
 	}
 	if (f.gripper !== "open") {
 		if (f.gripper === "holding" && !f.grip_failed_check) return first({ skill: "lift", why: t.touching_jaws ? "the jaws closed on the box" : "the jaws closed on something; lift checks it" }, { skill: "open", why: "lift is not ready" });
-		return first({ skill: "open", why: `the gripper is ${f.gripper}; open it` }, { skill: "retreat", why: "open is not ready" });
+		return or(first({ skill: "open", why: `the gripper is ${f.gripper}; open it` }, { skill: "retreat", why: "open is not ready" }), ...(f.object_located ? [] : ["find_object"]));
 	}
 	if (!f.object_located) return first({ skill: "find_object", why: "the box has not been located" });
 
@@ -105,7 +111,7 @@ export function oracleStep(offered: readonly string[], f: Facts, t: Truth): Labe
 	if (f.jaw_tip_height_cm >= GRASP.clear_cm) {
 		if (!f.jaws_beside_object) return first({ skill: "approach", why: "the jaws are not above the box yet" }, { skill: "find_object", why: "approach is not ready" });
 		if (Math.hypot(right, out) > ORACLE.lost_cm) return first({ skill: "find_object", why: `the jaws are beside where the box was thought to be, ${off}` });
-		if (!sideOk) return first(nudgeSide);
+		if (!sideOk) return or(first(nudgeSide), ...(outOk ? [] : [nudgeOut.skill]));
 		if (!outOk) return first(nudgeOut);
 		const grip = round1(Math.min(8, Math.max(1, t.box.h_cm - GRASP.below_top_cm)));
 		return first({ skill: "descend", amount: grip, why: `the jaws are beside the box (${off}); its top is ${t.box.h_cm} cm up` });

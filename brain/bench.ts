@@ -90,24 +90,30 @@ function timeRateLimits(current: () => Tally | null): void {
 	};
 }
 
-/** The step decision in flight: the true state when it was asked, and the oracle's answer to it. */
+/** The episode's seed, and the step decision in flight: the true state when it was asked, and the oracle's answer to it. */
 interface Pending {
+	seed: number;
+	split: Split;
 	before: Truth | null;
 	label: Label | null;
 }
+
+type Split = "heldout" | "dev";
+/** valet_sim.task.BENCHMARK_SEEDS (0-19) are held out: score and promote on them, never train. Other seeds are for development. */
+export const splitOf = (seed: number): Split => (Number.isInteger(seed) && seed >= 0 && seed < 20 ? "heldout" : "dev");
 
 /**
  * The recorder's sink, with the true state appended after every step and the motions' wall time counted. Each step is
  * also handed to `stepped` with the truth after it, for steps.jsonl.
  */
-function truthSink(inner: Sink, sim: SimClient, t: Tally, stepped: (data: Record<string, unknown>, after: Truth) => void): Sink {
+function truthSink(inner: Sink, sim: SimClient, t: Tally, pending: Pending, stepped: (data: Record<string, unknown>, after: Truth) => void): Sink {
 	return {
 		async append(kind, data) {
 			await inner.append(kind, data);
 			if (kind === MotionEntry.kind) t.motionMs += Number(data.ms) || 0;
 			if (kind === StepEntry.kind) {
 				const after = await sim.truth();
-				await inner.append("valet.truth", { task: data.task ?? null, step: data.step ?? null, at: "after", truth: after as never });
+				await inner.append("valet.truth", { seed: pending.seed, task: data.task ?? null, step: data.step ?? null, at: "after", truth: after as never });
 				stepped(data as Record<string, unknown>, after);
 			}
 		},
@@ -139,7 +145,7 @@ function accounted(inner: RecordedModel, sim: SimClient, sink: Sink, t: Tally, s
 					if (before) {
 						pending.before = before;
 						pending.label = labelFor(req, before);
-						await sink.append("valet.truth", { task: c.task ?? null, tick: c.tick ?? null, at: "decide", truth: before as never, label: pending.label as never });
+						await sink.append("valet.truth", { seed: pending.seed, split: pending.split, task: c.task ?? null, tick: c.tick ?? null, at: "decide", truth: before as never, label: pending.label as never });
 					}
 					return answers;
 				} catch (e) {
@@ -274,13 +280,13 @@ async function main(): Promise<number> {
 			outer.signal.addEventListener("abort", () => stop.abort(outer.signal.reason), { once: true });
 			const reset = await sim.reset(seed);
 			const run = await startRun(store, { kind: "do", goal: `bench ${values.name}/${variant} seed ${seed}: ${GOAL.text} (${GOAL.what})`, planner: "none", decider: decider.id, ...(gate ? { gate } : {}) } as Parameters<typeof startRun>[1]);
-			const pending: Pending = { before: null, label: null };
+			const pending: Pending = { seed, split: splitOf(seed), before: null, label: null };
 			const stepped = (d: Record<string, unknown>, after: Truth) => {
-				const row = { experiment: values.name, config: variant, seed, run, step: d.step, skill: d.skill, amount: d.amount ?? null, p: d.p ?? null, ok: d.ok, why: d.why, label: pending.label, before: pending.before, after };
+				const row = { experiment: values.name, config: variant, seed, split: pending.split, run, step: d.step, skill: d.skill, amount: d.amount ?? null, p: d.p ?? null, ok: d.ok, why: d.why, label: pending.label, before: pending.before, after };
 				appendFileSync(stepsFile, `${JSON.stringify(row)}\n`);
 				pending.before = pending.label = null;
 			};
-			const sink = truthSink(conversationSink(store, run), sim, t, stepped);
+			const sink = truthSink(conversationSink(store, run), sim, t, pending, stepped);
 			const recorder = new Recorder(store.framesDir, sink);
 			const deps: ProgramDeps = { arm, model: accounted(recorded(decider, recorder), sim, sink, t, stop, defaultModel, pending), recorder, view: config.viewpoints.wrist };
 			const t0 = performance.now();
@@ -303,6 +309,7 @@ async function main(): Promise<number> {
 				experiment: values.name,
 				config: variant,
 				seed,
+				split: pending.split,
 				placed: s.placed,
 				lifted: s.lifted,
 				/**

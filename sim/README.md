@@ -72,7 +72,7 @@ down on the blue square." (what: white box, where: blue square), and scores it f
 
 ```bash
 node brain/bench.ts --name <exp> --decider oracle|gemini|jev|... [--seeds 0-19] [--variant <label>] \
-    [--armd http://127.0.0.1:8751] [--steps 24] [--prompts <runs dir>] [--again]
+    [--armd http://127.0.0.1:8751] [--steps 24] [--prompts <runs dir>] [--sure P --margin P] [--again]
 uv run --no-sync python -m valet_sim.scoreboard experiments/<exp>/results
 node brain/cli.ts ui --runs runs/bench/<exp>      # every decision, motion, frame and true state, per episode
 ```
@@ -81,16 +81,21 @@ node brain/cli.ts ui --runs runs/bench/<exp>      # every decision, motion, fram
   model quota (`quota`), lost its model to an outage or crashed (`error`), or was stopped with Ctrl-C (`interrupted`) is
   not a result: the scoreboard skips it and the next bench runs it again. Per-minute rate limits are waited out and
   their wait is kept out of `seconds`.
+- Seeds 0-19 are held out: score and promote on them, never train or tune on them. Develop on any other seed
+  (`--seeds 100-119`, under its own `--name`): its rows carry `split: "dev"` and the scoreboard leaves them out.
 - `--decider oracle` (`brain/oracle.ts`) answers every question from `/sim/truth`: the step and amount the skills are
   meant to be used with for the box as it truly stands. It is an upper bound: what still fails with it is the skills'
   or the motion's doing. Its step is also the `label` logged beside every other decider's choice.
+- `--sure P --margin P` set the director's choice gate (runGoal's `Helpers.gate`: a choice runs only when at least
+  P sure and P ahead of the next; `--sure 0 --margin 0` acts on the top choice). The default variant label then
+  carries the gate, and each episode row records it as `gate`.
 - Episodes run one at a time per armd; run deciders side by side on separate armd ports and `--runs` directories.
 
 `experiments/<exp>/results/episodes.jsonl`, one line per episode, the scoreboard's fields first:
 
 | field | |
 |---|---|
-| `experiment`, `config`, `seed` | `--name`, `--variant` (default: the decider's id), the benchmark seed |
+| `experiment`, `config`, `seed`, `split` | `--name`, `--variant` (default: the decider's id), the seed, `heldout` for 0-19 and `dev` for any other |
 | `placed`, `lifted` | the score at the end, from truth |
 | `seconds` | what the episode would take on the arm: simulated motion time plus wall time outside motions (wall time with `--realtime`), without rate-limit waits |
 | `slow_calls`, `fast_calls` | overseer (Claude) calls, decider calls |
@@ -99,12 +104,13 @@ node brain/cli.ts ui --runs runs/bench/<exp>      # every decision, motion, fram
 | `steps`, `skills` | steps taken, and each as `skill amount`, ` x` when it failed |
 | `sim_s`, `wall_s`, `model_s`, `rate_wait_s` | simulated seconds, wall seconds, seconds inside the decider (waits excluded), seconds waiting out rate limits |
 | `model_errors`, `off_target_cm`, `tilt_deg`, `released` | decider errors, and the final score's details |
-| `decider`, `run`, `runs`, `commit`, `at` | decider id, run id in the `runs` store, the code's commit (`+dirty` if edited), finish time |
+| `decider`, `gate`, `run`, `runs`, `commit`, `at` | decider id, the choice gate from `--sure/--margin` (null: the director's default), run id in the `runs` store, the code's commit (`+dirty` if edited), finish time |
 
-`experiments/<exp>/results/steps.jsonl`, one line per step: `experiment`, `config`, `seed`, `run`, `step`, `skill`,
-`amount`, `p` (the decider's probability for it), `ok`, `why` (the skill's result), `label` (the oracle's
-`{skill, amount?, why}` for the same offered choices and facts), and `before` and `after`: the true state when the step
-was decided and after it ran. These are for analysis and prompt optimisation; nothing in them reaches a decider.
+`experiments/<exp>/results/steps.jsonl`, one line per step: `experiment`, `config`, `seed`, `split`, `run`, `step`,
+`skill`, `amount`, `p` (the decider's probability for it), `ok`, `why` (the skill's result), `label` (the oracle's
+`{skill, amount?, why, also?}` for the same offered choices and facts: `why` is one sentence in the arm's terms, `also`
+the other offered skills just as right from there), and `before` and `after`: the true state when the step was decided
+and after it ran. These are for analysis and prompt optimisation; nothing in them reaches a decider.
 
 The true state (`/sim/truth`), in the arm's terms: cm, degrees, `pan_deg` positive to the arm's right, `reach_cm` from
 the pan axis, `right_cm`/`out_cm` across and along the arm's radial line through the box:
@@ -121,8 +127,20 @@ the pan axis, `right_cm`/`out_cm` across and along the arm's radial line through
 
 The runs (`runs/bench/<exp>`) are an ordinary valet run store: `valet ui` reads it. Each episode is a run of kind
 `do` named `bench <exp>/<variant> seed N`, with the recorder's usual entries (every decision's exact wire request and
-response, motions, steps, frames) plus `valet.truth` entries the bench adds: `{at: "decide", task, tick, truth, label}`
-when a step is decided and `{at: "after", task, step, truth}` after it runs.
+response, motions, steps, frames) plus `valet.truth` entries the bench adds: `{at: "decide", seed, split, task, tick,
+truth, label}` when a step is decided and `{at: "after", seed, task, step, truth}` after it runs.
+
+To read them without the page: `node brain/cli.ts ui --runs runs/bench/<exp>`, then `GET /api/runs` (every run) and
+`GET /api/runs/<id>` (one run with its entries in order). Frames are `runs/bench/<exp>/frames/<sha256>.jpg`, named by
+the `sha256` of each frame ref. The entries (`brain/record.ts`; the store under them is being replaced, the entries
+are not):
+
+| kind | one per | fields |
+|---|---|---|
+| `valet.tick` | question put to the decider | `task`, `tick`, `role`, `decider`, `state`, `questions`, `frames` (`{cam, sha256, width, height}`), `wire: {request, response}` exactly as sent and received, `answers`, `reading`, `ms`, `usage`, `error` |
+| `valet.step` | step the director takes | `task`, `step`, `skill`, `amount`, `unit`, `p`, `ok`, `why`, `result`, `log`, `held`, `ms` |
+| `valet.motion` | arm motion | `task`, `tick`, `motion`, `result`, `error`, `ms` |
+| `valet.truth` | step, bench only | the two shapes above; `decide` carries the `task` and `tick` of the decision it sits beside |
 
 Speed: run fast, an oracle episode (seed 3, 10 steps) took 14.4 s of wall time against 36.9 s with `--realtime`
 (2.6x); motions run about 13x faster than real time, and most of what remains is rendering, mask fits and recording.

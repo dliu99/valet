@@ -95,7 +95,8 @@ export function oracleStep(offered: readonly string[], f: Facts, t: Truth): Labe
 	}
 	if (f.gripper !== "open") {
 		if (f.gripper === "holding" && !f.grip_failed_check) return first({ skill: "lift", why: t.touching_jaws ? "the jaws closed on the box" : "the jaws closed on something; lift checks it" }, { skill: "open", why: "lift is not ready" });
-		return or(first({ skill: "open", why: `the gripper is ${f.gripper}; open it` }, { skill: "retreat", why: "open is not ready" }), ...(f.object_located ? [] : ["find_object"]));
+		// approach opens the jaws itself, and finding the box first costs nothing.
+		return or(first({ skill: "open", why: `the gripper is ${f.gripper}; open it` }, { skill: "retreat", why: "open is not ready" }), f.object_located ? "approach" : "find_object");
 	}
 	if (!f.object_located) return first({ skill: "find_object", why: "the box has not been located" });
 

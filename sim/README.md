@@ -130,8 +130,9 @@ The runs (`runs/bench/<exp>`) are an ordinary valet run store: `valet ui` reads 
 response, motions, steps, frames) plus `valet.truth` entries the bench adds: `{at: "decide", seed, split, task, tick,
 truth, label}` when a step is decided and `{at: "after", seed, task, step, truth}` after it runs.
 
-To read them without the page: `node brain/cli.ts ui --runs runs/bench/<exp>`, then `GET /api/runs` (every run) and
-`GET /api/runs/<id>` (one run with its entries in order). Frames are `runs/bench/<exp>/frames/<sha256>.jpg`, named by
+To read them without the page: `node brain/cli.ts ui --runs runs/bench/<exp>`, then `GET /api/runs`
+(`{runs: [{id, kind, goal, status, decider, startedAt, endedAt, summary, ...}]}`) and `GET /api/runs/<id>` (one run
+with its entries in order). Frames are `runs/bench/<exp>/frames/<sha256>.jpg`, named by
 the `sha256` of each frame ref. The entries (`brain/record.ts`; the store under them is being replaced, the entries
 are not):
 

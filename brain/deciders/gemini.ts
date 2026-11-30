@@ -23,18 +23,26 @@ export function geminiDecider(opts: GeminiOptions): DecisionModel {
 		async decide(req, ctx) {
 			const request = wireRequest(opts.model, opts.resolution, req);
 			let res: Response;
-			try {
-				res = await fetch(url, {
-					method: "POST",
-					headers: { "Content-Type": "application/json", "x-goog-api-key": opts.apiKey },
-					body: JSON.stringify(request),
-					signal: AbortSignal.timeout(opts.timeoutMs ?? 20_000),
-				});
-			} catch (e) {
-				ctx.exchange?.({ request, response: { error: (e as Error).message }, usage: null });
-				throw new DecisionError(`gemini unreachable: ${(e as Error).message}`);
+			let text: string;
+			for (let attempt = 0; ; attempt++) {
+				try {
+					res = await fetch(url, {
+						method: "POST",
+						headers: { "Content-Type": "application/json", "x-goog-api-key": opts.apiKey },
+						body: JSON.stringify(request),
+						signal: AbortSignal.timeout(opts.timeoutMs ?? 20_000),
+					});
+				} catch (e) {
+					ctx.exchange?.({ request, response: { error: (e as Error).message }, usage: null });
+					throw new DecisionError(`gemini unreachable: ${(e as Error).message}`);
+				}
+				text = await res.text();
+				// Over the per-minute token limit: wait as long as the API asks, a few times, rather than lose the decision.
+				const wait = res.status === 429 && attempt < MAX_RATE_RETRIES ? retryDelayMs(res, text) : null;
+				if (wait === null) break;
+				ctx.exchange?.({ request, response: { status: res.status, body: parseJson(text) ?? text, retry_in_ms: wait }, usage: null });
+				await new Promise((r) => setTimeout(r, wait));
 			}
-			const text = await res.text();
 			const body = parseJson(text);
 			const exchange: Exchange = { request, response: res.ok ? body : { status: res.status, body: body ?? text }, usage: readUsage(body) };
 			ctx.exchange?.(exchange);
@@ -96,6 +104,17 @@ function readAnswer(id: string, q: Question, a: any): Answer {
 	if (q.type === "box") throw new DecisionError(`gemini has no box questions (${id})`);
 	if (a.type !== "score") throw new DecisionError(`gemini did not answer ${id} with a score`);
 	return { type: "score", score: num(a.score, "score"), confidence: num(a.confidence, "confidence") };
+}
+
+const MAX_RATE_RETRIES = 3;
+const MAX_RATE_WAIT_MS = 65_000;
+
+function retryDelayMs(res: Response, text: string): number | null {
+	const header = Number(res.headers.get("retry-after"));
+	const said = /retry in (\d+(?:\.\d+)?)s/i.exec(text);
+	const s = Number.isFinite(header) && header > 0 ? header : said ? Number(said[1]) : 30;
+	const ms = Math.ceil(s * 1000) + 500;
+	return ms <= MAX_RATE_WAIT_MS ? ms : null;
 }
 
 function readUsage(body: unknown): Exchange["usage"] {

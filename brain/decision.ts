@@ -92,6 +92,8 @@ export async function makeDecider(kind: DeciderKind, deps: DeciderDeps): Promise
 			baseUrl: config.decider.baseUrl || (jev ? JEV_BASE_URL : H2O_BASE_URL),
 			model: config.decider.model || (jev ? "jev-latest" : "h2o-lightning-4b"),
 			apiKey: jev ? requireKey("TYPESAFE_API_KEY", "--decider jev") : undefined,
+			// h2o runs on this Mac: ~20 s for a step's six questions, longer while its weights load.
+			timeoutMs: jev ? 20_000 : 120_000,
 		});
 	}
 	if (kind === "gemini") {

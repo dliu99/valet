@@ -80,19 +80,39 @@ function describe(questions: Record<string, Question>) {
 }
 
 export function readChatAnswers(questions: Record<string, Question>, text: string): Answers {
-	const start = text.indexOf("{");
-	const end = text.lastIndexOf("}");
-	let raw: Record<string, any>;
-	try {
-		raw = JSON.parse(text.slice(start, end + 1));
-	} catch {
-		throw new DecisionError(`the chat model's reply is not JSON: ${text.slice(0, 200)}`);
-	}
+	// A model may think aloud and correct itself between objects; the last object that answers a question is its answer.
+	const ids = Object.keys(questions);
+	const raw = jsonObjects(text).findLast((o) => ids.some((id) => id in o));
+	if (!raw) throw new DecisionError(`the chat model's reply holds no JSON answers: ${text.slice(0, 200)}`);
 	const out: Answers = {};
 	for (const [id, q] of Object.entries(questions)) {
 		const a = raw[id];
 		if (!a) throw new DecisionError(`the chat model gave no answer to ${id}`);
 		out[id] = readOne(id, q, a);
+	}
+	return out;
+}
+
+/** Every top-level {...} in the text that parses as a JSON object, in order. */
+function jsonObjects(text: string): Record<string, any>[] {
+	const out: Record<string, any>[] = [];
+	let depth = 0;
+	let start = -1;
+	let inString = false;
+	for (let i = 0; i < text.length; i++) {
+		const c = text[i];
+		if (inString) {
+			if (c === "\\") i++;
+			else if (c === '"') inString = false;
+		} else if (c === '"') inString = depth > 0;
+		else if (c === "{") {
+			if (depth++ === 0) start = i;
+		} else if (c === "}" && depth > 0 && --depth === 0) {
+			try {
+				const v = JSON.parse(text.slice(start, i + 1));
+				if (v && typeof v === "object" && !Array.isArray(v)) out.push(v);
+			} catch {}
+		}
 	}
 	return out;
 }

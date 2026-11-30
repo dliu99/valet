@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { parse } from "smol-toml";
+import type { Gate } from "./director.ts";
 
 export type DeciderKind = "jev" | "h2o" | "chat" | "gemini";
 export const DECIDER_KINDS: readonly DeciderKind[] = ["jev", "h2o", "chat", "gemini"];
@@ -8,7 +9,8 @@ export const DECIDER_KINDS: readonly DeciderKind[] = ["jev", "h2o", "chat", "gem
 export interface Config {
 	armdUrl: string;
 	viewpoints: { wrist: string; side: string };
-	decider: { kind: DeciderKind; baseUrl: string; model: string; chat: string; boxModel: string };
+	/** `gate` holds only what [decider] sets; the rest of the gate is the director's GATE. */
+	decider: { kind: DeciderKind; baseUrl: string; model: string; chat: string; boxModel: string; gate: Partial<Gate> };
 	planner: { provider: string; model: string };
 	uiPort: number;
 	runsDir: string;
@@ -17,7 +19,7 @@ export interface Config {
 export const DEFAULTS: Config = {
 	armdUrl: "http://127.0.0.1:8750",
 	viewpoints: { wrist: "on the gripper, looking along the jaws", side: "fixed, beside the table" },
-	decider: { kind: "jev", baseUrl: "", model: "", chat: "anthropic/claude-opus-5-5", boxModel: "gemini-3.1-flash-lite" },
+	decider: { kind: "jev", baseUrl: "", model: "", chat: "anthropic/claude-opus-5-5", boxModel: "gemini-3.1-flash-lite", gate: {} },
 	planner: { provider: "anthropic", model: "claude-opus-5-5" },
 	uiPort: 8760,
 	runsDir: "runs",
@@ -40,11 +42,18 @@ export function loadConfig(path?: string): Config {
 			model: t.decider?.model ?? d.decider.model,
 			chat: t.decider?.chat ?? d.decider.chat,
 			boxModel: t.decider?.box_model ?? d.decider.boxModel,
+			gate: Object.fromEntries((["sure", "margin"] as const).filter((k) => t.decider?.[k] !== undefined).map((k) => [k, probability(`[decider] ${k}`, t.decider[k])])),
 		},
 		planner: { provider: t.planner?.provider ?? d.planner.provider, model: t.planner?.model ?? d.planner.model },
 		uiPort: t.ui?.port ?? d.uiPort,
 		runsDir: d.runsDir,
 	};
+}
+
+export function probability(name: string, v: unknown): number {
+	const p = typeof v === "string" && v.trim() !== "" ? Number(v) : v;
+	if (typeof p !== "number" || !(p >= 0 && p <= 1)) throw new Error(`${name} must be a number from 0 to 1, got ${JSON.stringify(v)}`);
+	return p;
 }
 
 export function loadEnv(cwd = process.cwd()): string | undefined {

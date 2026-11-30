@@ -36,9 +36,15 @@ export interface GoalReport {
 }
 
 export const DEFAULT_STEPS = 24;
-/** With about ten skills on offer, a top choice this likely, and this far ahead of the next, is acted on. */
+/** With about ten skills on offer, a top choice this likely, and this far ahead of the next, is acted on (set for Jev's spread). */
 export const SKILL_SURE = 0.25;
 export const SKILL_MARGIN = 0.05;
+/** A top choice runs only when at least `sure` likely and `margin` ahead of the next; otherwise nothing runs. */
+export interface Gate {
+	sure: number;
+	margin: number;
+}
+export const GATE: Gate = { sure: SKILL_SURE, margin: SKILL_MARGIN };
 /** A skill that fails the same way this many times in a row ends the goal: choosing it again will not help. */
 export const REPEATS = 3;
 /** How many times a goal may go on at Claude's say-so after Jev stops. */
@@ -147,10 +153,13 @@ export interface Helpers {
 	overseer?: Overseer;
 	/** The words Jev reads, with Claude's rewrites; read afresh each step. */
 	prompts?: () => Prompts;
+	/** How sure a choice must be to run (default GATE); { sure: 0, margin: 0 } acts on the top choice. */
+	gate?: Gate;
 }
 
 export async function runGoal(goal: Goal, deps: ProgramDeps, signal: AbortSignal, skills: readonly Skill[] = SKILLS, scratch: Scratch = {}, more: Helpers = {}): Promise<GoalReport> {
 	const prompts = more.prompts ?? (() => ({ texts: {}, history: [] }));
+	const gate = more.gate ?? GATE;
 	const names = skills.map((k) => k.name);
 	const clash = names.find((n, i) => isEnd(n) || names.indexOf(n) !== i);
 	if (clash) throw new Error(`skill name ${clash} is taken (skills: ${names.join(", ")}; done and stuck are reserved)`);
@@ -279,7 +288,7 @@ export async function runGoal(goal: Goal, deps: ProgramDeps, signal: AbortSignal
 		const { choice, p, skill, amount } = reading!;
 		const how = amount !== undefined ? { amount } : {};
 
-		if (p < SKILL_SURE || reading!.margin < SKILL_MARGIN) {
+		if (p < gate.sure || reading!.margin < gate.margin) {
 			await record(n, { skill: choice, ...how, p, ok: false, why: "unsure; ran nothing", ms: 0 });
 			if (++unsure >= UNSURE_HANDBACK) {
 				const r = await handback("unsure", `Jev was unsure ${unsure} steps in a row (last: ${choice} at p ${p.toFixed(2)})`);

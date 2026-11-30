@@ -560,12 +560,14 @@ const choiceOf = (s) => s.result?.skill ?? s.tick?.reading?.action ?? "?";
 const amountOf = (s) => (s.result ? (s.result.amount == null ? null : `${s.result.amount} ${s.result.unit === "deg" ? "°" : s.result.unit}`) : s.tick?.step);
 const choiceText = (s) => [choiceOf(s), amountOf(s)].filter(Boolean).join(" ");
 const pOf = (s) => s.result?.p ?? s.tick?.reading?.p;
+/** The gate this run acted at; runs from before it was recorded used the defaults. */
+const runGate = () => detail?.run?.gate ?? config;
 
 function outcome(s) {
   if (s.tick?.error) return { cls: "bad", word: "error", text: `the decision failed: ${s.tick.error}` };
   const r = s.result;
   if (!r) return detail.run.status === "running" ? { cls: "running", word: "running", text: `running ${choiceText(s)}…` } : { cls: "bad", word: "no result", text: "no result was recorded for this step" };
-  if (UNSURE_WHY.test(r.why)) return { cls: "unsure", word: "unsure", text: `Jev was unsure (p ${fx(r.p)}: below ${config.sure}, or under ${config.margin} ahead of the next choice): nothing ran` };
+  if (UNSURE_WHY.test(r.why)) return { cls: "unsure", word: "unsure", text: `Jev was unsure (p ${fx(r.p)}: below ${runGate().sure}, or under ${runGate().margin} ahead of the next choice): nothing ran` };
   if (r.skill === "done") return { cls: "ok", word: "done", text: r.why };
   if (r.skill === "stuck") return { cls: "bad", word: "stuck", text: r.why };
   return r.ok ? { cls: "ok", word: "ok", text: r.why } : { cls: "bad", word: "failed", text: r.why };
@@ -733,10 +735,10 @@ function choiceView(t, chosen) {
       const est = aq && aa?.type === "score" ? levelAt(aq.criteria, aa.score) : null;
       return h("div", { class: `opt${row.name === chosen ? " chosen" : ""}${ENDS.has(row.name) ? " end" : ""}` },
         h("div", { class: "opt-top" }, h("code", {}, row.name), rewriteTag(rewriteOf(row.name, row.says)), est ? h("span", { class: "opt-amt", title: `amount score ${fx(aa.score)}` }, "about ", est) : null, h("span", { class: "opt-p" }, fx(row.p))),
-        h("div", { class: "opt-bar" }, h("i", { style: `width:${row.p * 100}%` }), h("s", { style: `left:${config.sure * 100}%` })),
+        h("div", { class: "opt-bar" }, h("i", { style: `width:${row.p * 100}%` }), h("s", { style: `left:${runGate().sure * 100}%` })),
         h("div", { class: "says" }, row.says));
     })),
-    h("div", { class: "legend" }, a ? `confidence ${fx(a.confidence)} · ` : "no answer · ", "the", h("s"), `mark is ${config.sure}: below it, or under ${config.margin} ahead of the next choice, Jev is unsure and nothing runs`),
+    h("div", { class: "legend" }, a ? `confidence ${fx(a.confidence)} · ` : "no answer · ", "the", h("s"), `mark is ${runGate().sure}: below it, or under ${runGate().margin} ahead of the next choice, Jev is unsure and nothing runs`),
     notOffered.length ? h("p", { class: "not-offered" }, "Not offered at this step (precondition false): ", notOffered.flatMap((k, j) => [j ? ", " : "", h("code", { title: k.ready ?? "" }, k.name)])) : null);
 }
 

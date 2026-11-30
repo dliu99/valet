@@ -102,6 +102,8 @@ export interface RunState {
 	programs: Json[];
 	/** Claude's verdicts at the checkpoints of a `do` run. */
 	checkpoints: Json[];
+	/** How sure a `do` choice had to be to run; null on runs from before it was recorded (they used 0.25 and 0.05). */
+	gate: { sure: number; margin: number } | null;
 }
 
 export const RunDoc = defineDoc<RunState>({
@@ -110,7 +112,7 @@ export const RunDoc = defineDoc<RunState>({
 	scope: "conversation",
 	history: "latest",
 	fork: "initial",
-	initial: () => ({ kind: "run", goal: "", startedAt: 0, endedAt: null, status: "running", summary: null, planner: "", decider: "", tasks: [], programs: [], checkpoints: [] }),
+	initial: () => ({ kind: "run", goal: "", startedAt: 0, endedAt: null, status: "running", summary: null, planner: "", decider: "", tasks: [], programs: [], checkpoints: [], gate: null }),
 	checkpointWhen: () => true,
 });
 
@@ -149,7 +151,7 @@ export async function openStore(runsDir: string, opts: { readOnly?: boolean; mod
 	return { harness, runsDir, framesDir, readOnly: Boolean(opts.readOnly), close: () => harness.close(ctx) };
 }
 
-export async function startRun(store: Store, init: Pick<RunState, "kind" | "goal" | "planner" | "decider">): Promise<ConversationId> {
+export async function startRun(store: Store, init: Pick<RunState, "kind" | "goal" | "planner" | "decider"> & Partial<Pick<RunState, "gate">>): Promise<ConversationId> {
 	const conv = await store.harness.createConversation({ ownership: { kind: "ownerless" } }, ctx);
 	const startedAt = Date.now();
 	await conv.commit(async (tx) => {

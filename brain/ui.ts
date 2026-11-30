@@ -7,7 +7,7 @@ import { armClient } from "./arm.ts";
 import { DECIDER_KINDS, type Config, type DeciderKind } from "./config.ts";
 import { makeDecider, type DecisionModel, type Exchange } from "./decision.ts";
 import { ctx, fileSink, recorded, Recorder, RunDoc, RunIndex, runEntries, TickEntry, type Store, type TickData } from "./record.ts";
-import { SKILL_MARGIN, SKILL_SURE } from "./director.ts";
+import { GATE } from "./director.ts";
 import { CLAIMS, ON_DISAGREE } from "./overseer.ts";
 import { LOCATE_MIN_CONFIDENCE } from "./program.ts";
 import { CHOICE_TARGET, DEFAULT_CHOICE, readPrompts } from "./prompts.ts";
@@ -56,7 +56,7 @@ export async function serveUI(opts: UIOptions): Promise<Server> {
 				const file = join(store.framesDir, parts[1]!);
 				return existsSync(file) ? send(200, readFileSync(file), "image/jpeg", "max-age=31536000, immutable") : send(404, { error: "no such frame" });
 			}
-			if (req.method === "GET" && url.pathname === "/api/config") return send(200, { deciders: DECIDER_KINDS, decider: config.decider.kind, armd: config.armdUrl, sure: SKILL_SURE, margin: SKILL_MARGIN, locateMin: LOCATE_MIN_CONFIDENCE, claims: CLAIMS, onDisagree: ON_DISAGREE });
+			if (req.method === "GET" && url.pathname === "/api/config") return send(200, { deciders: DECIDER_KINDS, decider: config.decider.kind, armd: config.armdUrl, ...GATE, ...config.decider.gate, locateMin: LOCATE_MIN_CONFIDENCE, claims: CLAIMS, onDisagree: ON_DISAGREE });
 			if (req.method === "GET" && url.pathname === "/api/skills") return send(200, { ...(await library()), prompts: promptsNow(store.runsDir), defaults: { [CHOICE_TARGET]: DEFAULT_CHOICE } });
 			if (req.method === "GET" && url.pathname === "/api/live") {
 				const state = await live.state().catch((e: Error) => e);

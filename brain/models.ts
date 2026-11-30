@@ -68,6 +68,6 @@ function localModel(id: string, baseUrl: string): Model<"openai-completions"> {
 
 export function splitModel(spec: string): { provider: string; modelId: string } {
 	const i = spec.indexOf("/");
-	if (i < 1) throw new Error(`expected provider/model, got ${JSON.stringify(spec)}`);
+	if (i < 1 || i === spec.length - 1) throw new Error(`expected provider/model, got ${JSON.stringify(spec)}`);
 	return { provider: spec.slice(0, i), modelId: spec.slice(i + 1) };
 }

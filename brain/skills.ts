@@ -617,7 +617,8 @@ export const SKILLS: readonly Skill[] = [
 	{
 		name: "lower",
 		says: "Lower the held object straight down until it stands on the desk, here.",
-		ready: (f) => f.object_held && !f.at_set_down_height,
+		// With a target named, only over it: lowering short of it sets the object down in the wrong place.
+		ready: (f) => f.object_held && !f.at_set_down_height && f.over_target !== false,
 		run: async (r, _a, s) => {
 			const at = s.held!.grasp.height_cm;
 			await goTo(r, { height_cm: at + 2.5 });

@@ -58,6 +58,8 @@ export interface Caps {
 export interface DecisionModel {
 	id: string;
 	caps: Caps;
+	/** The exact request it would send for `req`, when that is fixed by `req` alone; the eval caches answers by it. */
+	wire?(req: DecisionRequest): unknown;
 	decide(req: DecisionRequest, ctx: DecideCtx): Promise<Answers>;
 }
 

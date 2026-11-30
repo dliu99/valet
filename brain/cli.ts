@@ -22,7 +22,7 @@ import { serveUI } from "./ui.ts";
 const HELP = `valet: Jev picks every move of the SO-101, Claude writes Jev's cards, armd owns the hardware.
 
   valet run "<goal>"        plan and carry out a goal on the arm
-  valet do "<goal>" --what "<object>" [--steps N] [--no-claude]
+  valet do "<goal>" --what "<object>" [--where "<place>"] [--steps N] [--no-claude]
                             Jev picks skills (and how far) toward a goal on the arm, at most N steps (default 24)
   valet skill <name> --what "<object>" [--amount N]
                             run one skill on the arm (pick, place_left, place_right, place_back, ...)
@@ -55,6 +55,7 @@ async function main(): Promise<number> {
 			run: { type: "string" },
 			task: { type: "string" },
 			what: { type: "string" },
+			where: { type: "string" },
 			steps: { type: "string" },
 			amount: { type: "string" },
 			ui: { type: "boolean" },
@@ -88,7 +89,7 @@ async function main(): Promise<number> {
 	const arm = armClient(config.armdUrl);
 	const models = builtinModels();
 	if (cmd === "run") return run(arg, config, arm, models, values.planner ?? `${config.planner.provider}/${config.planner.model}`, Boolean(values.ui));
-	if (cmd === "do") return doGoal(arg, values.what, values.steps, config, arm, models, Boolean(values.ui), values["no-claude"] ? null : splitModel(values.planner ?? `${config.planner.provider}/${config.planner.model}`));
+	if (cmd === "do") return doGoal(arg, values.what, values.where, values.steps, config, arm, models, Boolean(values.ui), values["no-claude"] ? null : splitModel(values.planner ?? `${config.planner.provider}/${config.planner.model}`));
 	if (cmd === "skill") return oneSkill(arg, values.what, values.amount, config, arm, models);
 	if (cmd === "ask") return ask(arg, config, arm, models);
 	return replay(values.run, values.task, config, models);
@@ -120,7 +121,7 @@ async function run(goal: string | undefined, config: Config, arm: ArmClient, mod
 	return result.status === "done" ? 0 : 1;
 }
 
-async function doGoal(text: string | undefined, what: string | undefined, stepsArg: string | undefined, config: Config, arm: ArmClient, models: MutableModels, withUI: boolean, claude: { provider: string; modelId: string } | null): Promise<number> {
+async function doGoal(text: string | undefined, what: string | undefined, where: string | undefined, stepsArg: string | undefined, config: Config, arm: ArmClient, models: MutableModels, withUI: boolean, claude: { provider: string; modelId: string } | null): Promise<number> {
 	if (!text || !what) throw new Error('valet do "<goal>" --what "<object>" [--steps N]');
 	const steps = stepsArg === undefined ? undefined : Number(stepsArg);
 	if (steps !== undefined && !(Number.isInteger(steps) && steps > 0)) throw new Error("--steps is a whole number above 0");
@@ -141,7 +142,7 @@ async function doGoal(text: string | undefined, what: string | undefined, stepsA
 		const recorder = new Recorder(store.framesDir, conversationSink(store, id));
 		const overseer = claude ? await startOverseer(store, id, claude, recorder) : undefined;
 		const helpers = { prompts: () => readPrompts(config.runsDir), ...(overseer ? { overseer } : {}) };
-		const report = await runGoal({ text, what, ...(steps ? { steps } : {}) }, { arm, model: recorded(decider, recorder), recorder, view: config.viewpoints.wrist }, stopOnCtrlC(), SKILLS, {}, helpers);
+		const report = await runGoal({ text, what, ...(steps ? { steps } : {}) }, { arm, model: recorded(decider, recorder), recorder, view: config.viewpoints.wrist }, stopOnCtrlC(), SKILLS, where ? { where } : {}, helpers);
 		await updateRun(store, id, (r) => Object.assign(r, { status: RUN_STATUS[report.exit], endedAt: Date.now(), summary: `${report.exit}: ${report.reason}` }));
 		console.log(`run #${id}: ${report.exit}: ${report.reason}`);
 		return report.exit === "done" ? 0 : 1;

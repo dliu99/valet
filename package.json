@@ -13,6 +13,7 @@
   "scripts": {
     "valet": "node brain/cli.ts",
     "eval": "node brain/eval.ts",
+    "label": "node brain/label.ts",
     "check": "tsc --noEmit"
   },
   "dependencies": {

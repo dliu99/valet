@@ -32,6 +32,12 @@ npm run valet -- run "pick up the bottle and move it left" --ui
 request and response; any tick can be re-asked with an edited goal. Runs are kept in
 `runs/valet.sqlite`, frames under `runs/frames/<sha256>.jpg`.
 
+## Sim and bench
+
+`valet-armd serve --sim --allow-motion` runs armd on MuJoCo physics and rendered cameras instead of the bus
+(`uv pip install -e '.[sim]'`). `npm run bench` runs `valet do` on its seeded scenes and scores each episode from
+the sim's ground truth; see [sim/README.md](sim/README.md).
+
 ## Checks
 
 ```bash

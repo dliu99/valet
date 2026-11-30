@@ -99,7 +99,8 @@ function boxCall(url: URL, model: string, req: DecisionRequest): Call {
 	return {
 		model,
 		url,
-		request: { contents: [{ role: "user", parts }], generationConfig: { responseMimeType: "application/json", responseSchema: schema, temperature: 0 } },
+		// Thinking adds tens of seconds and does not help detection; "low" is the least Gemini 3 flash models accept.
+		request: { contents: [{ role: "user", parts }], generationConfig: { responseMimeType: "application/json", responseSchema: schema, temperature: 0, thinkingConfig: { thinkingLevel: "low" } } },
 		read: (body) => {
 			const parts = (body?.candidates?.[0]?.content?.parts ?? []) as { text?: string; thought?: boolean }[];
 			const text = parts.flatMap((p) => (p.text && !p.thought ? [p.text] : [])).join("");
@@ -144,10 +145,11 @@ async function post(call: Call, apiKey: string, timeoutMs: number): Promise<Repl
 		const body = parseJson(text);
 		if (res.status !== 429 && res.status !== 500 && res.status !== 503) return { ok: res.ok, status: res.status, body, text };
 		const quotas = quotaIds(body);
-		const daily = quotas.some((q) => /PerDay/i.test(q));
+		const message = String((body as any)?.error?.message ?? "");
+		const daily = quotas.some((q) => /PerDay/i.test(q)) || /per day|daily/i.test(message);
 		const delay = retryDelayMs(body) ?? Math.min(30_000, 1000 * 2 ** tries) * (0.75 + Math.random() / 2);
 		if (daily || waitedMs + delay > MAX_RATE_WAIT_MS) return { ok: false, status: res.status, body, text, limited: { quotas, daily, waitedMs, tries } };
-		console.error(`${call.model}: HTTP ${res.status}${quotas.length ? ` (${quotas.join(", ")})` : ""}; trying again in ${(delay / 1000).toFixed(1)} s`);
+		console.error(`${call.model}: HTTP ${res.status}${quotas.length ? ` (${quotas.join(", ")})` : ""} ${message.slice(0, 120)}; trying again in ${(delay / 1000).toFixed(1)} s`);
 		await sleep(delay);
 		waitedMs += delay;
 	}

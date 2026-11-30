@@ -48,8 +48,10 @@ export const amountId = (skill: string) => `amount_${skill}`;
 
 const ENDS = {
 	done: "`goal` is accomplished.",
-	stuck: "`goal` cannot be accomplished with these skills from here.",
+	stuck: "Stop for good: something no skill can fix keeps `goal` from going on, such as the object being gone.",
 } as const;
+/** Without this, deciders read the offered skills as the whole toolset and choose stuck before the next skill is ready. */
+const READY_ONLY = "Only the skills that can run now are listed; the others come once these have run.";
 type End = keyof typeof ENDS;
 const isEnd = (choice: string): choice is End => choice in ENDS;
 
@@ -86,7 +88,7 @@ export function compileGoal(goal: Goal, skills: readonly Skill[], s: Situation, 
 	const questions: Record<string, Question> = {
 		[CHOICE_ID]: {
 			type: "choice",
-			instructions: choice,
+			instructions: `${choice} ${READY_ONLY}`,
 			criteria: { ...Object.fromEntries(skills.map((k) => [k.name, k.says])), ...ENDS },
 		},
 	};
@@ -287,7 +289,7 @@ export async function runGoal(goal: Goal, deps: ProgramDeps, signal: AbortSignal
 		}
 		unsure = 0;
 		if (!skill) {
-			await record(n, { skill: choice, p, ok: choice === "done", why: choice === "done" ? "Jev judged the goal accomplished" : "Jev judged the goal out of reach of these skills", ms: 0 });
+			await record(n, { skill: choice, p, ok: choice === "done", why: choice === "done" ? "Jev judged the goal accomplished" : "Jev judged the goal blocked for good", ms: 0 });
 			if (choice === "done") {
 				const v = await oversee("done");
 				if (v && !v.agree) continue;

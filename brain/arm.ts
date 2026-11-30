@@ -50,7 +50,6 @@ export interface MotionResult {
 }
 
 export type Frames = Partial<Record<Cam, Frame>>;
-export type Poses = Record<string, { joints: Partial<ArmState["joints"]> }>;
 
 export class ArmError extends Error {
 	readonly kind: string;
@@ -111,17 +110,13 @@ export interface SegmentOptions {
 }
 export const SEGMENT_TIMEOUT_MS = 60_000;
 
-export type Triangulated = { ok: true; xyz_m: number[]; pan_deg: number; reach_m: number; height_m: number; gap_m: number; angle_deg: number } | { ok: false; why: string; angle_deg: number };
-
 export interface ArmClient {
 	readonly url: string;
 	state(): Promise<ArmState>;
 	frames(cams: readonly Cam[], maxSide?: number): Promise<{ frames: Frames; missing: Partial<Record<Cam, string>> }>;
 	act(motion: Motion): Promise<MotionResult>;
 	hold(): Promise<ArmState>;
-	poses(): Promise<Poses>;
 	locate(u: number, v: number, aspect: number, heightM: number): Promise<Located>;
-	triangulate(a: Ray, b: Ray): Promise<Triangulated>;
 	segment(prompts: string[], opts?: SegmentOptions): Promise<Segmentation>;
 }
 
@@ -157,9 +152,7 @@ export function armClient(url: string, timeoutMs = 15_000): ArmClient {
 		frames: (cams, maxSide) => call("POST", "/frames", maxSide ? { cams, max_side: maxSide } : { cams }),
 		act: (motion) => call("POST", "/act", { motion }),
 		hold: () => call("POST", "/hold"),
-		poses: () => call("GET", "/poses"),
 		locate: (u, v, aspect, heightM) => call("POST", "/locate", { u, v, aspect, height_m: heightM }),
-		triangulate: (a, b) => call("POST", "/triangulate", { a, b }),
 		segment: (prompts, opts = {}) => {
 			const { maxSide, ...rest } = opts;
 			return call("POST", "/segment", { prompts, ...rest, ...(maxSide ? { max_side: maxSide } : {}) }, Math.max(timeoutMs, SEGMENT_TIMEOUT_MS));

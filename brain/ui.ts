@@ -3,17 +3,15 @@ import { createServer, type IncomingMessage, type Server } from "node:http";
 import { join } from "node:path";
 import type { MutableModels } from "@earendil-works/pi-ai/models";
 import type { ConversationId } from "@earendil-works/pi-durable";
-import { armClient } from "./arm.ts";
+import { armClient, type ArmState } from "./arm.ts";
 import { DECIDER_KINDS, type Config, type DeciderKind } from "./config.ts";
 import { makeDecider, type DecisionModel, type Exchange } from "./decision.ts";
-import { ctx, fileSink, recorded, Recorder, RunDoc, RunIndex, runEntries, TickEntry, type Store, type TickData } from "./record.ts";
+import { ctx, fileSink, recorded, recordedDecisions, Recorder, requestOf, RunDoc, RunIndex, runEntries, type Store } from "./record.ts";
 import { GATE } from "./director.ts";
 import { CLAIMS, ON_DISAGREE } from "./overseer.ts";
 import { LOCATE_MIN_CONFIDENCE } from "./program.ts";
 import { CHOICE_TARGET, DEFAULT_CHOICE, readPrompts } from "./prompts.ts";
 import type { Skill } from "./skills.ts";
-import { reask } from "./stage.ts";
-import { validate, type Task } from "./task.ts";
 
 const PAGE = new URL("../ui/index.html", import.meta.url);
 const SKILLS_FILE = new URL("./skills.ts", import.meta.url);
@@ -69,23 +67,15 @@ export async function serveUI(opts: UIOptions): Promise<Server> {
 			if (req.method === "GET" && url.pathname === "/api/runs") return send(200, await listRuns(store));
 			if (req.method === "GET" && parts[0] === "api" && parts[1] === "runs" && parts[2]) return send(200, await runDetail(store, frames, Number(parts[2]) as ConversationId));
 			if (req.method === "POST" && url.pathname === "/api/reask") {
-				const body = JSON.parse(await readBody(req)) as { run: number; entry: string; task: Task; decider: DeciderKind };
+				const body = JSON.parse(await readBody(req)) as { run: number; entry: string; decider: DeciderKind };
 				if (!DECIDER_KINDS.includes(body.decider)) return send(400, { error: `decider: one of ${DECIDER_KINDS.join(", ")}` });
 				const model = await decider(body.decider);
-				const errors = validate(body.task);
-				if (errors.length) return send(400, { error: `invalid task: ${errors.join("; ")}` });
-				const tick = await findTick(store, body.run as ConversationId, body.entry);
-				if (!tick) return send(404, { error: "no such tick" });
-				let exchange: Exchange | undefined;
-				const result = await reask(body.task, tick, { model: recorded(model, frames), recorder: frames, view: config.viewpoints.wrist }, (e) => (exchange = e));
-				return send(200, {
-					decider: model.id,
-					answers: result.answers,
-					reading: result.reading,
-					motion: result.motion,
-					questions: result.request.questions,
-					wire: { request: frames.redact(exchange?.request), response: frames.redact(exchange?.response) },
-				});
+				const t = (await recordedDecisions(store, body.run as ConversationId)).find((x) => x.entry === String(body.entry));
+				if (!t) return send(404, { error: "no such decision" });
+				const box = { exchange: undefined as Exchange | undefined };
+				const t0 = performance.now();
+				const answers = await recorded(model, frames).decide(requestOf(t, frames), { role: "replay", task: t.task ?? "replay", tick: t.tick ?? 0, facts: { arm: t.arm as unknown as ArmState, recent: [] }, exchange: (e) => (box.exchange = e) });
+				return send(200, { decider: model.id, answers, ms: Math.round(performance.now() - t0), usage: box.exchange?.usage ?? null, wire: { request: frames.redact(box.exchange?.request), response: frames.redact(box.exchange?.response) } });
 			}
 			send(404, { error: "not found" });
 		} catch (e) {
@@ -181,11 +171,6 @@ async function runDetail(store: Store, frames: Recorder, id: ConversationId) {
 	if (!run) return { error: "no such run" };
 	const entries = (await runEntries(store, id)).map((e) => ({ id: String(e.id), kind: e.kind, data: e.data, model: e.model ? frames.redact(e.model) : undefined }));
 	return { id, run, entries };
-}
-
-async function findTick(store: Store, run: ConversationId, entry: string): Promise<TickData | undefined> {
-	const hit = (await runEntries(store, run)).find((e) => String(e.id) === entry && e.kind === TickEntry.kind);
-	return hit?.data as TickData | undefined;
 }
 
 function readBody(req: IncomingMessage): Promise<string> {

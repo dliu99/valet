@@ -48,8 +48,8 @@ export interface Exchange {
 }
 
 export interface DecideCtx {
-	/** tick: a raw move in a task; step: a skill choice toward a goal (brain/director.ts); ask: a look inside a program or skill; replay: a re-ask. */
-	role: "tick" | "step" | "ask" | "replay";
+	/** step: a skill choice toward a goal (brain/director.ts); ask: a look inside a skill; replay: a re-ask of a recorded decision. */
+	role: "step" | "ask" | "replay";
 	task?: string;
 	tick?: number;
 	exchange?: (e: Exchange) => void;

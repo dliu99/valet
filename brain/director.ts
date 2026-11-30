@@ -1,6 +1,6 @@
 import type { ArmState, Frame } from "./arm.ts";
 import { topChoice, type Answers, type DecisionRequest, type JsonObject, type Question } from "./decision.ts";
-import { makeRobot, settle, type ProgramDeps } from "./program.ts";
+import { makeRobot, type ProgramDeps } from "./program.ts";
 import type { DecisionPlan } from "./record.ts";
 import type { CheckpointKind, Overseer } from "./overseer.ts";
 import { applyPrompts, currentTexts, DEFAULT_CHOICE, type Prompts } from "./prompts.ts";
@@ -175,7 +175,6 @@ export async function runGoal(goal: Goal, deps: ProgramDeps, signal: AbortSignal
 	const oversee = async (kind: CheckpointKind, reason?: string) => {
 		if (!more.overseer) return null;
 		try {
-			await settle();
 			const [arm, now] = await Promise.all([deps.arm.state(), deps.arm.frames(["wrist"])]);
 			const frames = [...(decided ? [{ label: "the picture Jev chose its last step on", frame: decided }] : []), ...(now.frames.wrist ? [{ label: "the picture now", frame: now.frames.wrist }] : [])];
 			const recent = ran.slice(-RECENT).map((r) => ({ skill: r.skill, ...(r.amount !== undefined ? { amount: r.amount } : {}), ok: r.ok, result: r.why }));
@@ -259,7 +258,6 @@ export async function runGoal(goal: Goal, deps: ProgramDeps, signal: AbortSignal
 		let reading: GoalReading | undefined;
 		let only = false;
 		try {
-			if (n > 1) await settle();
 			const t0 = performance.now();
 			const [arm, look] = await Promise.all([deps.arm.state(), deps.arm.frames(["wrist"], deps.model.caps.maxSide)]);
 			const framesMs = Math.round(performance.now() - t0);

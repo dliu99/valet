@@ -8,7 +8,6 @@ import { createRegistry, defineDoc, defineEntry, Harness, type ConversationId, t
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import type { ArmState, Frame, Motion } from "./arm.ts";
 import type { Answers, DecideCtx, DecisionModel, DecisionRequest, Exchange, ImageName, Json, JsonObject } from "./decision.ts";
-import type { Reading, Task } from "./task.ts";
 
 export const ctx = BACKGROUND_CONTEXT;
 
@@ -85,7 +84,7 @@ export const MotionEntry = defineEntry<MotionData>("valet.motion");
 export const StepEntry = defineEntry<StepData>("valet.step");
 export const LlmRequestEntry = defineEntry<LlmRequestData>("valet.llm_request");
 
-export type RunKind = "run" | "do" | "skill" | "ask" | "replay";
+export type RunKind = "do" | "skill" | "replay";
 export type RunStatus = "running" | "done" | "stopped" | "failed";
 
 export interface RunState {
@@ -98,8 +97,6 @@ export interface RunState {
 	summary: string | null;
 	planner: string;
 	decider: string;
-	tasks: Json[];
-	programs: Json[];
 	/** Claude's verdicts at the checkpoints of a `do` run. */
 	checkpoints: Json[];
 	/** How sure a `do` choice had to be to run; null on runs from before it was recorded (they used 0.25 and 0.05). */
@@ -112,7 +109,7 @@ export const RunDoc = defineDoc<RunState>({
 	scope: "conversation",
 	history: "latest",
 	fork: "initial",
-	initial: () => ({ kind: "run", goal: "", startedAt: 0, endedAt: null, status: "running", summary: null, planner: "", decider: "", tasks: [], programs: [], checkpoints: [], gate: null }),
+	initial: () => ({ kind: "do", goal: "", startedAt: 0, endedAt: null, status: "running", summary: null, planner: "", decider: "", checkpoints: [], gate: null }),
 	checkpointWhen: () => true,
 });
 
@@ -170,18 +167,6 @@ export async function updateRun(store: Store, id: ConversationId, change: (run: 
 	await conv.commit(async (tx) => change((await tx.doc(RunDoc, id)) as RunState), ctx);
 }
 
-export async function addTask(store: Store, id: ConversationId, task: Task): Promise<void> {
-	await updateRun(store, id, (run) => {
-		run.tasks.push(structuredClone(task) as unknown as Json);
-	});
-}
-
-export async function addProgram(store: Store, id: ConversationId, program: JsonObject): Promise<void> {
-	await updateRun(store, id, (run) => {
-		(run.programs ??= []).push(structuredClone(program));
-	});
-}
-
 export async function runEntries(store: Store, id: ConversationId): Promise<EntryRecord[]> {
 	const conv = await store.harness.conversation(id, ctx);
 	if (!conv) throw new Error(`no run ${id}`);
@@ -195,8 +180,20 @@ export async function runEntries(store: Store, id: ConversationId): Promise<Entr
 	return entries;
 }
 
-export async function recordedTicks(store: Store, id: ConversationId): Promise<TickData[]> {
-	return (await runEntries(store, id)).filter((e) => e.kind === TickEntry.kind && (e.data as TickData).role === "tick").map((e) => e.data as TickData);
+/** A run's answered decisions, each with its entry id. */
+export async function recordedDecisions(store: Store, id: ConversationId): Promise<(TickData & { entry: string })[]> {
+	return (await runEntries(store, id)).flatMap((e) => (e.kind === TickEntry.kind && (e.data as TickData).answers ? [{ ...(e.data as TickData), entry: String(e.id) }] : []));
+}
+
+/** A recorded decision's request as it was made: the same state, questions and frames. */
+export function requestOf(t: TickData, recorder: Recorder): DecisionRequest {
+	const images: DecisionRequest["images"] = {};
+	for (const f of t.frames) {
+		const frame = recorder.loadFrame(f.sha256, f.cam, f);
+		if (!frame) throw new Error(`frame ${f.sha256} is not in ${recorder.framesDir}`);
+		images[f.cam] = frame;
+	}
+	return { state: t.state as JsonObject, images, questions: t.questions as unknown as DecisionRequest["questions"] };
 }
 
 export interface Sink {
@@ -229,10 +226,6 @@ export interface DecisionPlan {
 	reading: { action: string; p: number };
 	motion: Motion | null;
 	step: string | null;
-}
-
-export interface TickPlan extends DecisionPlan {
-	reading: Reading;
 }
 
 export interface TickFacts {

@@ -12,7 +12,6 @@
   },
   "scripts": {
     "valet": "node brain/cli.ts",
-    "eval": "node brain/eval.ts",
     "check": "tsc --noEmit"
   },
   "dependencies": {

@@ -8,7 +8,7 @@
 import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { parseArgs } from "node:util";
-import { builtinModels } from "@earendil-works/pi-ai/providers/all";
+import { chatModels } from "./models.ts";
 import { createRegistry } from "@earendil-works/pi-durable";
 import { armClient, type ArmClient } from "./arm.ts";
 import { DECIDER_KINDS, loadConfig, loadEnv, type DeciderKind } from "./config.ts";
@@ -253,9 +253,10 @@ async function main(): Promise<number> {
 	if (state.kind !== "sim") throw new Error(`armd at ${url} is ${state.kind}, not the sim: the bench never runs on the arm`);
 	if (!state.allow_motion) throw new Error("the sim armd has allow_motion off: start it with --allow-motion");
 
-	const models = builtinModels();
-	if (claude && !models.getModel(claude.provider as never, claude.modelId as never)) throw new Error(`no pi-ai chat model ${spec}`);
-	const decider = await makeDecider(config.decider.kind, { config, models });
+	const chat = chatModels(config);
+	if (spec) chat.resolve(spec);
+	const models = chat.models;
+	const decider = await makeDecider(config.decider.kind, { config, chat });
 	const label = values.label ?? `${decider.id}${claude ? "+claude" : ""}`;
 	const registry = createRegistry();
 	const store = await openStore(runsDir, { models, registry });

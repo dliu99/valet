@@ -66,7 +66,8 @@ export function yesProbability(a: Answer | undefined): number | undefined {
 
 export interface DeciderDeps {
 	config: Config;
-	models?: import("@earendil-works/pi-ai/models").Models;
+	/** Needed by the chat decider only. */
+	chat?: import("./models.ts").ChatModels;
 }
 
 export async function makeDecider(kind: DeciderKind, deps: DeciderDeps): Promise<DecisionModel> {
@@ -79,12 +80,17 @@ export async function makeDecider(kind: DeciderKind, deps: DeciderDeps): Promise
 			baseUrl: config.decider.baseUrl || (jev ? JEV_BASE_URL : H2O_BASE_URL),
 			model: config.decider.model || (jev ? "jev-latest" : "h2o-lightning-4b"),
 			apiKey: jev ? requireKey("TYPESAFE_API_KEY", "--decider jev") : undefined,
+			// h2o runs on this Mac: ~20 s for a step's six questions, longer while its weights load.
+			timeoutMs: jev ? 20_000 : 120_000,
 		});
 	}
+	if (kind === "gemini") {
+		const { geminiDecider } = await import("./deciders/gemini.ts");
+		return geminiDecider({ apiKey: requireKey("GEMINI_API_KEY", "--decider gemini"), model: config.decider.model || "gemini-decision-1", resolution: config.decider.resolution, url: config.decider.baseUrl });
+	}
 	const { chatDecider } = await import("./deciders/chat.ts");
-	if (!deps.models) throw new Error("the chat decider needs a pi-ai Models collection");
-	const [provider, ...rest] = config.decider.chat.split("/");
-	return chatDecider(deps.models, provider!, rest.join("/"));
+	if (!deps.chat) throw new Error("the chat decider needs pi-ai chat models");
+	return chatDecider(deps.chat.models, deps.chat.resolve(config.decider.chat));
 }
 
 function requireKey(name: string, why: string): string {

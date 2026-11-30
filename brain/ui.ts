@@ -1,10 +1,10 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import { join } from "node:path";
-import type { MutableModels } from "@earendil-works/pi-ai/models";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import { armClient } from "./arm.ts";
 import { DECIDER_KINDS, type Config, type DeciderKind } from "./config.ts";
+import type { ChatModels } from "./models.ts";
 import { makeDecider, type DecisionModel, type DecisionRequest, type Exchange, type ImageName } from "./decision.ts";
 import { ctx, fileSink, recorded, Recorder, RunDoc, RunIndex, runEntries, TickEntry, type Store, type TickData } from "./record.ts";
 import { readCalibration, SKILL_MARGIN, SKILL_SURE } from "./director.ts";
@@ -21,7 +21,7 @@ const LIVE_MAX_SIDE = 960;
 export interface UIOptions {
 	store: Store;
 	config: Config;
-	models: MutableModels;
+	chat: ChatModels;
 	port: number;
 }
 
@@ -32,7 +32,7 @@ export async function serveUI(opts: UIOptions): Promise<Server> {
 	const library = skillLibrary();
 	const deciders = new Map<DeciderKind, Promise<DecisionModel>>();
 	const decider = (kind: DeciderKind) => {
-		if (!deciders.has(kind)) deciders.set(kind, makeDecider(kind, { config, models: opts.models }));
+		if (!deciders.has(kind)) deciders.set(kind, makeDecider(kind, { config, chat: opts.chat }));
 		return deciders.get(kind)!;
 	};
 

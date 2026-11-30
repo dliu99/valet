@@ -18,7 +18,34 @@ npm install
 SAM 3 masks (`POST /segment`, `segment()` in programs) need mlx-vlm; the `sam` extra in `pyproject.toml`
 says what to install without disturbing LeRobot. The model (1.7 GB) loads on the first request.
 
-Keys come from `.env`: `TYPESAFE_API_KEY` for Jev, `ANTHROPIC_API_KEY` for Claude.
+Keys come from `.env`: `TYPESAFE_API_KEY` for Jev, `ANTHROPIC_API_KEY` for Claude, `GEMINI_API_KEY` for
+Gemini.
+
+### Models
+
+One line in `valet.toml` (or one flag) picks each model; `npm run eval -- --decider <kind> [--chat <p/m>]`
+scores a decider on the labelled steps.
+
+| `[decider] kind` / `--decider` | model | needs |
+| --- | --- | --- |
+| `jev` (default) | TypeSafe Jev, System One wire | `TYPESAFE_API_KEY` |
+| `gemini` | Gemini Decision 1 (Decisions API); `resolution` sets image detail | `GEMINI_API_KEY` |
+| `h2o` | h2o-lightning-4b on this Mac, System One wire at :8741 | `cd ../h2o-lightning-mlx && MODEL=model ./serve.sh` (~10 GB) |
+| `chat` + `chat = "<p/m>"` / `--chat` | any chat model with images, asked for JSON probabilities, thinking off | its key |
+
+A chat model is `provider/model`: `anthropic/claude-haiku-5-5`, `google/gemini-3.5-flash-lite`, or
+`local/<model>` for a model on an OpenAI-compatible server (`[local] base_url`, Ollama's
+`http://127.0.0.1:11434/v1` by default), e.g. `local/ornith-8k` (below).
+The same names work for `[overseer] model` / `--overseer`. Load one local model at a time and
+`ollama stop <model>` when done.
+
+Ollama's OpenAI-compatible endpoint ignores `num_ctx`, and Ornith otherwise loads with its full 262k context
+(~27 GB instead of ~22 GB). A decision needs ~2-3k tokens, so make an 8k variant once and name that:
+
+```bash
+printf 'FROM hf.co/ornith-ai/Ornith-1.5-35B-A3B-GGUF:latest\nPARAMETER num_ctx 8192\n' > /tmp/Modelfile
+ollama create ornith-8k -f /tmp/Modelfile        # then local/ornith-8k
+```
 
 ## Run
 

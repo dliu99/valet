@@ -6,8 +6,8 @@
  * recorded facts) and today's words for this decider (runs/prompts.json, plus any variant being tried), and scored the
  * way the director acts on it, with the decider's thresholds from runs/calibration.json.
  *
- *   npm run eval -- [--decider jev] [--set <a.jsonl,b.jsonl>] [--variants <file.json>] [--only <id,id>] [--clear]
- *                   [--split train|val|all] [--repeat N] [--no-cache] [--json] [--save <variant>]
+ *   npm run eval -- [--decider <kind>] [--chat <provider/model>] [--set <a.jsonl,b.jsonl>] [--variants <file.json>]
+ *                   [--only <id,id>] [--clear] [--split train|val|all] [--repeat N] [--no-cache] [--json] [--save <variant>]
  *
  * --set takes one or more labelled sets (default runs/eval/steps.jsonl); runs/eval/auto.jsonl holds the ones `npm run label`
  * labels with hindsight, so `--set runs/eval/steps.jsonl,runs/eval/auto.jsonl` scores both.
@@ -51,6 +51,7 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import type { ArmState, Frame } from "./arm.ts";
 import { DECIDER_KINDS, loadConfig, loadEnv, type DeciderKind } from "./config.ts";
+import { chatModels } from "./models.ts";
 import { makeDecider, type Answers, type DecisionModel, type DecisionRequest } from "./decision.ts";
 import { acts, amountId, CHOICE_ID, compileGoal, readySkills, thresholdsFor, weigh, type GoalStep, type Thresholds } from "./director.ts";
 import { applyPrompts, CHOICE_TARGET, currentTexts, readPrompts, savePromptEdits, type Prompts } from "./prompts.ts";
@@ -443,11 +444,12 @@ export interface EvalSetup {
 }
 
 /** Reads the labelled steps (filtered by --only, --clear, --split) and makes the decider and its cache. */
-export async function setup(values: { config?: string; runs?: string; decider?: string; set?: string; only?: string; clear?: boolean; split?: string; "no-cache"?: boolean }): Promise<EvalSetup> {
+export async function setup(values: { config?: string; runs?: string; decider?: string; chat?: string; set?: string; only?: string; clear?: boolean; split?: string; "no-cache"?: boolean }): Promise<EvalSetup> {
 	loadEnv();
 	const config = loadConfig(values.config);
 	const runsDir = values.runs ?? config.runsDir;
 	const kind = (values.decider ?? config.decider.kind) as DeciderKind;
+	if (values.chat) config.decider.chat = values.chat;
 	if (!DECIDER_KINDS.includes(kind)) throw new Error(`--decider must be one of ${DECIDER_KINDS.join(", ")}`);
 	const split = values.split ?? "all";
 	if (!["train", "val", "all"].includes(split)) throw new Error("--split is train, val or all");
@@ -460,7 +462,7 @@ export async function setup(values: { config?: string; runs?: string; decider?: 
 	mkdirSync(join(outDir, "log"), { recursive: true });
 	const log = join(outDir, "log", `${stamp}.jsonl`);
 	const recorder = new Recorder(join(runsDir, "frames"), fileSink(log));
-	const decider = await makeDecider(kind, { config });
+	const decider = await makeDecider(kind, { config, chat: chatModels(config) });
 	const cache = values["no-cache"] ? null : new AnswerCache(join(outDir, "cache"), decider.id);
 	const ask: Asker = { model: recorded(decider, recorder), decider, recorder, view: config.viewpoints.wrist, cache, thresholds: thresholdsFor(runsDir, decider.id), calls: 0, cached: 0 };
 	return { runsDir, items, decider, ask, base: readPrompts(runsDir, decider.id), stamp, log };
@@ -488,6 +490,7 @@ async function main(): Promise<number> {
 			split: { type: "string" },
 			save: { type: "string" },
 			decider: { type: "string" },
+			chat: { type: "string" },
 			width: { type: "string" },
 			config: { type: "string" },
 			runs: { type: "string" },

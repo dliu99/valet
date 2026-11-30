@@ -119,7 +119,7 @@ function counting(arm: ArmClient, decider: DecisionModel, overseer: Overseer | u
 	};
 }
 
-async function episode(o: { url: string; store: Store; category: string; seed: number; label: string; steps: number; minutes: number; decider: DecisionModel; claude: { provider: string; modelId: string } | null; view: string; runsDir: string; stop: AbortSignal }): Promise<EpisodeLine> {
+async function episode(o: { url: string; store: Store; category: string; seed: number; label: string; steps: number; minutes: number; decider: DecisionModel; claude: { provider: string; modelId: string } | null; view: string; wordsDir: string; stop: AbortSignal }): Promise<EpisodeLine> {
 	const start = await sim<Truth>(o.url, "POST", "/sim/reset", { category: o.category, seed: o.seed });
 	const what = start.what;
 	const goal = `Pick up the ${what} and set it down ${start.oracle.cm} cm to the arm's ${start.oracle.side} of where it was picked up.`;
@@ -141,7 +141,7 @@ async function episode(o: { url: string; store: Store; category: string; seed: n
 	const t0 = performance.now();
 	let report;
 	try {
-		report = await runGoal({ text: goal, what, steps: o.steps, id: `bench.${o.category}.${o.seed}` }, { arm: c.arm, model: recorded(c.decider, recorder), recorder, view: o.view }, limit, overseer ? SKILLS : SKILLS.filter((k) => !NEEDS_CLAUDE.includes(k.name)), scratch, { prompts: () => readPrompts(o.runsDir), ...(c.overseer ? { overseer: c.overseer } : {}) });
+		report = await runGoal({ text: goal, what, steps: o.steps, id: `bench.${o.category}.${o.seed}` }, { arm: c.arm, model: recorded(c.decider, recorder), recorder, view: o.view }, limit, overseer ? SKILLS : SKILLS.filter((k) => !NEEDS_CLAUDE.includes(k.name)), scratch, { prompts: () => readPrompts(o.wordsDir), ...(c.overseer ? { overseer: c.overseer } : {}) });
 	} finally {
 		clearInterval(poll);
 	}
@@ -275,7 +275,7 @@ async function main(): Promise<number> {
 			for (const seed of seeds) {
 				if (stop.signal.aborted) break;
 				console.log(`${label} ${category} seed ${seed} ...`);
-				const line = await episode({ url, store, category, seed, label, steps, minutes, decider, claude, view: config.viewpoints.wrist, runsDir, stop: stop.signal });
+				const line = await episode({ url, store, category, seed, label, steps, minutes, decider, claude, view: config.viewpoints.wrist, wordsDir: config.runsDir, stop: stop.signal });
 				appendFileSync(out, JSON.stringify(line) + "\n");
 				done.push(line);
 				console.log(`  placed ${line.placed} lifted ${line.lifted} grasped ${line.grasped} located ${line.located} progress ${line.progress} | ${line.seconds} s, ${line.fast_calls} fast, ${line.slow_calls} slow | run #${line.run} ${line.exit}: ${line.reason}`);

@@ -15,9 +15,10 @@ import { serveUI } from "./ui.ts";
 
 const HELP = `valet: Jev picks every step of the SO-101 from code skills, Claude checks the key states, armd owns the hardware.
 
-  valet do "<goal>" --what "<object>" [--steps N] [--no-claude]
-                            Jev picks skills (and how far) toward a goal on the arm, at most N steps (default 24)
-  valet skill <name> --what "<object>" [--amount N]
+  valet do "<goal>" --what "<object>" [--to "<spot>"] [--steps N] [--no-claude]
+                            Jev picks skills (and how far) toward a goal on the arm, at most N steps (default 24);
+                            --to names the spot to set the object on, found by sight (e.g. "blue square")
+  valet skill <name> --what "<object>" [--to "<spot>"] [--amount N]
                             run one skill on the arm (find_object, approach, descend, close, lift, ...)
   valet ui                  the debug UI over runs/valet.sqlite, read-only
 
@@ -46,6 +47,7 @@ async function main(): Promise<number> {
 			runs: { type: "string" },
 			port: { type: "string" },
 			what: { type: "string" },
+			to: { type: "string" },
 			steps: { type: "string" },
 			amount: { type: "string" },
 			ui: { type: "boolean" },
@@ -78,11 +80,11 @@ async function main(): Promise<number> {
 
 	const arm = armClient(config.armdUrl);
 	const chat = chatModels(config);
-	if (cmd === "do") return doGoal(arg, values.what, values.steps, config, arm, chat, Boolean(values.ui), values["no-claude"] ? null : (values.overseer ?? config.overseer));
-	return oneSkill(arg, values.what, values.amount, config, arm, chat);
+	if (cmd === "do") return doGoal(arg, values.what, values.to, values.steps, config, arm, chat, Boolean(values.ui), values["no-claude"] ? null : (values.overseer ?? config.overseer));
+	return oneSkill(arg, values.what, values.to, values.amount, config, arm, chat);
 }
 
-async function doGoal(text: string | undefined, what: string | undefined, stepsArg: string | undefined, config: Config, arm: ArmClient, chat: ChatModels, withUI: boolean, overseerSpec: string | null): Promise<number> {
+async function doGoal(text: string | undefined, what: string | undefined, to: string | undefined, stepsArg: string | undefined, config: Config, arm: ArmClient, chat: ChatModels, withUI: boolean, overseerSpec: string | null): Promise<number> {
 	if (!text || !what) throw new Error('valet do "<goal>" --what "<object>" [--steps N]');
 	const steps = stepsArg === undefined ? undefined : Number(stepsArg);
 	if (steps !== undefined && !(Number.isInteger(steps) && steps > 0)) throw new Error("--steps is a whole number above 0");
@@ -94,17 +96,17 @@ async function doGoal(text: string | undefined, what: string | undefined, stepsA
 	registry.install(overseerExtension({ store }));
 	try {
 		await stopUnfinishedRuns(store);
-		const id = await startRun(store, { kind: "do", goal: `${text} (${what})`, planner: claude ? `${claude.provider}/${claude.modelId}` : "none", decider: decider.id });
+		const id = await startRun(store, { kind: "do", goal: `${text} (${what}${to ? ` onto ${to}` : ""})`, planner: claude ? `${claude.provider}/${claude.modelId}` : "none", decider: decider.id });
 		if (withUI) {
 			await serveUI({ store, config, chat, port: config.uiPort });
 			console.log(`debug UI on http://127.0.0.1:${config.uiPort}`);
 		}
-		console.log(`run #${id}: ${text}\nobject ${what}, decider ${decider.id}, armd ${arm.url}`);
+		console.log(`run #${id}: ${text}\nobject ${what}${to ? `, onto ${to}` : ""}, decider ${decider.id}, armd ${arm.url}`);
 		void follow(store, id);
 		const recorder = new Recorder(store.framesDir, conversationSink(store, id));
 		const overseer = claude ? await startOverseer(store, id, claude, recorder) : undefined;
 		const helpers = { prompts: () => readPrompts(config.runsDir, decider.id), thresholds: thresholdsFor(config.runsDir, decider.id), ...(overseer ? { overseer } : {}) };
-		const report = await runGoal({ text, what, ...(steps ? { steps } : {}) }, { arm, model: recorded(decider, recorder), recorder, view: config.viewpoints.wrist }, stopOnCtrlC(), SKILLS, {}, helpers);
+		const report = await runGoal({ text, what, ...(to ? { to } : {}), ...(steps ? { steps } : {}) }, { arm, model: recorded(decider, recorder), recorder, view: config.viewpoints.wrist }, stopOnCtrlC(), SKILLS, {}, helpers);
 		await updateRun(store, id, (r) => Object.assign(r, { status: RUN_STATUS[report.exit], endedAt: Date.now(), summary: `${report.exit}: ${report.reason}` }));
 		console.log(`run #${id}: ${report.exit}: ${report.reason}`);
 		return report.exit === "done" ? 0 : 1;
@@ -115,7 +117,7 @@ async function doGoal(text: string | undefined, what: string | undefined, stepsA
 
 const RUN_STATUS: Record<Exit, RunStatus> = { done: "done", stuck: "stopped", unsure: "stopped", budget: "stopped", interrupted: "stopped", failed: "failed" };
 
-async function oneSkill(name: string | undefined, what: string | undefined, amountArg: string | undefined, config: Config, arm: ArmClient, chat: ChatModels): Promise<number> {
+async function oneSkill(name: string | undefined, what: string | undefined, to: string | undefined, amountArg: string | undefined, config: Config, arm: ArmClient, chat: ChatModels): Promise<number> {
 	if (!name || !what) throw new Error('valet skill <name> --what "<object>" [--amount N]');
 	const skill = skillNamed(name);
 	const amount = amountArg === undefined ? undefined : Number(amountArg);
@@ -130,7 +132,7 @@ async function oneSkill(name: string | undefined, what: string | undefined, amou
 		const recorder = new Recorder(store.framesDir, conversationSink(store, id));
 		const deps: ProgramDeps = { arm, model: recorded(decider, recorder), recorder, view: config.viewpoints.wrist };
 		const scratch: Scratch = {};
-		const args = { what, ...(amount !== undefined ? { amount } : {}) };
+		const args = { what, ...(to ? { to } : {}), ...(amount !== undefined ? { amount } : {}) };
 		const run = await runSkill(skill, args, scratch, deps, stopOnCtrlC(), "skill");
 		const step: StepData = { task: "skill", step: 1, goal: label, what, skill: name, amount: amount ?? null, unit: (amount !== undefined && skill.amount?.unit) || null, p: null, ok: run.result.ok, why: run.result.why, result: recorder.redact(run.result), log: run.log, held: recorder.redact(scratch.held ?? null), ms: run.ms };
 		await recorder.step(step);

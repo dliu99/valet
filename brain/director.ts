@@ -13,6 +13,8 @@ import { armFacts, levelValue, RECENT, UNSURE_HANDBACK, WRIST_CONVENTION, type L
 export interface Goal {
 	text: string;
 	what: string;
+	/** The spot to set the object on, found by sight (find_target); without it the goal says where in words. */
+	to?: string;
 	/** At most this many decisions (default DEFAULT_STEPS). */
 	steps?: number;
 	/** Names this goal's records; default "do". */
@@ -127,6 +129,7 @@ export function compileGoal(goal: Goal, skills: readonly Skill[], s: Situation, 
 	const state: JsonObject = {
 		goal: goal.text,
 		object: goal.what,
+		...(goal.to ? { target: goal.to } : {}),
 		held: s.held ? s.held.what : "nothing",
 		...armFacts(s.arm),
 		facts: { ...s.facts },
@@ -235,7 +238,7 @@ export async function runGoal(goal: Goal, deps: ProgramDeps, signal: AbortSignal
 			const [arm, now] = await Promise.all([deps.arm.state(), deps.arm.frames(["wrist"])]);
 			const frames = [...(decided ? [{ label: "the picture Jev chose its last step on", frame: decided }] : []), ...(now.frames.wrist ? [{ label: "the picture now", frame: now.frames.wrist }] : [])];
 			const recent = ran.slice(-RECENT).map((r) => ({ skill: r.skill, ...(r.amount !== undefined ? { amount: r.amount } : {}), ok: r.ok, result: r.why }));
-			const facts = factsOf(arm, scratch);
+			const facts = factsOf(arm, scratch, goal.to);
 			const ready = readySkills(skills, facts).map((k) => k.name);
 			const v = await more.overseer.look({ kind, goal: goal.text, what: goal.what, ...(reason ? { reason } : {}), facts, recent, ready, frames });
 			const note: GoalStep = { skill: `claude:${kind}`, p: 1, ok: v.agree, why: `Claude ${v.agree ? "agrees" : "disagrees"}: ${v.why}`, ms: 0 };
@@ -254,7 +257,7 @@ export async function runGoal(goal: Goal, deps: ProgramDeps, signal: AbortSignal
 	let replans = 0;
 	/** Runs a skill, records it, and asks Claude at its checkpoint; returns a report when the goal ends on it. */
 	const runStep = async (skill: Skill, how: { amount?: number }, p: number, note: string): Promise<GoalReport | null> => {
-		const run = await runSkill(skill, { what: goal.what, ...how, ...(more.overseer ? { oversee: (kind: "aligned" | "gripped") => oversee(kind) } : {}) }, scratch, deps, signal, `${id}.${n}`);
+		const run = await runSkill(skill, { what: goal.what, ...(goal.to ? { to: goal.to } : {}), ...how, ...(more.overseer ? { oversee: (kind: "aligned" | "gripped") => oversee(kind) } : {}) }, scratch, deps, signal, `${id}.${n}`);
 		movedAt = performance.now();
 		const same = run.result.ok ? 0 : ran.slice(-(REPEATS - 1)).filter((r) => r.skill === skill.name && !r.ok && r.why.startsWith(run.result.why)).length;
 		const step: GoalStep = { skill: skill.name, ...how, p, ok: run.result.ok, why: `${run.result.why}${note}`, ms: run.ms };
@@ -275,7 +278,7 @@ export async function runGoal(goal: Goal, deps: ProgramDeps, signal: AbortSignal
 		const v = await oversee("handback", reason);
 		if (!v?.next || replans >= MAX_REPLANS || signal.aborted) return end(exit, reason);
 		const skill = applyPrompts(skills, prompts()).find((k) => k.name === v.next!.skill);
-		const ready = skill && (!skill.ready || skill.ready(factsOf(await deps.arm.state(), scratch)));
+		const ready = skill && (!skill.ready || skill.ready(factsOf(await deps.arm.state(), scratch, goal.to)));
 		if (!skill || !ready) {
 			await record(n, { skill: `claude:next`, p: 0, ok: false, why: `Claude named ${v.next.skill}, which ${skill ? "cannot run now" : "is no skill"}`, ms: 0 });
 			return end(exit, reason);
@@ -322,7 +325,7 @@ export async function runGoal(goal: Goal, deps: ProgramDeps, signal: AbortSignal
 			const framesMs = Math.round(performance.now() - t0);
 			if (!look.frames.wrist) return end("failed", `no wrist frame (${look.missing.wrist ?? "missing"})`);
 			const recent = ran.slice(-RECENT);
-			const facts = factsOf(arm, scratch);
+			const facts = factsOf(arm, scratch, goal.to);
 			const words = prompts();
 			const offered = applyPrompts(readySkills(skills, facts), words);
 			decided = look.frames.wrist;

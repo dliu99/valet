@@ -976,30 +976,28 @@ function tickView(t) {
 }
 
 function taskById(id) {
-  return detail.run.tasks.find((t) => t.id === id);
+  return (detail.run.tasks || []).find((t) => t.id === id);
 }
 
 function reaskView(t) {
-  if (!t.answers || t.role === "step") return null;
-  const area = h("textarea", { spellcheck: "false" }, JSON.stringify(taskById(t.task) ?? {}, null, 2));
+  if (!t.answers) return null;
+  const area = h("textarea", { spellcheck: "false", rows: 16 }, JSON.stringify({ state: t.state, questions: t.questions }, null, 2));
   const pick = h("select", {}, config.deciders.map((d) => h("option", { value: d, selected: d === config.decider ? "" : null }, d)));
   const out = h("div");
   const go = async () => {
     out.replaceChildren(h("div", { class: "meta" }, "asking…"));
-    let task;
-    try { task = JSON.parse(area.value); } catch (e) { out.replaceChildren(h("div", { class: "err" }, "task is not JSON: " + e.message)); return; }
-    const res = await fetch("/api/reask", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ run: detail.id, entry: t.entry, task, decider: pick.value }) }).then((r) => r.json());
+    let edited;
+    try { edited = JSON.parse(area.value); } catch (e) { out.replaceChildren(h("div", { class: "err" }, "not JSON: " + e.message)); return; }
+    const res = await fetch("/api/reask", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ run: detail.id, entry: t.entry, state: edited.state, questions: edited.questions, decider: pick.value }) }).then((r) => r.json());
     if (res.error) { out.replaceChildren(h("div", { class: "err" }, res.error)); return; }
-    const was = t.answers.act?.choice, now = res.answers.act?.choice;
+    const changed = Object.keys(res.answers).filter((k) => res.answers[k]?.choice !== undefined && res.answers[k].choice !== t.answers[k]?.choice);
     out.replaceChildren(
-      h("h3", {}, `re-asked on ${res.decider}`, h("span", { class: "pill" }, `${res.reading.action} · p ${fx(res.reading.p)}`),
-        h("span", { class: "m" }, `act was ${was}, now ${now}${was === now ? " (same)" : " (changed)"}`)),
+      h("h3", {}, `re-asked on ${res.decider}`, h("span", { class: "m" }, changed.length ? `changed: ${changed.map((k) => `${k} ${t.answers[k]?.choice} -> ${res.answers[k].choice}`).join(", ")}` : "same choices")),
       h("div", { class: "cols" },
         h("div", {}, t.frames.map((f) => frameView(f))),
-        h("div", {}, answersView(res.questions, res.answers), h("div", { class: "kv" }, h("b", {}, "would move"), res.motion ? JSON.stringify(res.motion) : "none"),
-          fold("wire request", res.wire.request), fold("wire response", res.wire.response))));
+        h("div", {}, answersView(res.questions, res.answers), fold("wire request", res.wire.request), fold("wire response", res.wire.response))));
   };
-  return h("details", { style: "margin-top:12px" }, h("summary", {}, "Re-ask this tick with an edited goal or another decider (no motion)"),
+  return h("details", { style: "margin-top:12px" }, h("summary", {}, "Re-ask this decision with edited state or questions, or another decider (no motion)"),
     area, h("div", { class: "row" }, "decider", pick, h("button", { onclick: go }, "Re-ask")), out);
 }
 
@@ -1053,8 +1051,8 @@ function findSha(v) {
 
 function tasksView() {
   const programs = detail.run.programs || [];
-  if (!detail.run.tasks.length && !programs.length && !detail.steps.length) return h("div", { class: "card empty" }, "No skill steps, programs or goals in this run.");
-  return h("div", {}, detail.steps.map(stepView), programs.map(programView), detail.run.tasks.map(taskView));
+  if (!(detail.run.tasks || []).length && !programs.length && !detail.steps.length) return h("div", { class: "card empty" }, "No skill steps, programs or goals in this run.");
+  return h("div", {}, detail.steps.map(stepView), programs.map(programView), (detail.run.tasks || []).map(taskView));
 }
 
 function stepView(s) {

@@ -5,7 +5,7 @@ import type { DecisionPlan } from "./record.ts";
 import type { CheckpointKind, Overseer } from "./overseer.ts";
 import { applyPrompts, currentTexts, DEFAULT_CHOICE, type Prompts } from "./prompts.ts";
 import { factsOf, SKILLS, type Facts, type Scratch, type Skill, type SkillArgs, type SkillResult } from "./skills.ts";
-import { armFacts, levelValue, RECENT, UNSURE_HANDBACK, WRIST_CONVENTION, type Level } from "./task.ts";
+import { armFacts, levelValue, RECENT, UNSURE_HANDBACK, WRIST_CONVENTION, type Level } from "./words.ts";
 
 /** A goal for Jev to reach by choosing skills. `what` is the object the skills act on. */
 export interface Goal {
@@ -143,7 +143,7 @@ export async function runSkill(skill: Skill, args: SkillArgs, scratch: Scratch, 
 export interface Helpers {
 	/** Claude, asked at checkpoints: after a skill with a checkpoint succeeds, when Jev says done, and at a handback. */
 	overseer?: Overseer;
-	/** The words Jev reads, with Claude's rewrites; read afresh each step. */
+	/** The words Jev reads (runs/prompts.json, tuned offline by `npm run eval` and `npm run optimize`). */
 	prompts?: () => Prompts;
 }
 
@@ -170,8 +170,8 @@ export async function runGoal(goal: Goal, deps: ProgramDeps, signal: AbortSignal
 			const recent = ran.slice(-RECENT).map((r) => ({ skill: r.skill, ...(r.amount !== undefined ? { amount: r.amount } : {}), ok: r.ok, result: r.why }));
 			const facts = factsOf(arm, scratch);
 			const ready = readySkills(skills, facts).map((k) => k.name);
-			const v = await more.overseer.look({ kind, goal: goal.text, what: goal.what, ...(reason ? { reason } : {}), facts, recent, texts: currentTexts(skills, prompts()), ready, frames });
-			const note: GoalStep = { skill: `claude:${kind}`, p: 1, ok: v.agree, why: `Claude ${v.agree ? "agrees" : "disagrees"}: ${v.why}${v.edited.length ? ` (rewrote ${v.edited.join(", ")})` : ""}`, ms: 0 };
+			const v = await more.overseer.look({ kind, goal: goal.text, what: goal.what, ...(reason ? { reason } : {}), facts, recent, ready, frames });
+			const note: GoalStep = { skill: `claude:${kind}`, p: 1, ok: v.agree, why: `Claude ${v.agree ? "agrees" : "disagrees"}: ${v.why}`, ms: 0 };
 			ran.push(note);
 			await record(n, note);
 			return v;

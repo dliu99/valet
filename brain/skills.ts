@@ -123,7 +123,10 @@ export interface Skill {
 	name: string;
 	/** One sentence a vision model reads to choose this skill. */
 	says: string;
-	/** A skill with an amount lets the chooser pick how far, from these levels. */
+	/**
+	 * A skill with an amount lets the chooser pick how far, from these levels: its score is read between them, so the
+	 * chooser can never answer below the first or above the last. Words cannot ask for an amount outside them.
+	 */
 	amount?: { says: string; unit: "cm" | "deg"; levels: readonly number[] };
 	/** Whether the skill can run now; the chooser is offered only skills that can. */
 	ready?(f: Facts): boolean;
@@ -427,7 +430,7 @@ export const SKILLS: readonly Skill[] = [
 	{
 		name: "descend",
 		says: "Lower the open jaws straight down around the object, when the object is just right of the fixed jaw with room in between.",
-		amount: { says: "How high above the desk should the jaw tips stop? Above the object's middle keeps it upright when lifted.", unit: "cm", levels: [3, 4, 5, 6, 8] },
+		amount: { says: "How high above the desk should the jaw tips stop? Above the object's middle keeps it upright when lifted.", unit: "cm", levels: [1.5, 3, 4.5, 6, 8] },
 		ready: (f) => f.jaws_beside_object && !f.object_held,
 		run: async (r, a, s) => {
 			if ((await r.arm()).grip !== "open") await letGo(r, s);

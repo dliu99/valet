@@ -5,15 +5,13 @@ import type { MutableModels } from "@earendil-works/pi-ai/models";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import { armClient } from "./arm.ts";
 import { DECIDER_KINDS, type Config, type DeciderKind } from "./config.ts";
-import { makeDecider, type DecisionModel, type Exchange } from "./decision.ts";
+import { makeDecider, type DecisionModel, type DecisionRequest, type Exchange, type ImageName } from "./decision.ts";
 import { ctx, fileSink, recorded, Recorder, RunDoc, RunIndex, runEntries, TickEntry, type Store, type TickData } from "./record.ts";
 import { SKILL_MARGIN, SKILL_SURE } from "./director.ts";
 import { CLAIMS, ON_DISAGREE } from "./overseer.ts";
 import { LOCATE_MIN_CONFIDENCE } from "./program.ts";
 import { CHOICE_TARGET, DEFAULT_CHOICE, readPrompts } from "./prompts.ts";
 import type { Skill } from "./skills.ts";
-import { reask } from "./stage.ts";
-import { validate, type Task } from "./task.ts";
 
 const PAGE = new URL("../ui/index.html", import.meta.url);
 const SKILLS_FILE = new URL("./skills.ts", import.meta.url);
@@ -69,23 +67,21 @@ export async function serveUI(opts: UIOptions): Promise<Server> {
 			if (req.method === "GET" && url.pathname === "/api/runs") return send(200, await listRuns(store));
 			if (req.method === "GET" && parts[0] === "api" && parts[1] === "runs" && parts[2]) return send(200, await runDetail(store, frames, Number(parts[2]) as ConversationId));
 			if (req.method === "POST" && url.pathname === "/api/reask") {
-				const body = JSON.parse(await readBody(req)) as { run: number; entry: string; task: Task; decider: DeciderKind };
+				const body = JSON.parse(await readBody(req)) as { run: number; entry: string; state?: DecisionRequest["state"]; questions?: DecisionRequest["questions"]; decider: DeciderKind };
 				if (!DECIDER_KINDS.includes(body.decider)) return send(400, { error: `decider: one of ${DECIDER_KINDS.join(", ")}` });
-				const model = await decider(body.decider);
-				const errors = validate(body.task);
-				if (errors.length) return send(400, { error: `invalid task: ${errors.join("; ")}` });
 				const tick = await findTick(store, body.run as ConversationId, body.entry);
 				if (!tick) return send(404, { error: "no such tick" });
+				const images: DecisionRequest["images"] = {};
+				for (const f of tick.frames) {
+					const frame = frames.loadFrame(f.sha256, f.cam, f);
+					if (!frame) return send(404, { error: `frame ${f.sha256} is not in ${store.framesDir}` });
+					images[f.cam as ImageName] = frame;
+				}
+				const request: DecisionRequest = { state: body.state ?? (tick.state as DecisionRequest["state"]), images, questions: body.questions ?? (tick.questions as unknown as DecisionRequest["questions"]) };
+				const model = recorded(await decider(body.decider), frames);
 				let exchange: Exchange | undefined;
-				const result = await reask(body.task, tick, { model: recorded(model, frames), recorder: frames, view: config.viewpoints.wrist }, (e) => (exchange = e));
-				return send(200, {
-					decider: model.id,
-					answers: result.answers,
-					reading: result.reading,
-					motion: result.motion,
-					questions: result.request.questions,
-					wire: { request: frames.redact(exchange?.request), response: frames.redact(exchange?.response) },
-				});
+				const answers = await model.decide(request, { role: "replay", task: `reask:${body.run}:${tick.task}`, ...(tick.tick !== null ? { tick: tick.tick } : {}), exchange: (e) => (exchange = e) });
+				return send(200, { decider: model.id, answers, questions: request.questions, wire: { request: frames.redact(exchange?.request), response: frames.redact(exchange?.response) } });
 			}
 			send(404, { error: "not found" });
 		} catch (e) {

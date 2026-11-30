@@ -26,9 +26,8 @@ base_url = ""                           # empty: the provider default; h2o: http
 # model = "jev-latest"                  # the System One model; h2o: h2o-lightning-4b
 # chat = "anthropic/claude-opus-5-5"    # kind = "chat": any pi-ai chat model with images, as a benchmark
 
-[planner]                               # who writes the cards: any pi-ai chat model with tools and images
-provider = "anthropic"                  # ANTHROPIC_API_KEY
-model = "claude-opus-5-5"
+[overseer]                              # who checks the key states in `valet do`: any pi-ai chat model with tools and images
+model = "anthropic/claude-opus-5-5"     # ANTHROPIC_API_KEY
 
 [ui]
 port = 8760

@@ -1,6 +1,4 @@
 #!/usr/bin/env node
-import { readFileSync } from "node:fs";
-import { createInterface } from "node:readline/promises";
 import { parseArgs } from "node:util";
 import type { MutableModels } from "@earendil-works/pi-ai/models";
 import { builtinModels } from "@earendil-works/pi-ai/providers/all";
@@ -10,36 +8,29 @@ import { DECIDER_KINDS, loadConfig, loadEnv, type Config, type DeciderKind } fro
 import { makeDecider } from "./decision.ts";
 import { runGoal, runSkill, type Exit } from "./director.ts";
 import { overseerExtension, startOverseer } from "./overseer.ts";
-import { plannerExtension, planRun, type PlannerServices } from "./planner.ts";
 import type { ProgramDeps } from "./program.ts";
 import { readPrompts } from "./prompts.ts";
-import { addTask, conversationSink, ctx, openStore, recorded, recordedTicks, Recorder, startRun, StepEntry, TickEntry, updateRun, type RunStatus, type StepData, type Store, type TickData } from "./record.ts";
+import { conversationSink, ctx, openStore, recorded, Recorder, startRun, StepEntry, TickEntry, updateRun, type RunStatus, type StepData, type Store, type TickData } from "./record.ts";
 import { skillNamed, SKILLS, type Scratch } from "./skills.ts";
-import { askTask, reask } from "./stage.ts";
-import { validate, type Task } from "./task.ts";
 import { serveUI } from "./ui.ts";
 
-const HELP = `valet: Jev picks every move of the SO-101, Claude writes Jev's cards, armd owns the hardware.
+const HELP = `valet: Jev picks every step of the SO-101 from code skills, Claude checks the key states, armd owns the hardware.
 
-  valet run "<goal>"        plan and carry out a goal on the arm
   valet do "<goal>" --what "<object>" [--steps N] [--no-claude]
                             Jev picks skills (and how far) toward a goal on the arm, at most N steps (default 24)
   valet skill <name> --what "<object>" [--amount N]
-                            run one skill on the arm (pick, place_left, place_right, place_back, ...)
-  valet ask <task.json>     one decision on the current frames, no motion
-  valet replay --run <id> --task <task.json> --decider <kind>
-                            re-ask a run's recorded ticks with a task; report agreement with the recorded actions
+                            run one skill on the arm (find_object, approach, descend, close, lift, ...)
   valet ui                  the debug UI over runs/valet.sqlite, read-only
 
   --decider <kind>          jev | h2o | chat (default from [decider], jev)
-  --planner <p/m>           any pi-ai chat model, e.g. anthropic/claude-opus-5-5
+  --overseer <p/m>          the model that checks the key states, any pi-ai chat model (default from [overseer])
   --armd <url>              armd's URL (default from [armd], http://127.0.0.1:8750)
   --config <file>           valet.toml (default: ./valet.toml if present)
   --runs <dir>              where runs are kept (default runs)
   --port <n>                the debug UI's port (default 8760)
-  --ui                      with run or do: serve the debug UI while the run goes
+  --ui                      with do: serve the debug UI while the run goes
 
-Keys (TYPESAFE_API_KEY, ANTHROPIC_API_KEY) come from .env here, else from the main checkout's .env.
+Keys (TYPESAFE_API_KEY, ANTHROPIC_API_KEY, GEMINI_API_KEY) come from .env here, else from the main checkout's .env.
 `;
 
 async function main(): Promise<number> {
@@ -47,13 +38,11 @@ async function main(): Promise<number> {
 		allowPositionals: true,
 		options: {
 			decider: { type: "string" },
-			planner: { type: "string" },
+			overseer: { type: "string" },
 			armd: { type: "string" },
 			config: { type: "string" },
 			runs: { type: "string" },
 			port: { type: "string" },
-			run: { type: "string" },
-			task: { type: "string" },
 			what: { type: "string" },
 			steps: { type: "string" },
 			amount: { type: "string" },
@@ -63,7 +52,7 @@ async function main(): Promise<number> {
 		},
 	});
 	const [cmd, arg] = positionals;
-	if (values.help || !cmd || !["run", "do", "skill", "ask", "replay", "ui"].includes(cmd)) {
+	if (values.help || !cmd || !["do", "skill", "ui"].includes(cmd)) {
 		process.stdout.write(HELP);
 		return cmd && !values.help ? 2 : 0;
 	}
@@ -87,37 +76,8 @@ async function main(): Promise<number> {
 
 	const arm = armClient(config.armdUrl);
 	const models = builtinModels();
-	if (cmd === "run") return run(arg, config, arm, models, values.planner ?? `${config.planner.provider}/${config.planner.model}`, Boolean(values.ui));
-	if (cmd === "do") return doGoal(arg, values.what, values.steps, config, arm, models, Boolean(values.ui), values["no-claude"] ? null : splitModel(values.planner ?? `${config.planner.provider}/${config.planner.model}`));
-	if (cmd === "skill") return oneSkill(arg, values.what, values.amount, config, arm, models);
-	if (cmd === "ask") return ask(arg, config, arm, models);
-	return replay(values.run, values.task, config, models);
-}
-
-async function run(goal: string | undefined, config: Config, arm: ArmClient, models: MutableModels, plannerSpec: string, withUI: boolean): Promise<number> {
-	if (!goal) throw new Error('give the goal: valet run "<goal>"');
-	const planner = splitModel(plannerSpec);
-	if (!models.getModel(planner.provider, planner.modelId)) throw new Error(`no pi-ai chat model ${plannerSpec}`);
-	const decider = await makeDecider(config.decider.kind, { config, models });
-	const registry = createRegistry();
-	const store = await openStore(config.runsDir, { models, registry });
-	const svc: PlannerServices = { config, arm, decider, store, person: askPerson };
-	registry.install(plannerExtension(svc));
-	const quit = async (code: number) => {
-		await store.close();
-		process.exit(code);
-	};
-	process.on("SIGINT", () => void quit(130));
-	await stopUnfinishedRuns(store);
-	if (withUI) {
-		await serveUI({ store, config, models, port: config.uiPort });
-		console.log(`debug UI on http://127.0.0.1:${config.uiPort}`);
-	}
-	console.log(`goal: ${goal}\nplanner ${planner.provider}/${planner.modelId}, decider ${decider.id}, armd ${arm.url}`);
-	const { id, run: result } = await planRun(svc, goal, planner, (runId) => void follow(store, runId));
-	console.log(`run #${id}: ${result.status}: ${result.summary ?? ""}`);
-	await store.close();
-	return result.status === "done" ? 0 : 1;
+	if (cmd === "do") return doGoal(arg, values.what, values.steps, config, arm, models, Boolean(values.ui), values["no-claude"] ? null : splitModel(values.overseer ?? config.overseer));
+	return oneSkill(arg, values.what, values.amount, config, arm, models);
 }
 
 async function doGoal(text: string | undefined, what: string | undefined, stepsArg: string | undefined, config: Config, arm: ArmClient, models: MutableModels, withUI: boolean, claude: { provider: string; modelId: string } | null): Promise<number> {
@@ -128,7 +88,7 @@ async function doGoal(text: string | undefined, what: string | undefined, stepsA
 	const decider = await makeDecider(config.decider.kind, { config, models });
 	const registry = createRegistry();
 	const store = await openStore(config.runsDir, { models, registry });
-	registry.install(overseerExtension({ store, skills: SKILLS }));
+	registry.install(overseerExtension({ store }));
 	try {
 		await stopUnfinishedRuns(store);
 		const id = await startRun(store, { kind: "do", goal: `${text} (${what})`, planner: claude ? `${claude.provider}/${claude.modelId}` : "none", decider: decider.id });
@@ -231,8 +191,8 @@ async function follow(store: Store, id: ConversationId): Promise<void> {
 			} else if (e.kind === "pi.assistant") {
 				const msg = e.model?.[0] as { content?: { type: string; name?: string; text?: string }[] } | undefined;
 				for (const c of msg?.content ?? []) {
-					if (c.type === "toolCall") console.log(`planner: ${c.name}`);
-					else if (c.type === "text" && c.text?.trim()) console.log(`planner: ${c.text.trim().slice(0, 400)}`);
+					if (c.type === "toolCall") console.log(`claude: ${c.name}`);
+					else if (c.type === "text" && c.text?.trim()) console.log(`claude: ${c.text.trim().slice(0, 400)}`);
 				}
 			}
 		}
@@ -243,74 +203,10 @@ async function follow(store: Store, id: ConversationId): Promise<void> {
 	});
 }
 
-async function ask(file: string | undefined, config: Config, arm: ArmClient, models: MutableModels): Promise<number> {
-	const task = readTask(file);
-	const decider = await makeDecider(config.decider.kind, { config, models });
-	const store = await openStore(config.runsDir, { models });
-	try {
-		const id = await startRun(store, { kind: "ask", goal: `ask: ${task.goal}`, planner: "none", decider: decider.id });
-		await addTask(store, id, task);
-		const recorder = new Recorder(store.framesDir, conversationSink(store, id));
-		const result = await askTask(task, { arm, model: recorded(decider, recorder), recorder, view: config.viewpoints.wrist });
-		await updateRun(store, id, (r) => Object.assign(r, { status: "done", endedAt: Date.now(), summary: result.reading.action }));
-		console.log(JSON.stringify({ run: id, reading: result.reading, would_move: result.motion, answers: result.answers }, null, 2));
-		return 0;
-	} finally {
-		await store.close();
-	}
-}
-
-async function replay(runId: string | undefined, file: string | undefined, config: Config, models: MutableModels): Promise<number> {
-	if (!runId || !file) throw new Error("valet replay --run <id> --task <task.json> --decider <kind>");
-	const task = readTask(file);
-	const decider = await makeDecider(config.decider.kind, { config, models });
-	const store = await openStore(config.runsDir, { models });
-	try {
-		const ticks = (await recordedTicks(store, Number(runId) as ConversationId)).filter((t) => t.answers);
-		if (!ticks.length) throw new Error(`run ${runId} has no recorded ticks`);
-		const id = await startRun(store, { kind: "replay", goal: `replay on run ${runId}: ${task.goal}`, planner: "none", decider: decider.id });
-		await addTask(store, id, task);
-		const recorder = new Recorder(store.framesDir, conversationSink(store, id));
-		const model = recorded(decider, recorder);
-		let same = 0;
-		for (const t of ticks) {
-			const { reading } = await reask(task, t, { model, recorder, view: config.viewpoints.wrist });
-			const then = (t.reading as { action?: string } | null)?.action;
-			if (reading.action === then) same++;
-			console.log(`#${t.task}.${t.tick} recorded ${then ?? "?"} -> now ${reading.action} (p ${reading.p.toFixed(2)})`);
-		}
-		const summary = `same action as recorded on ${same}/${ticks.length} ticks`;
-		await updateRun(store, id, (r) => Object.assign(r, { status: "done", endedAt: Date.now(), summary }));
-		console.log(summary);
-		return 0;
-	} finally {
-		await store.close();
-	}
-}
-
-function readTask(file: string | undefined): Task {
-	if (!file) throw new Error("give a task file: valet ask <task.json> with {goal, notes?, seconds?}");
-	const parsed = JSON.parse(readFileSync(file, "utf8")) as Partial<Task>;
-	const task = { id: "0", seconds: 60, ...parsed } as Task;
-	const errors = validate(task);
-	if (errors.length) throw new Error(`invalid task:\n  ${errors.join("\n  ")}`);
-	return task;
-}
-
 function splitModel(spec: string): { provider: string; modelId: string } {
 	const i = spec.indexOf("/");
 	if (i < 1) throw new Error(`expected provider/model, got ${JSON.stringify(spec)}`);
 	return { provider: spec.slice(0, i), modelId: spec.slice(i + 1) };
-}
-
-async function askPerson(question: string): Promise<string> {
-	if (!process.stdin.isTTY) return "No person is at the terminal.";
-	const rl = createInterface({ input: process.stdin, output: process.stdout });
-	try {
-		return await rl.question(`\nThe planner asks: ${question}\n> `);
-	} finally {
-		rl.close();
-	}
 }
 
 main().then(

@@ -9,7 +9,8 @@ export interface Config {
 	armdUrl: string;
 	viewpoints: { wrist: string; side: string };
 	decider: { kind: DeciderKind; baseUrl: string; model: string; chat: string };
-	planner: { provider: string; model: string };
+	/** The model that checks key states in `valet do`, as provider/model. */
+	overseer: string;
 	uiPort: number;
 	runsDir: string;
 }
@@ -18,7 +19,7 @@ export const DEFAULTS: Config = {
 	armdUrl: "http://127.0.0.1:8750",
 	viewpoints: { wrist: "on the gripper, looking along the jaws", side: "fixed, beside the table" },
 	decider: { kind: "jev", baseUrl: "", model: "", chat: "anthropic/claude-opus-5-5" },
-	planner: { provider: "anthropic", model: "claude-opus-5-5" },
+	overseer: "anthropic/claude-opus-5-5",
 	uiPort: 8760,
 	runsDir: "runs",
 };
@@ -40,7 +41,7 @@ export function loadConfig(path?: string): Config {
 			model: t.decider?.model ?? d.decider.model,
 			chat: t.decider?.chat ?? d.decider.chat,
 		},
-		planner: { provider: t.planner?.provider ?? d.planner.provider, model: t.planner?.model ?? d.planner.model },
+		overseer: t.overseer?.model ?? (t.planner ? `${t.planner.provider}/${t.planner.model}` : d.overseer),
 		uiPort: t.ui?.port ?? d.uiPort,
 		runsDir: d.runsDir,
 	};

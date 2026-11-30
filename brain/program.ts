@@ -3,8 +3,7 @@ import { ArmError, CAMS, type ArmClient, type ArmState, type Frame, type Frames,
 import { yesProbability, type DecisionRequest } from "./decision.ts";
 import type { RecordedModel, Recorder } from "./record.ts";
 import { bindSkills, type Scratch } from "./skills.ts";
-import { runTask } from "./stage.ts";
-import { WRIST_CONVENTION } from "./task.ts";
+import { WRIST_CONVENTION } from "./words.ts";
 
 export interface ProgramDeps {
 	arm: ArmClient;
@@ -172,11 +171,6 @@ export function makeRobot(id: string, deps: ProgramDeps, stop: AbortSignal, log:
 			if (!a?.ray || !b?.ray) return { ok: false as const, why: "one of the two locate() results found nothing" };
 			const t = await deps.arm.triangulate(a.ray, b.ray);
 			return t.ok ? { ok: true as const, pan_deg: t.pan_deg, reach_cm: cm(t.reach_m), height_cm: cm(t.height_m), gap_cm: cm(t.gap_m), angle_deg: t.angle_deg } : t;
-		},
-		jev: async (goal: string, opts: { notes?: string; seconds?: number } = {}) => {
-			live();
-			const report = await runTask({ id: `${id}.jev${calls}`, goal, seconds: opts.seconds ?? 30, ...(opts.notes ? { notes: opts.notes } : {}) }, deps, stop);
-			return { exit: report.exit, reason: report.reason, steps: report.steps.map((s) => `${s.action}${s.step ? ` ${s.step}` : ""} (p ${s.p.toFixed(2)}): ${s.did}`) };
 		},
 	};
 }

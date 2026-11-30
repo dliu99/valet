@@ -199,7 +199,8 @@ export interface Helpers {
 	thresholds?: Thresholds;
 }
 
-export async function runGoal(goal: Goal, deps: ProgramDeps, signal: AbortSignal, skills: readonly Skill[] = SKILLS, scratch: Scratch = {}, more: Helpers = {}): Promise<GoalReport> {
+export async function runGoal(goal: Goal, deps: ProgramDeps, signal: AbortSignal, all: readonly Skill[] = SKILLS, scratch: Scratch = {}, more: Helpers = {}): Promise<GoalReport> {
+	const skills = more.overseer ? all : all.filter((k) => !k.needsOverseer);
 	const prompts = more.prompts ?? (() => ({ texts: {}, history: [] }));
 	const t = more.thresholds ?? DEFAULT_THRESHOLDS;
 	const names = skills.map((k) => k.name);

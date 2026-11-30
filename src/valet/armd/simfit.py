@@ -79,15 +79,13 @@ class JawRenderer:
     """Renders which pixels of the wrist image the fixed jaw covers, for a candidate camera fit."""
 
     def __init__(self, gripper_pct: float = 60.0, size: tuple[int, int] = FIT_SIZE):
-        self.model = build(SceneSpec())
+        self.model = build(SceneSpec(boxes=()))
         self.data = mujoco.MjData(self.model)
         self.size = size
         self.cam = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_CAMERA, WRIST_CAMERA)
         self.base = Look()
         gid = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_JOINT, "gripper")
         self.data.qpos[self.model.jnt_qposadr[gid]] = np.radians(gripper_pct)
-        box = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_JOINT, "box")
-        self.data.qpos[self.model.jnt_qposadr[box]:self.model.jnt_qposadr[box] + 3] = [5.0, 5.0, -5.0]
         mujoco.mj_forward(self.model, self.data)
         bodies = {mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_BODY, b) for b in JAW_BODIES}
         self.jaw_geoms = np.array([g for g in range(self.model.ngeom) if self.model.geom_bodyid[g] in bodies

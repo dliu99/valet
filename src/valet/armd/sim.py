@@ -8,7 +8,7 @@ from __future__ import annotations
 import queue
 import threading
 import time
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import dataclass, field
 
 import numpy as np
 from PIL import Image, ImageFilter
@@ -16,7 +16,8 @@ from PIL import Image, ImageFilter
 from .frames import Capture, NoFrame
 from .guard import Clock
 from .kinematics import ARM, MOTORS, Kinematics
-from .simscene import SIDE_CAMERA, WRIST_CAMERA, BoxSpec, SceneSpec, build, mujoco
+from .simscene import BOXES, PARKED_XY, SIDE_CAMERA, WRIST_CAMERA, BoxSpec, SceneSpec, box_name, build, mujoco
+from .simtask import CATEGORIES, Episode, Polar, episode, score
 
 START_JOINTS = (0.0, -27.2, -1.0, 88.2, -90.0, 60.0)
 AMPS_PER_NM = 0.9
@@ -26,6 +27,7 @@ MAX_CATCH_UP_S = 2.0
 CURRENT_FILTER_S = 0.08
 RENDER_SIZE = (640, 360)
 RENDER_TIMEOUT_S = 5.0
+TRACK_EVERY_STEPS = 10
 
 
 @dataclass(frozen=True)
@@ -59,40 +61,56 @@ class SimSpec:
 
 
 class SimWorld:
-    """One MjModel and MjData behind one lock; physics catches up to the clock on every touch."""
+    """One MjModel and MjData behind one lock; physics catches up to the clock on every touch. The model is built
+    once with BOXES boxes and the target square; an episode moves, resizes and recolours them."""
 
-    def __init__(self, spec: SimSpec, clock: Clock):
+    def __init__(self, spec: SimSpec, clock: Clock, kin: Kinematics, episode: Episode):
         self.spec = spec
         self.clock = clock
+        self.polar = Polar(kin)
         self.lock = threading.RLock()
-        self.model = build(spec.scene)
-        self.data = mujoco.MjData(self.model)
-        jid = {m: mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_JOINT, m) for m in MOTORS}
-        self.qadr = np.array([self.model.jnt_qposadr[jid[m]] for m in MOTORS])
-        self.act = np.array([mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_ACTUATOR, m) for m in MOTORS])
-        self.box_body = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_BODY, "box")
-        self.box_geom = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_GEOM, "box")
-        self.box_qadr = self.model.jnt_qposadr[mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_JOINT, "box")]
+        m = self.model = build(spec.scene)
+        self.data = mujoco.MjData(m)
+        jid = {j: mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_JOINT, j) for j in MOTORS}
+        self.qadr = np.array([m.jnt_qposadr[jid[j]] for j in MOTORS])
+        self.act = np.array([mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_ACTUATOR, j) for j in MOTORS])
+        self.box_body = [mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, box_name(i)) for i in range(BOXES)]
+        self.box_geom = [mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_GEOM, box_name(i)) for i in range(BOXES)]
+        self.box_qadr = [m.jnt_qposadr[mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_JOINT, box_name(i))] for i in range(BOXES)]
+        self.target_geom = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_GEOM, "target")
         for a in self.act:
-            self.model.actuator_gainprm[a, 0] = spec.servo.kp
-            self.model.actuator_biasprm[a, 1:3] = [-spec.servo.kp, -spec.servo.kv]
-        self.jaw_bodies = {mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_BODY, n) for n in ("gripper", "moving_jaw_so101_v1")}
-        self.reset(spec.scene.box)
+            m.actuator_gainprm[a, 0] = spec.servo.kp
+            m.actuator_biasprm[a, 1:3] = [-spec.servo.kp, -spec.servo.kv]
+        self.jaw_bodies = {mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, n) for n in ("gripper", "moving_jaw_so101_v1")}
+        self.reset(episode)
 
-    def reset(self, box: BoxSpec) -> None:
+    def reset(self, ep: Episode) -> None:
+        m, d, tz = self.model, self.data, self.spec.scene.table_z
         with self.lock:
-            mujoco.mj_resetData(self.model, self.data)
-            self.model.geom_size[self.box_geom] = [box.w / 2, box.d / 2, box.h / 2]
-            yaw = np.radians(box.yaw_deg)
-            self.data.qpos[self.box_qadr:self.box_qadr + 7] = [box.x, box.y, self.spec.scene.table_z + box.h / 2,
-                                                                np.cos(yaw / 2), 0, 0, np.sin(yaw / 2)]
+            mujoco.mj_resetData(m, d)
+            for i in range(BOXES):
+                b = ep.boxes[i] if i < len(ep.boxes) else BoxSpec(x=PARKED_XY[0] + 0.2 * i, y=PARKED_XY[1])
+                g = self.box_geom[i]
+                m.geom_size[g] = [b.w / 2, b.d / 2, b.h / 2]
+                m.geom_rbound[g] = float(np.linalg.norm(m.geom_size[g]))
+                m.geom_aabb[g] = [0, 0, 0, *m.geom_size[g]]
+                m.geom_rgba[g] = b.rgba
+                yaw = np.radians(b.yaw_deg)
+                d.qpos[self.box_qadr[i]:self.box_qadr[i] + 7] = [b.x, b.y, tz + b.h / 2, np.cos(yaw / 2), 0, 0, np.sin(yaw / 2)]
+            half = ep.target_size_m / 2
+            m.geom_size[self.target_geom] = [half, half, 0.0005]
+            m.geom_rbound[self.target_geom] = float(np.linalg.norm(m.geom_size[self.target_geom]))
+            m.geom_aabb[self.target_geom] = [0, 0, 0, half, half, 0.0005]
+            m.geom_pos[self.target_geom][:2] = ep.target_xy
             q = np.radians(self.spec.start_joints)
-            self.data.qpos[self.qadr] = q
-            self.data.ctrl[self.act] = q
-            self.model.opt.disableflags &= ~int(mujoco.mjtDisableBit.mjDSBL_ACTUATION)
-            mujoco.mj_forward(self.model, self.data)
-            self.box = box
+            d.qpos[self.qadr] = q
+            d.ctrl[self.act] = q
+            m.opt.disableflags &= ~int(mujoco.mjtDisableBit.mjDSBL_ACTUATION)
+            mujoco.mj_forward(m, d)
+            self.episode = ep
             self.torque_avg = np.zeros(len(MOTORS))
+            self.lifted_m = np.zeros(BOXES)
+            self.grasped = np.zeros(BOXES, bool)
             self._t0 = self.clock.now()
 
     def advance(self) -> None:
@@ -101,21 +119,60 @@ class SimWorld:
             if behind > MAX_CATCH_UP_S:
                 self._t0 += behind - MAX_CATCH_UP_S
             alpha = self.model.opt.timestep / CURRENT_FILTER_S
+            k = 0
             while self.data.time < self.clock.now() - self._t0:
                 mujoco.mj_step(self.model, self.data)
                 self.torque_avg += alpha * (np.abs(self.data.actuator_force[self.act]) - self.torque_avg)
+                k += 1
+                if k % TRACK_EVERY_STEPS == 0:
+                    self._track()
+            if k:
+                self._track()
 
-    def box_pose(self) -> np.ndarray:
-        return self.data.xpos[self.box_body].copy()
+    def _track(self) -> None:
+        touches = self.touches()
+        for i in range(len(self.episode.boxes)):
+            if self.jaw_bodies <= touches[i]:
+                self.grasped[i] = True
+                self.lifted_m[i] = max(self.lifted_m[i], self._bottom_m(i))
 
-    def box_touches(self) -> set[int]:
-        touching = set()
+    def _bottom_m(self, i: int) -> float:
+        return float(self.data.xpos[self.box_body[i]][2] - self.spec.scene.table_z - self.model.geom_size[self.box_geom[i]][2])
+
+    def touches(self) -> list[set[int]]:
+        """For each box, the bodies in contact with it."""
+        out: list[set[int]] = [set() for _ in range(BOXES)]
+        index = {g: i for i, g in enumerate(self.box_geom)}
         for c in self.data.contact[: self.data.ncon]:
-            pair = {c.geom1, c.geom2}
-            if self.box_geom in pair:
-                other = (pair - {self.box_geom}).pop() if len(pair) == 2 else self.box_geom
-                touching.add(int(self.model.geom_bodyid[other]))
-        return touching
+            for mine, other in ((c.geom1, c.geom2), (c.geom2, c.geom1)):
+                if mine in index:
+                    out[index[mine]].add(int(self.model.geom_bodyid[other]))
+        return out
+
+    def truth(self) -> dict:
+        """What only a simulator knows: for scoring, never for a policy to act on."""
+        with self.lock:
+            self.advance()
+            ep, d, tz = self.episode, self.data, self.spec.scene.table_z
+            touches = self.touches()
+            objects = []
+            for i, name in enumerate(ep.names):
+                p = d.xpos[self.box_body[i]]
+                up = d.xmat[self.box_body[i]].reshape(3, 3)[:, 2]
+                pan, reach = self.polar.of(float(p[0]), float(p[1]))
+                w, dd, h = (2 * self.model.geom_size[self.box_geom[i]]).tolist()
+                objects.append({
+                    "name": name, "x": round(float(p[0]), 4), "y": round(float(p[1]), 4), "z": round(float(p[2]), 4),
+                    "pan_deg": round(pan, 2), "reach_m": round(reach, 4), "w": round(w, 4), "d": round(dd, 4), "h": round(h, 4),
+                    "tilt_deg": round(float(np.degrees(np.arccos(np.clip(abs(up[2]), 0, 1)))), 1),
+                    "touching_jaws": bool(self.jaw_bodies & touches[i]),
+                    "held": bool(self.jaw_bodies <= touches[i] and self._bottom_m(i) > 0.003),
+                    "grasped": bool(self.grasped[i]), "lifted_m": round(float(self.lifted_m[i]), 4),
+                })
+        pan, reach = self.polar.of(*ep.target_xy)
+        target = {**ep.as_json()["target"], "pan_deg": round(pan, 2), "reach_m": round(reach, 4)}
+        return {**ep.as_json(), "target": target, "t": round(float(d.time), 2), "objects": objects,
+                "score": score(ep, objects[0], tz)}
 
 
 class SimArm:
@@ -163,20 +220,6 @@ class SimArm:
 
     def torque_enabled(self) -> bool:
         return not (self.world.model.opt.disableflags & int(mujoco.mjtDisableBit.mjDSBL_ACTUATION))
-
-    def reset(self, box) -> None:
-        spec = self.world.spec.scene.box
-        self.world.reset(replace(spec, x=box.x, y=box.y, w=box.w, d=box.d, h=box.h))
-
-    def truth(self) -> dict:
-        w = self.world
-        with w.lock:
-            w.advance()
-            p = w.box_pose()
-            q = np.degrees(w.data.qpos[w.qadr])
-            held = w.jaw_bodies <= w.box_touches() and p[2] - w.box.h / 2 > w.spec.scene.table_z + 0.003
-        box = {"x": float(p[0]), "y": float(p[1]), "z": float(p[2]), "w": w.box.w, "d": w.box.d, "h": w.box.h}
-        return {"box": box, "held": bool(held), "tip": dict(zip("xyz", map(float, self.kin.tip(q)[:3, 3])))}
 
 
 class SimCameras:
@@ -258,10 +301,7 @@ def _barrel(a: np.ndarray, k1: float) -> np.ndarray:
     return a[sy, sx]
 
 
-def open_world(spec: SimSpec, clock: Clock, kin: Kinematics) -> tuple[SimWorld, SimArm, SimCameras]:
-    world = SimWorld(spec, clock)
+def open_world(spec: SimSpec, clock: Clock, kin: Kinematics, category: str = CATEGORIES[0], seed: int = 0) -> tuple[SimWorld, SimArm, SimCameras]:
+    world = SimWorld(spec, clock, kin, episode(category, seed, Polar(kin)))
     return world, SimArm(world, kin), SimCameras(world)
 
-
-def as_json(spec: SimSpec) -> dict:
-    return asdict(spec)

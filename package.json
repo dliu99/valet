@@ -14,6 +14,7 @@
     "valet": "node brain/cli.ts",
     "eval": "node brain/eval.ts",
     "calibrate": "node brain/calibrate.ts",
+    "bench": "node brain/bench.ts",
     "check": "tsc --noEmit"
   },
   "dependencies": {

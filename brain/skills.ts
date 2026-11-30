@@ -128,6 +128,8 @@ export interface Skill {
 	 * chooser can never answer below the first or above the last. Words cannot ask for an amount outside them.
 	 */
 	amount?: { says: string; unit: "cm" | "deg"; levels: readonly number[] };
+	/** The skill can only succeed with Claude to ask; a run without an overseer never offers it. */
+	needsOverseer?: true;
 	/** Whether the skill can run now; the chooser is offered only skills that can. */
 	ready?(f: Facts): boolean;
 	/** After it succeeds, Claude checks its claim from the pictures; `refute` undoes the claim when Claude disagrees. */
@@ -425,6 +427,7 @@ export const SKILLS: readonly Skill[] = [
 	},
 	{
 		name: "line_up",
+		needsOverseer: true,
 		says: "Ask Claude to look and move the open jaws a little, until the object sits in the jaw opening ready to close on.",
 		ready: (f) => f.object_located && !f.object_held && f.gripper === "open" && f.jaw_tip_height_cm < GRASP.grip_zone_cm,
 		run: async (r, a, s) => (await lineUp(r, a, s)) ?? { ok: false, why: "no Claude to ask in this run" },

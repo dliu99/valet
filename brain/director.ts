@@ -144,7 +144,7 @@ export function compileGoal(goal: Goal, skills: readonly Skill[], s: Situation, 
 		},
 	};
 	for (const k of skills)
-		if (k.amount) questions[amountId(k.name)] = { type: "score", instructions: `If the next skill is "${k.says}": ${k.amount.says}`, criteria: levels(k).map((l) => l.label) };
+		if (k.amount) questions[amountId(k.name)] = { type: "score", instructions: `If the next skill is ${k.name}: ${k.amount.says}`, criteria: levels(k).map((l) => l.label) };
 	return { state, images: { wrist: s.frame }, questions };
 }
 

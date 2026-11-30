@@ -61,6 +61,15 @@ export function armSummary(arm: ArmState) {
 	};
 }
 
+/**
+ * What to ask SAM 3 for: the object's full name, then its head noun ("white supplement bottle" -> "bottle"). On real
+ * frames SAM found the full name in 48 of 144 views and "bottle" in 108; one backbone pass serves both prompts.
+ */
+export function samPrompts(what: string): string[] {
+	const head = what.split(/\s+(?:with|that|which|on|in)\s+|,/i)[0]!.trim().split(/\s+/).at(-1)!;
+	return head && head !== what ? [what, head] : [what];
+}
+
 export type Robot = ReturnType<typeof makeRobot>;
 
 const cm = (m: number) => Math.round(m * 1000) / 10;
@@ -156,8 +165,11 @@ export function makeRobot(id: string, deps: ProgramDeps, stop: AbortSignal, log:
 		segment: async (what: string, opts: { height_cm?: number } = {}) => {
 			live();
 			await settled();
-			const s = await deps.arm.segment([what]);
-			return { ...(await placeMask(s.results[what], s.frame, opts.height_cm ?? 0, (u, v, aspect, h) => deps.arm.locate(u, v, aspect, h))), frame: s.frame.sha256, ms: s.ms };
+			const prompts = samPrompts(what);
+			const s = await deps.arm.segment(prompts);
+			// The head noun stands in only when it names one thing in view: among look-alikes it may be the wrong one.
+			const hit = prompts.find((p, i) => s.results[p]?.found && (i === 0 || s.results[p]!.count === 1)) ?? what;
+			return { ...(await placeMask(s.results[hit], s.frame, opts.height_cm ?? 0, (u, v, aspect, h) => deps.arm.locate(u, v, aspect, h))), frame: s.frame.sha256, ms: s.ms, prompt: hit };
 		},
 		jawsAt: (t: { pan_deg: number; reach_cm: number; height_cm: number }, o: { width_cm?: number; gap_cm?: number; pitch_deg: number; depth_cm?: number }) => jawsAt(t, o),
 		triangulate: async (a: { ray?: Ray }, b: { ray?: Ray }) => {

@@ -22,6 +22,10 @@ Helpers used while tuning valet on the real arm. Run them from the repo root; th
 - `node tools/progs.ts [run] [from] [--talk]`: a run's programs and logs, and optionally Claude's replies.
 - `node tools/endat.ts <run>`: when a run ended.
 
+## Sim
+
+- `node tools/grasp.ts [--find sam|truth] [--seeds 0-19] [--amount 2.5] [--set key=value ...]`: find, approach, descend, close and lift on the sim's seeded boxes with no decision model, and where each jaw touched the box from the sim's truth. Needs `valet-armd serve --sim --allow-motion`; lines go to `runs/grasp/`.
+
 ## Offline perception
 
 - `node tools/samfacts.ts [--prompt bottle] [--out file.jsonl]`: SAM 3 over every frame of the labelled eval set through a running `valet-armd serve --fake` (cached in `runs/sam/`), and a copy of the set with facts from the mask added, for `npm run eval -- --set runs/eval/<file>`. The header says what it measured.

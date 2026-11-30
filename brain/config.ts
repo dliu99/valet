@@ -3,15 +3,16 @@ import { dirname, join } from "node:path";
 import { parse } from "smol-toml";
 import type { Gate } from "./director.ts";
 
-export type DeciderKind = "jev" | "h2o" | "chat" | "gemini";
-export const DECIDER_KINDS: readonly DeciderKind[] = ["jev", "h2o", "chat", "gemini"];
+export type DeciderKind = "jev" | "h2o" | "gemini";
+export const DECIDER_KINDS: readonly DeciderKind[] = ["jev", "h2o", "gemini"];
 
 export interface Config {
 	armdUrl: string;
 	viewpoints: { wrist: string; side: string };
 	/** `gate` holds only what [decider] sets; the rest of the gate is the director's GATE. */
-	decider: { kind: DeciderKind; baseUrl: string; model: string; chat: string; boxModel: string; gate: Partial<Gate> };
-	planner: { provider: string; model: string };
+	decider: { kind: DeciderKind; baseUrl: string; model: string; boxModel: string; gate: Partial<Gate> };
+	/** Checks `valet do`'s checkpoints: `model` (a Claude model needs ANTHROPIC_API_KEY), else `fallback`, a Gemini model. */
+	judge: { model: string; fallback: string };
 	uiPort: number;
 	runsDir: string;
 }
@@ -19,8 +20,8 @@ export interface Config {
 export const DEFAULTS: Config = {
 	armdUrl: "http://127.0.0.1:8750",
 	viewpoints: { wrist: "on the gripper, looking along the jaws", side: "fixed, beside the table" },
-	decider: { kind: "jev", baseUrl: "", model: "", chat: "anthropic/claude-opus-5-5", boxModel: "gemini-3.1-flash-lite", gate: {} },
-	planner: { provider: "anthropic", model: "claude-opus-5-5" },
+	decider: { kind: "jev", baseUrl: "", model: "", boxModel: "gemini-3.1-flash-lite", gate: {} },
+	judge: { model: "claude-haiku-5-5", fallback: "gemini-3.5-flash" },
 	uiPort: 8760,
 	runsDir: "runs",
 };
@@ -31,7 +32,8 @@ export function loadConfig(path?: string): Config {
 	const file = path ?? (existsSync("valet.toml") ? "valet.toml" : undefined);
 	const t: Table = file ? parse(readFileSync(file, "utf8")) : {};
 	const d = DEFAULTS;
-	const kind = t.decider?.kind ?? d.decider.kind;
+	// Like the judge's fallback: without TYPESAFE_API_KEY, Gemini decides unless valet.toml says otherwise.
+	const kind = t.decider?.kind ?? (process.env.TYPESAFE_API_KEY ? d.decider.kind : "gemini");
 	if (!DECIDER_KINDS.includes(kind)) throw new Error(`[decider] kind must be one of ${DECIDER_KINDS.join(", ")}, got ${JSON.stringify(kind)}`);
 	return {
 		armdUrl: t.armd?.url ?? d.armdUrl,
@@ -40,11 +42,10 @@ export function loadConfig(path?: string): Config {
 			kind,
 			baseUrl: t.decider?.base_url ?? d.decider.baseUrl,
 			model: t.decider?.model ?? d.decider.model,
-			chat: t.decider?.chat ?? d.decider.chat,
 			boxModel: t.decider?.box_model ?? d.decider.boxModel,
 			gate: Object.fromEntries((["sure", "margin"] as const).filter((k) => t.decider?.[k] !== undefined).map((k) => [k, probability(`[decider] ${k}`, t.decider[k])])),
 		},
-		planner: { provider: t.planner?.provider ?? d.planner.provider, model: t.planner?.model ?? d.planner.model },
+		judge: { model: t.judge?.model ?? d.judge.model, fallback: t.judge?.fallback ?? d.judge.fallback },
 		uiPort: t.ui?.port ?? d.uiPort,
 		runsDir: d.runsDir,
 	};

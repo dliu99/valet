@@ -76,7 +76,7 @@ button:hover { border-color: var(--accent); }
 .tabs { display: flex; gap: 6px; margin: 12px 0 0; flex-wrap: wrap; }
 .tabs button.on { border-color: var(--accent); color: var(--accent); }
 
-/* A goal run (valet do): what is happening now, the steps, one step in full, and the cards Jev reads. */
+/* A goal run (valet do): what is happening now, the steps, one step in full, and the words the decider reads. */
 h4 { margin: 14px 0 6px; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); font-weight: 600; }
 h4 small { text-transform: none; letter-spacing: 0; font-weight: 400; }
 h4:first-child { margin-top: 0; }
@@ -263,7 +263,7 @@ const UNSURE_WHY = /^unsure; ran nothing/;
 const store = { get: (k) => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch {} } };
 async function get(path) { const r = await fetch(path); return r.json(); }
 
-let config = { deciders: ["jev", "h2o", "chat"], decider: "jev", sure: 0.35, locateMin: 0.3, armd: "" };
+let config = { deciders: ["jev", "h2o", "gemini"], decider: "jev", sure: 0.35, locateMin: 0.3, armd: "" };
 let library = { skills: [], error: null, file: "brain/skills.ts", mtime: 0, prompts: { texts: {}, history: [] }, defaults: {} };
 let selected = Number(new URLSearchParams(location.search).get("run")) || null;
 let newestRun = null;
@@ -283,7 +283,7 @@ async function refreshList() {
   for (const r of runs) {
     box.append(h("a", { class: "run-link" + (r.id === selected ? " on" : ""), href: "?run=" + r.id, onclick: (e) => { e.preventDefault(); select(r.id); } },
       h("span", { class: "pill " + r.status }, r.status), " ", h("b", {}, r.kind), " #", r.id, " ", r.goal,
-      h("small", {}, when(r.startedAt), " · ", r.decider, r.planner && r.planner !== "none" ? " · " + r.planner : "")));
+      h("small", {}, when(r.startedAt), " · ", r.decider, r.overseer && r.overseer !== "none" ? " · judge " + r.overseer : "")));
   }
   // Watching the newest run, a new run that starts takes over the page.
   if (newestRun !== null && followed && selected !== newestRun) select(newestRun);
@@ -330,25 +330,13 @@ const lookName = (t) => (t.role === "step" ? `step ${t.tick}` : t.role === "ask"
 const usageText = (u) => (u ? `${u.input} in · ${u.output} out${u.thoughts ? ` · ${u.thoughts} thinking` : ""}` : "–");
 const isStep = (x) => x.type === "step";
 
-/** The message brain/overseer.ts sends Claude at a checkpoint: JSON text naming the checkpoint, then the pictures. */
-function checkpointSent(m) {
-  const content = Array.isArray(m?.content) ? m.content : [];
-  const text = content.find((c) => c.type === "text")?.text;
-  if (!text || !text.trimStart().startsWith("{")) return null;
-  try {
-    const sent = JSON.parse(text);
-    return sent?.checkpoint ? { kind: sent.checkpoint, sent, images: content.filter((c) => c.type === "image").map(findSha).filter(Boolean) } : null;
-  } catch { return null; }
-}
-
 /**
- * The goal in the order it happened: each step (where Jev chose, what the skill did, the looks and moves inside it) and
- * each Claude checkpoint (the note the director recorded, the message Claude was sent and its reply, and the verdict
- * kept on the run). A checkpoint Claude has been sent but not answered is pending.
+ * The goal in the order it happened: each step (where the decider chose, what the skill did, the looks and moves inside
+ * it) and each judge checkpoint (the note the director recorded, the judge's recorded exchange, and the verdict kept on
+ * the run). A checkpoint put to the judge but not yet noted is pending.
  */
 function goalItems(d, ticks, moves) {
   const items = [], byStep = new Map(), asks = [];
-  let ask = null;
   const stepItem = (task, n) => {
     const key = `${task}#${n}`;
     if (!byStep.has(key)) { const s = { type: "step", key: `s${n}`, n, task, tick: null, result: null, looks: [], moves: [], checks: [] }; byStep.set(key, s); items.push(s); }
@@ -356,17 +344,16 @@ function goalItems(d, ticks, moves) {
   };
   for (const e of d.entries) {
     if (e.kind === "valet.tick" && e.data.role === "step") stepItem(e.data.task, e.data.tick).tick = { entry: e.id, ...e.data };
-    else if (e.kind === "valet.step" && e.data.skill.startsWith("claude:")) items.push({ type: "check", entry: Number(e.id), kind: e.data.skill.slice(7), n: e.data.step, note: e.data });
+    else if (e.kind === "valet.step" && JUDGE_NOTE.test(e.data.skill)) items.push({ type: "check", entry: Number(e.id), kind: e.data.skill.replace(JUDGE_NOTE, ""), n: e.data.step, note: e.data });
     else if (e.kind === "valet.step") { const s = stepItem(e.data.task, e.data.step); s.result ??= e.data; }
-    else if (e.kind === "pi.user") { const sent = checkpointSent(e.model?.[0]); ask = sent ? { entry: Number(e.id), look: asks.length + 1, ...sent, replies: [] } : null; if (ask) asks.push(ask); }
-    else if (ask && (e.kind === "pi.assistant" || e.kind === "pi.tool-result")) ask.replies.push(...(e.model ?? []));
+    else if (e.kind === "valet.judge") asks.push({ entry: Number(e.id), look: e.data.n, kind: e.data.checkpoint, sent: e.data.sent ?? {}, images: e.data.frames ?? [], judge: e.data });
   }
   const unanswered = [...asks], verdicts = [...(d.run.checkpoints ?? [])];
   const take = (list, ok) => { const i = list.findIndex(ok); return i < 0 ? null : list.splice(i, 1)[0]; };
   const checks = items.filter((x) => x.type === "check");
   for (const c of checks) {
     c.ask = take(unanswered, (a) => a.kind === c.kind && a.entry < c.entry);
-    c.doc = c.ask ? take(verdicts, (v) => v.kind === c.kind && v.n === c.ask.look) ?? take(verdicts, (v) => v.kind === c.kind) : null;
+    c.doc = (c.ask ? take(verdicts, (v) => v.kind === c.kind && v.n === c.ask.look) : null) ?? take(verdicts, (v) => v.kind === c.kind);
   }
   const lastN = items.filter(isStep).at(-1)?.n ?? 0;
   for (const a of unanswered) {
@@ -385,7 +372,7 @@ function goalItems(d, ticks, moves) {
   return items;
 }
 
-/** The newest step at or before `item` that asked Jev (an only-choice step does not). */
+/** The newest step at or before `item` that asked the decider (an only-choice step does not). */
 function askedAt(item) {
   const items = detail.goal, i = item ? items.indexOf(item) : items.length - 1;
   return items.slice(0, i + 1).reverse().find((x) => isStep(x) && x.tick) ?? null;
@@ -436,7 +423,7 @@ function goalHead() {
     h("div", { class: "meta" },
       state?.object ? h("span", {}, "object ", h("b", {}, state.object)) : null,
       h("span", {}, "decider ", h("code", {}, run.decider)),
-      run.planner && run.planner !== "none" ? h("span", {}, "checked by ", h("code", {}, run.planner)) : h("span", {}, "no Claude checkpoints"),
+      run.overseer && run.overseer !== "none" ? h("span", {}, "judged by ", h("code", {}, run.overseer)) : h("span", {}, "no judge"),
       h("span", {}, "started ", when(run.startedAt)),
       h("span", {}, run.endedAt ? "took " : "running for ", secs(ms)),
       h("span", {}, items.filter(isStep).length, " steps", checks ? ` · ${checks} checkpoints` : "")));
@@ -482,10 +469,10 @@ function activity() {
   const run = detail.run, last = detail.goal.at(-1);
   if (run.status !== "running") return { cls: run.status, text: `Ended: ${run.summary ?? run.status}` };
   if (!last) return { cls: "running", text: "Starting: holding the arm and taking the first look" };
-  if (last.type === "check") return last.note ? { cls: "running", text: `Step ${last.n + 1}: looking, and asking Jev what next` } : { cls: "running", text: `After step ${last.n}: Claude is checking "${last.kind}"` };
+  if (last.type === "check") return last.note ? { cls: "running", text: `Step ${last.n + 1}: looking, and asking the decider what next` } : { cls: "running", text: `After step ${last.n}: the judge is checking "${last.kind}"` };
   if (last.tick?.error) return { cls: "failed", text: `Step ${last.n}: the decision failed: ${last.tick.error}` };
   if (!last.result) return { cls: "running", text: `Step ${last.n}: running ${choiceText(last)} (${secs(Date.now() - last.tick.t - (last.tick.ms?.model ?? 0))})` };
-  return { cls: "running", text: `Step ${last.n + 1}: looking, and asking Jev what next` };
+  return { cls: "running", text: `Step ${last.n + 1}: looking, and asking the decider what next` };
 }
 
 function fillLive() {
@@ -564,18 +551,21 @@ function outcome(s) {
   if (s.tick?.error) return { cls: "bad", word: "error", text: `the decision failed: ${s.tick.error}` };
   const r = s.result;
   if (!r) return detail.run.status === "running" ? { cls: "running", word: "running", text: `running ${choiceText(s)}…` } : { cls: "bad", word: "no result", text: "no result was recorded for this step" };
-  if (UNSURE_WHY.test(r.why)) return { cls: "unsure", word: "unsure", text: `Jev was unsure (p ${fx(r.p)}: below ${runGate().sure}, or under ${runGate().margin} ahead of the next choice): nothing ran` };
+  if (UNSURE_WHY.test(r.why)) return { cls: "unsure", word: "unsure", text: `the decider was unsure (p ${fx(r.p)}: below ${runGate().sure}, or under ${runGate().margin} ahead of the next choice): nothing ran` };
   if (r.skill === "done") return { cls: "ok", word: "done", text: r.why };
   if (r.skill === "stuck") return { cls: "bad", word: "stuck", text: r.why };
   return r.ok ? { cls: "ok", word: "ok", text: r.why } : { cls: "bad", word: "failed", text: r.why };
 }
 
-/** Code's side of a checkpoint Claude agreed with; brain/overseer.ts's ON_DISAGREE has the other side. */
-const ON_AGREE = { found: "the object counts as found, and Jev goes on", gripped: "the grip counts as good, and Jev goes on", done: "the run ends: done" };
+/** Code's side of a checkpoint the judge agreed with; brain/overseer.ts's ON_DISAGREE has the other side. */
+const ON_AGREE = { found: "the object counts as found, and the decider goes on", gripped: "the grip counts as good, and the decider goes on", done: "the run ends: done" };
+/** The director's note on a checkpoint: judge:<kind>, or claude:<kind> on runs from before the judge was a choice. */
+const JUDGE_NOTE = /^(claude|judge):/;
+const NOT_ASKED = /^(Claude|The judge) could not be asked/;
 
 function checkOutcome(c) {
-  if (!c.note) return detail.run.status === "running" ? { cls: "running", word: "looking", text: "Claude is looking at the pictures" } : { cls: "bad", word: "no verdict", text: "Claude was asked, but no verdict was recorded" };
-  if (/^Claude could not be asked/.test(c.note.why)) return { cls: "bad", word: "not asked", text: c.note.why };
+  if (!c.note) return detail.run.status === "running" ? { cls: "running", word: "looking", text: "The judge is looking at the pictures" } : { cls: "bad", word: "no verdict", text: "The judge was asked, but no verdict was recorded" };
+  if (NOT_ASKED.test(c.note.why)) return { cls: "bad", word: "not asked", text: c.note.why };
   if (c.kind === "handback") return { cls: "unsure", word: "reviewed", text: c.note.why };
   return c.note.ok ? { cls: "ok", word: "agrees", text: c.note.why } : { cls: "bad", word: "disagrees", text: c.note.why };
 }
@@ -590,14 +580,14 @@ function stepStrip(items, shown) {
       const on = x === shown ? " on" : "";
       if (x.type === "check") {
         const o = checkOutcome(x), f = x.doc?.frames?.at(-1) ?? x.ask?.images?.at(-1);
-        return h("button", { class: `chip check ${o.cls}${on}`, onclick: show(x), title: `Claude checks "${x.kind}": ${o.text}` },
+        return h("button", { class: `chip check ${o.cls}${on}`, onclick: show(x), title: `the judge checks "${x.kind}": ${o.text}` },
           f ? h("img", { src: `/frames/${f}.jpg`, alt: "", loading: "lazy" }) : h("div", { class: "noimg" }),
-          h("div", { class: "chip-text" }, h("span", { class: "chip-n" }, "Claude"), h("b", {}, x.kind)),
+          h("div", { class: "chip-text" }, h("span", { class: "chip-n" }, "judge"), h("b", {}, x.kind)),
           h("div", { class: "chip-foot" }, h("span", {}, `after ${x.n}`), h("span", { class: "chip-o" }, o.word)));
       }
       const o = outcome(x), f = x.tick?.frames?.[0];
       return h("button", { class: `chip ${o.cls}${on}`, onclick: show(x), title: `${choiceText(x)}: ${o.text}` },
-        f ? h("img", { src: `/frames/${f.sha256}.jpg`, width: f.width, height: f.height, alt: "", loading: "lazy" }) : h("div", { class: "noimg" }, x.tick ? null : "Jev not asked"),
+        f ? h("img", { src: `/frames/${f.sha256}.jpg`, width: f.width, height: f.height, alt: "", loading: "lazy" }) : h("div", { class: "noimg" }, x.tick ? null : "decider not asked"),
         h("div", { class: "chip-text" }, h("span", { class: "chip-n" }, x.n), h("b", {}, choiceOf(x)), amountOf(x) ? ` ${amountOf(x)}` : ""),
         h("div", { class: "chip-foot" }, h("span", {}, "p ", fx(pOf(x))), h("span", { class: "chip-o" }, o.word)));
     })),
@@ -615,17 +605,17 @@ function stepDetail(s, items) {
   const chosen = t?.reading?.action ?? t?.answers?.skill?.choice;
   const checked = s.checks.length ? h("div", { class: "checked" }, s.checks.map((c) => {
     const co = checkOutcome(c);
-    return h("button", { class: `check-link ${co.cls}`, onclick: show(c) }, `Claude checked "${c.kind}" after this step: ${co.word} →`);
+    return h("button", { class: `check-link ${co.cls}`, onclick: show(c) }, `the judge checked "${c.kind}" after this step: ${co.word} →`);
   })) : null;
   return h("section", { class: `card step-detail ${o.cls}` },
     h("div", { class: "step-head" },
       h("h3", {}, `Step ${s.n}`, s === items.at(-1) ? h("span", { class: "tag" }, "newest") : null),
       h("span", { class: "verdict" }, choiceText(s), " · p ", fx(pOf(s)), " · ", o.word),
-      t ? h("span", { class: "m" }, clock(t.t), " · Jev answered in ", t.ms?.model ?? "–", " ms", r && !UNSURE_WHY.test(r.why) && !ENDS.has(r.skill) ? ` · skill ran ${(r.ms / 1000).toFixed(1)} s` : "") : h("span", { class: "m" }, "Jev was not asked: it was the only skill on offer"),
+      t ? h("span", { class: "m" }, clock(t.t), " · the decider answered in ", t.ms?.model ?? "–", " ms", r && !UNSURE_WHY.test(r.why) && !ENDS.has(r.skill) ? ` · skill ran ${(r.ms / 1000).toFixed(1)} s` : "") : h("span", { class: "m" }, "the decider was not asked: it was the only skill on offer"),
       itemNav(items, i)),
     h("div", { class: "step-grid" },
       h("div", {},
-        t ? shot(t.frames?.[0], "what Jev saw") : null,
+        t ? shot(t.frames?.[0], "what the decider saw") : null,
         h("div", { class: "result" },
           h("h4", {}, "What happened"),
           h("p", { class: "why" }, o.text),
@@ -640,62 +630,63 @@ function stepDetail(s, items) {
         amountView(t, chosen, r),
         h("h4", {}, "Facts at this step ", h("small", {}, "code-computed; they decide which skills are offered")),
         factsView(t.state?.facts, prev?.tick.state?.facts),
-        h("h4", {}, "Arm, as Jev was told"),
+        h("h4", {}, "Arm, as the decider was told"),
         t.state?.arm ? factsView(t.state.arm) : h("div", { class: "m" }, "–"),
         h("div", { class: "kv", style: "margin-top:8px" }, h("b", {}, "held"), h("span", {}, String(t.state?.held ?? "–")), h("b", {}, "usage"), h("span", {}, usageText(t.usage))),
-        fold("everything Jev was sent as state (recent_steps, camera, …)", t.state, `state:${detail.id}:${s.n}`),
+        fold("everything the decider was sent as state (recent_steps, camera, …)", t.state, `state:${detail.id}:${s.n}`),
         fold("wire request (images as frame hashes)", t.wire?.request, `wireq:${detail.id}:${s.n}`),
         fold("wire response", t.wire?.response, `wirer:${detail.id}:${s.n}`),
         reaskView(t)) : h("div", {})));
 }
 
 function checkDetail(c, items) {
-  const o = checkOutcome(c), i = items.indexOf(c), sent = c.ask?.sent ?? {}, v = c.doc;
+  const o = checkOutcome(c), i = items.indexOf(c), j = c.ask?.judge, sent = c.ask?.sent ?? {}, v = c.doc, after = items[i + 1];
   const frames = v?.frames ?? c.ask?.images ?? [], labels = sent.pictures ?? [];
   const onNo = sent.if_you_disagree ?? config.onDisagree?.[c.kind] ?? "–";
-  const did = !c.note ? (o.cls === "running" ? "waits for Claude's verdict" : "went on as Jev said")
-    : /^Claude could not be asked/.test(c.note.why) ? "went on as Jev said, without Claude"
-    : c.kind === "handback" ? `ended the run${v?.edited?.length ? `; Claude's rewrites of ${v.edited.join(", ")} apply from the next run` : ""}`
-    : c.note.ok ? ON_AGREE[c.kind] ?? "went on as Jev said" : `Claude disagreed: ${onNo}`;
-  const said = (c.ask?.replies ?? []).filter((m) => m.role === "assistant").flatMap((m) => (Array.isArray(m.content) ? m.content : [{ type: "text", text: m.content }]).filter((b) => b.type === "text" && b.text?.trim()).map((b) => b.text));
-  const answer = (c.ask?.replies ?? []).find((m) => m.role === "assistant" && m.model)?.model;
+  // A handback goes on only with a step the judge named whose precondition holds, and never past the step budget.
+  const did = !c.note ? (o.cls === "running" ? "waits for the judge's verdict" : "went on as the decider said")
+    : NOT_ASKED.test(c.note.why) ? "went on as the decider said, without the judge"
+    : c.kind === "handback" ? (after && isStep(after) ? `went on with ${choiceText(after)}, the judge's choice` : after || detail.run.status !== "running" ? "ended the run" : "–")
+    : c.note.ok ? ON_AGREE[c.kind] ?? "went on as the decider said" : `The judge disagreed: ${onNo}`;
   return h("section", { class: `card check-detail ${o.cls}` },
     h("div", { class: "step-head" },
-      h("h3", {}, "Claude checks ", h("q", {}, c.kind), c === items.at(-1) ? h("span", { class: "tag" }, "newest") : null),
-      h("span", { class: "verdict" }, `Claude ${o.word}`),
-      h("span", { class: "m" }, `after step ${c.n}`, v?.at ? ` · ${clock(v.at)}` : "", answer ? ` · ${answer}` : ""),
+      h("h3", {}, "The judge checks ", h("q", {}, c.kind), c === items.at(-1) ? h("span", { class: "tag" }, "newest") : null),
+      h("span", { class: "verdict" }, `the judge ${o.word}`),
+      h("span", { class: "m" }, `after step ${c.n}`, v?.at ? ` · ${clock(v.at)}` : "", j ? ` · ${j.usage?.model ?? j.model} · ${j.ms} ms · ${usageText(j.usage)}` : ""),
       itemNav(items, i)),
     h("div", { class: "step-grid" },
       h("div", {},
-        frames.length ? frames.map((sha, j) => shot({ cam: "wrist", sha256: sha }, labels[j] ?? `picture ${j + 1}`)) : h("div", { class: "m" }, "no pictures recorded")),
+        frames.length ? frames.map((sha, k) => shot({ cam: "wrist", sha256: sha }, labels[k] ?? `picture ${k + 1}`)) : h("div", { class: "m" }, "no pictures recorded")),
       h("div", {},
-        h("h4", {}, "The claim Claude was asked to check"),
+        h("h4", {}, "The claim the judge was asked to check"),
         h("blockquote", {}, sent.claim ?? config.claims?.[c.kind] ?? "–"),
-        sent.why_jev_stopped ? [h("h4", {}, "Why Jev stopped"), h("p", {}, sent.why_jev_stopped)] : null,
-        h("h4", {}, "Claude's verdict"),
-        h("div", { class: "result" },
-          h("p", { class: "why" }, v ? `${c.kind === "handback" ? "" : v.agree ? "Agrees. " : "Disagrees. "}${v.why}` : c.note?.why ?? o.text),
-          said.map((t) => h("p", { class: "said" }, t))),
+        sent.why_the_decider_stopped ? [h("h4", {}, "Why the decider stopped"), h("p", {}, sent.why_the_decider_stopped)] : null,
+        h("h4", {}, "The judge's verdict"),
+        h("div", { class: "result" }, h("p", { class: "why" }, v ? `${c.kind === "handback" ? "" : v.agree ? "Agrees. " : "Disagrees. "}${v.why}` : c.note?.why ?? o.text)),
+        j?.error ? h("p", { class: "err" }, j.error) : null,
         h("h4", {}, "What code did"),
         h("p", { class: "did" }, did),
-        c.kind !== "handback" && c.note?.ok ? h("p", { class: "m" }, "Had Claude disagreed: ", onNo) : null,
+        c.kind !== "handback" && c.note?.ok ? h("p", { class: "m" }, "Had the judge disagreed: ", onNo) : null,
         editsView(c),
-        sent.facts ? [h("h4", {}, "Facts Claude was shown"), factsView(sent.facts)] : null,
-        fold("everything Claude was sent (pictures as frame hashes)", c.ask ? sent : "nothing recorded", `sent:${detail.id}:${c.key}`),
-        fold("Claude's reply and the tool result", c.ask?.replies.length ? h("div", {}, c.ask.replies.map(message)) : "no reply recorded", `reply:${detail.id}:${c.key}`))));
+        sent.facts ? [h("h4", {}, "Facts the judge was shown"), factsView(sent.facts)] : null,
+        fold("everything the judge was sent (pictures as frame hashes)", c.ask ? sent : "nothing recorded", `sent:${detail.id}:${c.key}`),
+        fold("wire request (images as frame hashes)", j ? j.wire?.request : "nothing recorded", `jreq:${detail.id}:${c.key}`),
+        fold("wire response", j ? j.wire?.response : "nothing recorded", `jres:${detail.id}:${c.key}`))));
 }
 
+/** The judge's proposed rewordings: logged to runs/proposals.jsonl for the optimizer; runs before that applied them at once. */
 function editsView(c) {
-  const edits = c.doc?.edits ?? [];
-  if (!c.doc) return null;
-  if (!edits.length) return h("p", { class: "m" }, "Claude rewrote none of Jev's words.");
-  const was = c.ask?.sent?.words_jev_reads ?? {};
+  const v = c.doc, edits = v?.edits ?? [];
+  if (!v) return null;
+  if (!edits.length) return h("p", { class: "m" }, "The judge proposed no rewording.");
+  const was = c.ask?.sent?.words_the_decider_reads ?? {};
+  const logged = Array.isArray(v.proposed);
   return [
-    h("h4", {}, "Claude's rewrites of the words Jev reads"),
+    h("h4", {}, "Rewordings the judge proposed", h("small", {}, logged ? " logged for the offline optimizer; this run kept its words" : " applied at once (a run from before proposals)")),
     edits.map((e) => {
-      const refused = (c.doc.refused ?? []).find((r) => r.startsWith(`${e.target}:`));
+      const refused = (v.refused ?? []).find((r) => r.startsWith(`${e.target}:`));
       return h("div", { class: "edit" },
-        h("div", {}, h("code", {}, e.target), h("span", { class: "tag " + (refused ? "no" : "yes") }, refused ? "not applied" : "applied")),
+        h("div", {}, h("code", {}, e.target), h("span", { class: "tag " + (refused ? "no" : "yes") }, refused ? "refused" : logged ? "logged" : "applied")),
         was[e.target] != null ? h("div", { class: "was" }, was[e.target]) : null,
         h("div", { class: "new" }, e.text),
         h("div", { class: "m" }, "reason: ", e.reason),
@@ -714,9 +705,9 @@ function shot(ref, caption, boxes = []) {
     h("figcaption", {}, caption ? `${caption} · ` : "", ref.cam, ref.width ? ` ${ref.width}×${ref.height}` : "", ` · ${ref.sha256.slice(0, 10)}`));
 }
 
-/** Claude's rewrite that put exactly this text in front of Jev, if one did. */
+/** The edit in prompts.json's history that put exactly this text in front of the decider, if one did. */
 const rewriteOf = (target, text) => (library.prompts?.history ?? []).findLast((e) => e.target === target && e.text === text);
-const rewriteTag = (e) => (e ? h("span", { class: "tag claude", title: `${e.reason}${e.run ? ` (run #${e.run}${e.checkpoint ? `, checkpoint ${e.checkpoint}` : ""})` : ""}` }, "Claude's rewrite") : null);
+const rewriteTag = (e) => (e ? h("span", { class: "tag claude", title: `${e.reason}${e.run ? ` (run #${e.run}${e.checkpoint ? `, checkpoint ${e.checkpoint}` : ""})` : ""}` }, "rewritten") : null);
 const amountWords = (instructions) => /^If the next skill is "[\s\S]*?": ([\s\S]*)$/.exec(instructions ?? "")?.[1] ?? null;
 
 function choiceView(t, chosen) {
@@ -726,7 +717,7 @@ function choiceView(t, chosen) {
   const rows = Object.entries(q.criteria).map(([name, says]) => ({ name, says, p: probs[name] ?? 0 })).sort((x, y) => y.p - x.p);
   const notOffered = library.skills.filter((k) => !(k.name in q.criteria));
   return h("div", {},
-    h("h4", {}, "What Jev was asked"),
+    h("h4", {}, "What the decider was asked"),
     h("blockquote", {}, q.instructions, rewriteTag(rewriteOf("choice", q.instructions))),
     h("div", { class: "opts" }, rows.map((row) => {
       const aq = t.questions[`amount_${row.name}`], aa = t.answers?.[`amount_${row.name}`];
@@ -736,7 +727,7 @@ function choiceView(t, chosen) {
         h("div", { class: "opt-bar" }, h("i", { style: `width:${row.p * 100}%` }), h("s", { style: `left:${runGate().sure * 100}%` })),
         h("div", { class: "says" }, row.says));
     })),
-    h("div", { class: "legend" }, a ? `confidence ${fx(a.confidence)} · ` : "no answer · ", "the", h("s"), `mark is ${runGate().sure}: below it, or under ${runGate().margin} ahead of the next choice, Jev is unsure and nothing runs`),
+    h("div", { class: "legend" }, a ? `confidence ${fx(a.confidence)} · ` : "no answer · ", "the", h("s"), `mark is ${runGate().sure}: below it, or under ${runGate().margin} ahead of the next choice, the decider is unsure and nothing runs`),
     notOffered.length ? h("p", { class: "not-offered" }, "Not offered at this step (precondition false): ", notOffered.flatMap((k, j) => [j ? ", " : "", h("code", { title: k.ready ?? "" }, k.name)])) : null);
 }
 
@@ -754,14 +745,14 @@ function amountView(t, chosen, r) {
   if (!q) return null;
   const n = q.criteria.length, score = a?.type === "score" ? a.score : null, at = (i) => `left:${(Math.min(n - 1, Math.max(0, i)) / (n - 1)) * 100}%`;
   return h("div", { class: "amount" },
-    h("h4", {}, "How far: what Jev was asked"),
+    h("h4", {}, "How far: what the decider was asked"),
     h("blockquote", {}, q.instructions, rewriteTag(rewriteOf(`${chosen}.amount`, amountWords(q.instructions)))),
     h("div", { class: "scale" },
       h("div", { class: "scale-track" }),
       q.criteria.map((_, i) => h("span", { class: "stop", style: at(i) })),
       q.criteria.map((c, i) => h("span", { class: "lab", style: `${at(i)};transform:translateX(${i === 0 ? 0 : i === n - 1 ? -100 : -50}%)`, title: c }, c.replace(/^About /, "").replace(/\.$/, ""))),
       score == null ? null : h("span", { class: "marker", style: at(score), title: `score ${fx(score)}` })),
-    h("div", {}, "Jev scored ", h("b", {}, fx(score)), ` on levels 0 to ${n - 1}`, " → ", h("b", {}, r?.amount != null ? `${r.amount} ${r.unit}` : levelAt(q.criteria, score) ?? "–"),
+    h("div", {}, "The decider scored ", h("b", {}, fx(score)), ` on levels 0 to ${n - 1}`, " → ", h("b", {}, r?.amount != null ? `${r.amount} ${r.unit}` : levelAt(q.criteria, score) ?? "–"),
       a ? h("span", { class: "m" }, ` · confidence ${fx(a.confidence)}`) : null));
 }
 
@@ -783,7 +774,7 @@ function motionText(mo) {
 
 function looksView(s) {
   if (!s.looks.length) return null;
-  return h("div", { class: "looks" }, h("h4", {}, `Looks the skill asked Jev for (${s.looks.length})`), s.looks.map(lookView));
+  return h("div", { class: "looks" }, h("h4", {}, `Looks the skill asked the decider for (${s.looks.length})`), s.looks.map(lookView));
 }
 
 function lookView(t) {
@@ -807,8 +798,8 @@ function lookView(t) {
 }
 
 /**
- * The words Jev reads: brain/skills.ts's cards with Claude's rewrites (runs/prompts.json) in place, what Jev saw at the
- * shown step where that differs, and every rewrite so far.
+ * The words the decider reads: brain/skills.ts's cards with runs/prompts.json's edits in place, what the decider saw at
+ * the shown step where that differs, and every edit so far.
  */
 function libraryPanel(s) {
   const t = s?.tick, state = t?.state ?? {}, q = t?.questions ?? {}, crit = q.skill?.criteria ?? null;
@@ -820,12 +811,12 @@ function libraryPanel(s) {
     return [
       h("div", {}, now, rewriteTag(edit)),
       edit ? h("div", { class: "was", title: "as brain/skills.ts has it" }, original) : null,
-      s && saw != null && saw !== now ? h("div", { class: "sent" }, `Jev saw at step ${s.n}: `, saw, rewriteTag(rewriteOf(target, saw))) : null,
+      s && saw != null && saw !== now ? h("div", { class: "sent" }, `The decider saw at step ${s.n}: `, saw, rewriteTag(rewriteOf(target, saw))) : null,
     ];
   };
   const choice = library.defaults?.choice;
   return h("section", { class: "card library" },
-    h("h3", {}, "What Claude wrote for Jev", h("span", { class: "m" }, `${library.file} with Claude's rewrites from ${(P.file ?? "prompts.json").split("/").slice(-2).join("/")}`, s ? `; offered, and the words Jev saw, from step ${s.n}` : "")),
+    h("h3", {}, "The words the decider reads", h("span", { class: "m" }, `${library.file} with the edits in ${(P.file ?? "prompts.json").split("/").slice(-2).join("/")}, read once at a run's start`, s ? `; offered, and the words the decider saw, from step ${s.n}` : "")),
     library.error ? h("p", { class: "err" }, library.error) : null,
     P.error ? h("p", { class: "err" }, P.error) : null,
     h("div", { class: "lib-goal" },
@@ -834,17 +825,17 @@ function libraryPanel(s) {
       state.camera ? h("div", { class: "m" }, h("b", {}, "camera"), state.camera) : null),
     choice ? h("div", { class: "lib-choice" }, h("b", {}, "the question"), h("code", { class: "m" }, " choice"), h("div", {}, wording("choice", choice, q.skill?.instructions))) : null,
     h("div", { class: "lib" },
-      h("div", { class: "lib-row th" }, h("div", {}, "skill"), h("div", {}, "says (the option Jev reads)"), h("div", {}, "amount question and levels"), h("div", { class: "lib-ready" }, "offered when")),
+      h("div", { class: "lib-row th" }, h("div", {}, "skill"), h("div", {}, "says (the option the decider reads)"), h("div", {}, "amount question and levels"), h("div", { class: "lib-ready" }, "offered when")),
       [...library.skills, ...ends].map((k) => {
         const offered = crit ? k.name in crit : null;
         const unit = k.amount?.unit === "deg" ? "°" : k.amount ? ` ${k.amount.unit}` : "";
         return h("div", { class: "lib-row" + (offered === false ? " off" : "") },
-          h("div", { class: "lib-name" }, h("code", {}, k.name), offered === null ? null : h("div", {}, h("span", { class: "tag " + (offered ? "yes" : "no"), title: offered ? `Jev read this option at step ${s.n}, in the words shown (or as noted)` : `its precondition was false at step ${s.n}` }, offered ? "offered" : "not offered"))),
+          h("div", { class: "lib-name" }, h("code", {}, k.name), offered === null ? null : h("div", {}, h("span", { class: "tag " + (offered ? "yes" : "no"), title: offered ? `the decider read this option at step ${s.n}, in the words shown (or as noted)` : `its precondition was false at step ${s.n}` }, offered ? "offered" : "not offered"))),
           h("div", { class: "lib-says" }, k.end ? k.says : wording(k.name, k.says, crit?.[k.name])),
           h("div", { class: "lib-amount" }, h("span", { class: "lbl" }, "amount "), k.amount ? [wording(`${k.name}.amount`, k.amount.says, amountWords(q[`amount_${k.name}`]?.instructions)), h("div", { class: "levels" }, k.amount.levels.map((v) => h("span", {}, `${v}${unit}`)))] : h("span", { class: "m" }, k.end ? "ends the goal" : "no amount")),
           h("div", { class: "lib-ready" }, h("span", { class: "lbl" }, "offered when "), k.ready ? h("code", {}, k.ready) : h("span", { class: "m" }, "always")));
       })),
-    h("h4", { class: "hist-title" }, `Claude's rewrites so far (${P.history?.length ?? 0})`, h("small", {}, " newest first; they apply from the next step and in later runs")),
+    h("h4", { class: "hist-title" }, `Edits so far (${P.history?.length ?? 0})`, h("small", {}, " newest first; they apply from the next run")),
     P.history?.length ? [...P.history].reverse().map((e) => h("div", { class: "hist" },
       h("div", { class: "hist-head" }, h("code", {}, e.target), h("span", { class: "m" }, when(e.at)),
         e.run ? h("a", { href: `?run=${e.run}`, onclick: (ev) => { ev.preventDefault(); select(e.run); } }, `run #${e.run}`) : null,
@@ -852,7 +843,7 @@ function libraryPanel(s) {
         e.run === detail.id ? h("span", { class: "tag" }, "this run") : null),
       e.was != null ? h("div", { class: "was" }, e.was) : null,
       h("div", { class: "new" }, e.text),
-      h("div", { class: "m" }, "reason: ", e.reason))) : h("p", { class: "m" }, "Claude has not rewritten any of Jev's words yet."));
+      h("div", { class: "m" }, "reason: ", e.reason))) : h("p", { class: "m" }, "No edits to the decider's words yet."));
 }
 
 document.addEventListener("keydown", (e) => {
@@ -959,33 +950,6 @@ function reaskView(t) {
   };
   return h("details", { style: "margin-top:12px" }, h("summary", {}, "Re-ask this decision: the same pictures and words, any decider, no motion"),
     h("div", { class: "row" }, "decider ", pick, " ", h("button", { onclick: go }, "Re-ask")), out);
-}
-
-function message(m) {
-  const role = m.role || m.type || "?";
-  const sections = m.sections ? Object.entries(m.sections).map(([k, v]) => fold("section " + k, h("pre", {}, v ?? "(removed)"))) : null;
-  const tools = m.toolsAdded ? fold("tools added: " + m.toolsAdded.map((t) => t.name).join(", "), m.toolsAdded) : null;
-  return h("div", { class: "msg " + role }, h("div", { class: "role" }, role, m.toolName ? " · " + m.toolName : ""), blocks(m.content ?? m.parts ?? m), sections, tools);
-}
-
-function blocks(c) {
-  if (c == null) return null;
-  if (typeof c === "string") return SHA.test(c) ? h("img", { src: `/frames/${c}.jpg` }) : h("pre", {}, c);
-  if (Array.isArray(c)) return c.map(blocks);
-  const t = c.type;
-  if (t === "text" || t === "input_text" || t === "output_text") return h("pre", {}, c.text);
-  if (t === "thinking") return fold("thinking", h("pre", {}, c.thinking || ""));
-  const sha = findSha(c);
-  if (sha && /image/.test(t || "")) return h("img", { src: `/frames/${sha}.jpg`, title: sha });
-  if (t === "toolCall" || t === "tool_use" || t === "function_call") return h("div", {}, h("b", {}, "→ ", c.name), fold("arguments", c.arguments ?? c.input ?? c.args));
-  if (t === "tool_result" || t === "function_call_output") return h("div", {}, h("div", { class: "role" }, "tool result"), blocks(c.content ?? c.output));
-  return json(c);
-}
-
-function findSha(v) {
-  if (typeof v === "string") return SHA.test(v) ? v : null;
-  if (v && typeof v === "object") for (const x of Object.values(v)) { const s = findSha(x); if (s) return s; }
-  return null;
 }
 
 function stepView(s) {

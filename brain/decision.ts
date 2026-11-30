@@ -1,4 +1,3 @@
-import type { ClassifierAnswer, ClassifierQuestion } from "@earendil-works/pi-ai";
 import type { Cam, Frame } from "./arm.ts";
 import type { Config, DeciderKind } from "./config.ts";
 
@@ -6,6 +5,39 @@ export type Json = null | boolean | number | string | Json[] | { [key: string]: 
 export type JsonObject = { [key: string]: Json };
 
 export type ImageName = Cam;
+
+/** One of the criteria's keys; `criteria` maps each option to what it means. */
+export interface ChoiceQuestion {
+	type: "choice";
+	instructions: string;
+	criteria: Record<string, string>;
+}
+/** A position on `criteria`, levels numbered from 0 in order; may fall between two. */
+export interface ScoreQuestion {
+	type: "score";
+	instructions: string;
+	criteria: string[];
+}
+export interface BoolQuestion {
+	type: "bool";
+	instructions: string;
+	criteria: { true: string; false: string };
+}
+export interface ChoiceAnswer {
+	type: "choice";
+	choice: string;
+	probabilities: Record<string, number>;
+	confidence: number;
+}
+export interface ScoreAnswer {
+	type: "score";
+	score: number;
+	confidence: number;
+}
+export interface BoolAnswer {
+	type: "bool";
+	probability: number;
+}
 
 export interface BoxQuestion {
 	type: "box";
@@ -22,8 +54,8 @@ export interface BoxAnswer {
 	box: Box;
 	confidence: number;
 }
-export type Question = ClassifierQuestion | BoxQuestion;
-export type Answer = ClassifierAnswer | BoxAnswer;
+export type Question = ChoiceQuestion | ScoreQuestion | BoolQuestion | BoxQuestion;
+export type Answer = ChoiceAnswer | ScoreAnswer | BoolAnswer | BoxAnswer;
 export type Answers = Record<string, Answer>;
 
 export interface DecisionRequest {
@@ -82,7 +114,6 @@ export function yesProbability(a: Answer | undefined): number | undefined {
 
 export interface DeciderDeps {
 	config: Config;
-	models?: import("@earendil-works/pi-ai/models").Models;
 }
 
 export async function makeDecider(kind: DeciderKind, deps: DeciderDeps): Promise<DecisionModel> {
@@ -97,17 +128,11 @@ export async function makeDecider(kind: DeciderKind, deps: DeciderDeps): Promise
 			apiKey: jev ? requireKey("TYPESAFE_API_KEY", "--decider jev") : undefined,
 		});
 	}
-	if (kind === "gemini") {
-		const { gemini, GEMINI_DECISION_MODEL } = await import("./deciders/gemini.ts");
-		return gemini({ apiKey: requireKey("GEMINI_API_KEY", "--decider gemini"), model: config.decider.model || GEMINI_DECISION_MODEL, boxModel: config.decider.boxModel, baseUrl: config.decider.baseUrl });
-	}
-	const { chatDecider } = await import("./deciders/chat.ts");
-	if (!deps.models) throw new Error("the chat decider needs a pi-ai Models collection");
-	const [provider, ...rest] = config.decider.chat.split("/");
-	return chatDecider(deps.models, provider!, rest.join("/"));
+	const { gemini, GEMINI_DECISION_MODEL } = await import("./deciders/gemini.ts");
+	return gemini({ apiKey: requireKey("GEMINI_API_KEY", "--decider gemini"), model: config.decider.model || GEMINI_DECISION_MODEL, boxModel: config.decider.boxModel, baseUrl: config.decider.baseUrl });
 }
 
-function requireKey(name: string, why: string): string {
+export function requireKey(name: string, why: string): string {
 	const key = process.env[name];
 	if (!key) throw new Error(`${why} needs ${name} (in .env or the environment)`);
 	return key;

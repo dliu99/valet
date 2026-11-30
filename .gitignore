@@ -2,7 +2,7 @@
 __pycache__/
 *.pyc
 dist/
-# Run records and frames stay local; the words Jev reads (Claude's rewrites) are tracked.
+# Run records, frames and the judge's proposed rewordings stay local; the words the decider reads are tracked.
 runs/*
 !runs/prompts.json
 # Machine-specific settings; copy valet.example.toml to start one.

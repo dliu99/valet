@@ -11,8 +11,6 @@ export interface Spot {
 export interface Scratch {
 	/** Where the object's axis stands, from find_object. */
 	target?: Spot;
-	/** The object's half-width across the jaws, measured by find_object; GRASP.radius_cm until then. */
-	radius_cm?: number;
 	/** The centre of the spot the goal names to set the object on (the goal's `to`), from find_target. */
 	onto?: Spot;
 	/** Where the jaws closed last. */
@@ -102,7 +100,7 @@ async function letGo(r: Robot, s: Scratch): Promise<string> {
 /** `to`: the goal's spot to set the object on, when it names one; its facts are left out when it does not. */
 export function factsOf(arm: { pan_deg: number; reach_m: number; height_m: number; grip: string }, s: Scratch, to?: string): Facts {
 	const here = { pan_deg: arm.pan_deg, reach_cm: arm.reach_m * 100, height_cm: arm.height_m * 100 };
-	const beside = s.target ? besideFixedJaw(s.target, here.height_cm, { pitch_deg: s.pitch_deg ?? GRASP.pitch_deg, radius_cm: s.radius_cm }) : null;
+	const beside = s.target ? besideFixedJaw(s.target, here.height_cm, { pitch_deg: s.pitch_deg ?? GRASP.pitch_deg }) : null;
 	const over = Boolean(s.held && s.place && apart(here, s.place) < NEAR_CM);
 	const target = to ? { target_located: Boolean(s.onto), over_target: Boolean(s.held && s.onto && apart(heldAxis(here, s.held), s.onto) < NEAR_CM) } : {};
 	return {
@@ -193,10 +191,11 @@ export const GRASP = {
 	fixed_jaw: -1 as -1 | 1,
 	/** How far the fixed jaw's inner face sits from the object's near side. */
 	clearance_cm: 1.5,
-	/** The object's half-width when find_object could not measure it (the white bottle's). */
+	/**
+	 * The object's half-width (the white bottle's). Measuring it from the mask's left and right extremes read 4.4-4.5 cm
+	 * on a sim box of 2.6: from above they are the top face's corners, which project wide onto the mid-height plane.
+	 */
 	radius_cm: 3.2,
-	/** The measured half-width is kept within these: a mask that takes in a neighbour or misses half the object reads wild. */
-	radius_range_cm: [1.5, 4.5] as const,
 	/**
 	 * How far past the object's axis the jaw tips go at a 55° tilt. Grips held with the tips 1.2-6 cm past the bottle's
 	 * axis and missed (shoving it out) below that; deep errs safe.
@@ -218,7 +217,7 @@ export const SCAN: readonly Partial<Spot & { pitch_deg: number }>[] = [
 ];
 
 type Box = { left: number; top: number; right: number; bottom: number };
-type Sighting = { axis: Spot; box: Box; how: string; radius_cm?: number };
+type Sighting = { axis: Spot; box: Box; how: string };
 
 /**
  * The object's axis from one view, from SAM 3's mask, which hugs the object and leaves its shadow out. Looking steeply
@@ -234,20 +233,18 @@ async function seeAxis(r: Robot, what: string): Promise<Sighting | null> {
 		return null;
 	}
 	const steep = (seen.rays.centre?.dir[2] ?? 0) < -GRASP.steep_cos;
-	const [lo, hi] = GRASP.radius_range_cm;
-	const radius_cm = seen.leftmost && seen.rightmost ? r1(Math.min(hi, Math.max(lo, apart(seen.leftmost, seen.rightmost) / 2))) : undefined;
 	let axis: Spot;
 	if (steep && seen.centre) axis = { pan_deg: seen.centre.pan_deg, reach_cm: seen.centre.reach_cm, height_cm: 0 };
 	else if (seen.foot) {
 		const from = await r.arm();
 		const out = seen.foot.reach_cm >= from.reach_cm ? 1 : -1;
-		axis = { pan_deg: seen.foot.pan_deg, reach_cm: r1(seen.foot.reach_cm + out * (radius_cm ?? GRASP.radius_cm)), height_cm: 0 };
+		axis = { pan_deg: seen.foot.pan_deg, reach_cm: r1(seen.foot.reach_cm + out * GRASP.radius_cm), height_cm: 0 };
 	} else return null;
 	if (axis.reach_cm < GRASP.min_reach_cm || axis.reach_cm > GRASP.max_reach_cm) {
 		r.log(`find ${what}: mask ${JSON.stringify(seen.box)} puts it at reach ${axis.reach_cm} cm, out of the arm's range; ignored`);
 		return null;
 	}
-	return { axis, box: seen.box, how: steep ? "mask centre, from above" : "mask base, from the side", ...(radius_cm ? { radius_cm } : {}) };
+	return { axis, box: seen.box, how: steep ? "mask centre, from above" : "mask base, from the side" };
 }
 
 /**
@@ -284,7 +281,7 @@ export const lookAt = (axis: Spot, nudge_cm = 0) =>
  * Where an upright object's axis stands. One mask can take in a neighbour or miss the base, so one view is not trusted:
  * look again from a pose aimed at the first answer, and keep answers that agree within `agree_cm`.
  */
-export async function find(r: Robot, what: string, o: { agree_cm?: number; views?: number; flat?: boolean } = {}): Promise<SkillResult & { axis?: Spot; radius_cm?: number }> {
+export async function find(r: Robot, what: string, o: { agree_cm?: number; views?: number; flat?: boolean } = {}): Promise<SkillResult & { axis?: Spot }> {
 	const see = o.flat ? seeFlat : seeAxis;
 	if ((await r.arm()).height_cm < GRASP.hover_cm) await goTo(r, { height_cm: GRASP.hover_cm + 3 });
 	let first = await see(r, what);
@@ -294,27 +291,26 @@ export async function find(r: Robot, what: string, o: { agree_cm?: number; views
 	}
 	if (!first) return { ok: false, why: `${what} not in view from any scan pose` };
 	const seen = [first];
-	r.log(`find ${what}: mask ${JSON.stringify(first.box)} (${first.how}) -> axis ${JSON.stringify(first.axis)}${first.radius_cm ? `, half-width ${first.radius_cm} cm` : ""}`);
+	r.log(`find ${what}: mask ${JSON.stringify(first.box)} (${first.how}) -> axis ${JSON.stringify(first.axis)}`);
 	for (let v = 1; v < (o.views ?? 4); v++) {
 		const last = seen.at(-1)!.axis;
 		await goTo(r, lookAt(last, v === 1 ? 0 : -3));
 		const next = await see(r, what);
 		if (!next) continue;
-		r.log(`find ${what}: mask ${JSON.stringify(next.box)} (${next.how}) -> axis ${JSON.stringify(next.axis)}${next.radius_cm ? `, half-width ${next.radius_cm} cm` : ""}`);
+		r.log(`find ${what}: mask ${JSON.stringify(next.box)} (${next.how}) -> axis ${JSON.stringify(next.axis)}`);
 		const match = seen.find((s) => apart(s.axis, next.axis) <= (o.agree_cm ?? 2));
 		seen.push(next);
 		if (match) {
 			const axis = { pan_deg: r1((match.axis.pan_deg + next.axis.pan_deg) / 2), reach_cm: r1((match.axis.reach_cm + next.axis.reach_cm) / 2), height_cm: 0 };
-			const radii = [match.radius_cm, next.radius_cm].filter((x) => x !== undefined);
-			return { ok: true, why: `two views agree within ${o.agree_cm ?? 2} cm`, axis, ...(radii.length ? { radius_cm: r1(radii.reduce((a, b) => a + b, 0) / radii.length) } : {}) };
+			return { ok: true, why: `two views agree within ${o.agree_cm ?? 2} cm`, axis };
 		}
 	}
-	if (seen.length === 1 && (first.how.includes("above") || o.flat)) return { ok: true, why: "one view; the others did not see it", axis: first.axis, ...(first.radius_cm ? { radius_cm: first.radius_cm } : {}) };
+	if (seen.length === 1 && (first.how.includes("above") || o.flat)) return { ok: true, why: "one view; the others did not see it", axis: first.axis };
 	return { ok: false, why: `views disagree: ${JSON.stringify(seen.map((s) => s.axis))}` };
 }
 
 /** The grasp-point spot that puts the fixed jaw `clearance` beside an upright object's side, on GRASP.fixed_jaw's side. */
-export function besideFixedJaw(axis: Spot, height_cm: number, o: { radius_cm?: number | undefined; clearance_cm?: number; pitch_deg?: number } = {}): Spot {
+export function besideFixedJaw(axis: Spot, height_cm: number, o: { radius_cm?: number; clearance_cm?: number; pitch_deg?: number } = {}): Spot {
 	const side = (o.radius_cm ?? GRASP.radius_cm) + (o.clearance_cm ?? GRASP.clearance_cm);
 	return { pan_deg: r1(axis.pan_deg + GRASP.fixed_jaw * (side / axis.reach_cm) * DEG), reach_cm: r1(axis.reach_cm + depthAt(o.pitch_deg ?? GRASP.pitch_deg)), height_cm };
 }
@@ -325,7 +321,7 @@ export function besideFixedJaw(axis: Spot, height_cm: number, o: { radius_cm?: n
  */
 function heldOffset(s: Scratch, grasp: Spot): { side_cm: number; out_cm: number } {
 	const out_cm = s.target ? r1(s.target.reach_cm - grasp.reach_cm) : -depthAt(s.pitch_deg ?? GRASP.pitch_deg);
-	return { side_cm: r1(-GRASP.fixed_jaw * (s.radius_cm ?? GRASP.radius_cm)), out_cm };
+	return { side_cm: r1(-GRASP.fixed_jaw * GRASP.radius_cm), out_cm };
 }
 
 /** Where the held object's axis is when the grasp point is at `here`. */
@@ -480,7 +476,6 @@ export const SKILLS: readonly Skill[] = [
 		run: async (r, a, s) => {
 			const found = await find(r, a.what);
 			if (found.axis) s.target = found.axis;
-			if (found.radius_cm) s.radius_cm = found.radius_cm;
 			s.set_down = false;
 			return found;
 		},
@@ -506,7 +501,7 @@ export const SKILLS: readonly Skill[] = [
 			for (const pitch_deg of GRASP.approach_pitches)
 				for (const hover of [GRASP.clear_cm + 1, GRASP.clear_cm]) {
 					try {
-						await r.moveTo({ ...besideFixedJaw(s.target!, hover, { pitch_deg, radius_cm: s.radius_cm }), pitch_deg });
+						await r.moveTo({ ...besideFixedJaw(s.target!, hover, { pitch_deg }), pitch_deg });
 						s.pitch_deg = pitch_deg;
 						return { ok: true, why: `jaws open ${hover} cm up, above and left of the object at ${JSON.stringify(s.target)}, tilted ${pitch_deg}°` };
 					} catch (e) {

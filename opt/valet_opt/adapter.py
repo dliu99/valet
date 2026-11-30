@@ -22,7 +22,7 @@ def total_chars(candidate: dict[str, str]) -> int:
 
 
 class WordsAdapter:
-    def __init__(self, decider: Decider, base: dict[str, str], levels: dict[str, dict], ledger: Ledger, width: int = 8, seed: int = 0):
+    def __init__(self, decider: Decider, base: dict[str, str], levels: dict[str, dict], ledger: Ledger, width: int = 8, seed: int = 0, images: bool = True):
         self.decider = decider
         self.base = base
         self.base_chars = total_chars(base)
@@ -30,6 +30,7 @@ class WordsAdapter:
         self.ledger = ledger
         self.width = width
         self.rng = random.Random(seed)
+        self.images = images
         self.propose_new_texts = None  # GEPA's own reflective proposer
 
     def length_penalty(self, candidate: dict[str, str]) -> float:
@@ -59,7 +60,7 @@ class WordsAdapter:
         probs = ", ".join(f"{k} {v:.2f}" for k, v in sorted(row["probabilities"].items(), key=lambda kv: -kv[1])[:4])
         verdict = "the only skill on offer" if row.get("only") else ("acted" if row["acted"] else "unsure, ran nothing")
         inputs: dict[str, Any] = {
-            "wrist picture": Image(path=item.frame),
+            **({"wrist picture": Image(path=item.frame)} if self.images else {}),
             "goal": s["goal"],
             "phase": row["phase"],
             "facts": facts,

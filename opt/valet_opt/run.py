@@ -74,6 +74,7 @@ def main() -> None:
     ap.add_argument("--chat")
     ap.add_argument("--reflection", default="anthropic/claude-haiku-5-5")
     ap.add_argument("--reflection-base", help="api_base of an OpenAI-compatible reflection server (Ollama: http://127.0.0.1:11434/v1)")
+    ap.add_argument("--no-images", action="store_true", help="for a reflection LM that cannot see: leave the wrist frames out")
     ap.add_argument("--budget", type=int, default=600, help="GEPA max_metric_calls")
     ap.add_argument("--minibatch", type=int, default=8)
     ap.add_argument("--select", type=int, default=80, help="val steps GEPA selects on; the report covers all of val")
@@ -106,7 +107,7 @@ def main() -> None:
 
     import gepa
 
-    adapter = WordsAdapter(decider, base, levels, ledger, width=a.width, seed=a.seed)
+    adapter = WordsAdapter(decider, base, levels, ledger, width=a.width, seed=a.seed, images=not a.no_images)
     lm = reflection_lm(a.reflection, a.reflection_base)
     result = gepa.optimize(
         seed_candidate=base,

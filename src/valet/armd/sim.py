@@ -82,6 +82,8 @@ class SimWorld:
             m.actuator_gainprm[a, 0] = spec.servo.kp
             m.actuator_biasprm[a, 1:3] = [-spec.servo.kp, -spec.servo.kv]
         self.jaw_bodies = {mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, n) for n in ("gripper", "moving_jaw_so101_v1")}
+        self.hand_bodies = {mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, n): n for n in ("gripper", "moving_jaw_so101_v1", "camera_mount")}
+        self.tip_geoms = {k: mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_GEOM, f"{k}_jaw_sph_tip1") for k in ("fixed", "moving")}
         self.reset(episode)
 
     def reset(self, ep: Episode) -> None:
@@ -149,6 +151,25 @@ class SimWorld:
                     out[index[mine]].add(int(self.model.geom_bodyid[other]))
         return out
 
+    def hand_contacts(self, i: int) -> list[dict]:
+        """Where the gripper touches box i: which body and geom, the point's height above the box's bottom and its
+        offset from the box's centre in the table plane, and how hard it presses (N)."""
+        d, m, out = self.data, self.model, []
+        g_box, body = self.box_geom[i], self.box_body[i]
+        bottom = d.xpos[body][2] - m.geom_size[g_box][2]
+        force = np.zeros(6)
+        for k, c in enumerate(d.contact[: d.ncon]):
+            other = c.geom2 if c.geom1 == g_box else c.geom1 if c.geom2 == g_box else -1
+            if other < 0 or int(m.geom_bodyid[other]) not in self.hand_bodies:
+                continue
+            mujoco.mj_contactForce(m, d, k, force)
+            name = mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_GEOM, other) or f"mesh{other}"
+            out.append({"body": self.hand_bodies[int(m.geom_bodyid[other])], "geom": name,
+                        "up_cm": round(float(c.pos[2] - bottom) * 100, 2),
+                        "dx_cm": round(float(c.pos[0] - d.xpos[body][0]) * 100, 2), "dy_cm": round(float(c.pos[1] - d.xpos[body][1]) * 100, 2),
+                        "n": round(float(abs(force[0])), 2)})
+        return out
+
     def truth(self) -> dict:
         """What only a simulator knows: for scoring, never for a policy to act on."""
         with self.lock:
@@ -165,13 +186,20 @@ class SimWorld:
                     "name": name, "x": round(float(p[0]), 4), "y": round(float(p[1]), 4), "z": round(float(p[2]), 4),
                     "pan_deg": round(pan, 2), "reach_m": round(reach, 4), "w": round(w, 4), "d": round(dd, 4), "h": round(h, 4),
                     "tilt_deg": round(float(np.degrees(np.arccos(np.clip(abs(up[2]), 0, 1)))), 1),
+                    "yaw_to_arm_deg": round(float((np.degrees(np.arctan2(d.xmat[self.box_body[i]][3], d.xmat[self.box_body[i]][0]) - np.degrees(self.polar.fwd0)) + pan + 45) % 90 - 45), 1),
                     "touching_jaws": bool(self.jaw_bodies & touches[i]),
                     "held": bool(self.jaw_bodies <= touches[i] and self._bottom_m(i) > 0.003),
                     "grasped": bool(self.grasped[i]), "lifted_m": round(float(self.lifted_m[i]), 4),
+                    "contacts": self.hand_contacts(i),
                 })
         pan, reach = self.polar.of(*ep.target_xy)
         target = {**ep.as_json()["target"], "pan_deg": round(pan, 2), "reach_m": round(reach, 4)}
-        return {**ep.as_json(), "target": target, "t": round(float(d.time), 2), "objects": objects,
+        tips = {}
+        for k, g in self.tip_geoms.items():
+            p = d.geom_xpos[g]
+            pan, reach = self.polar.of(float(p[0]), float(p[1]))
+            tips[k] = {"x": round(float(p[0]), 4), "y": round(float(p[1]), 4), "z": round(float(p[2] - tz), 4), "pan_deg": round(pan, 2), "reach_m": round(reach, 4)}
+        return {**ep.as_json(), "target": target, "t": round(float(d.time), 2), "objects": objects, "tips": tips,
                 "score": score(ep, objects[0], tz)}
 
 

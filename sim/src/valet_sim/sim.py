@@ -23,6 +23,7 @@ START_JOINTS = {"shoulder_pan": 0.0, "shoulder_lift": -27.2, "elbow_flex": -1.0,
 CAMERAS = {"wrist": WRIST_CAMERA, "side": SIDE_CAMERA}
 MAX_CATCH_UP_S = 2.0
 CURRENT_FILTER_S = 0.08
+STILL_M_PER_S = 0.01
 
 
 @dataclass(frozen=True)
@@ -51,66 +52,132 @@ class Optics:
 
 
 @dataclass(frozen=True)
+class Errors:
+    """What the real arm gets wrong that its model does not (from dliu99/valet#11). All off by default, so the sim's
+    kinematics and camera are exact unless a run asks otherwise.
+
+    - `joint_offsets_deg` (one per motor): a mis-zeroed servo. Readings are the true angle plus the offset, and goals
+      are taken the same way, so the arm agrees with itself but not with the world. The real arm's are about 5 deg.
+    - `compliance_deg_per_nm`: each arm joint (not the gripper) bends past where its encoder reads by its load
+      torque times this (gear backlash and link flex, which a servo cannot see). 4.0 sags the grasp point ~1.5 cm
+      at the far edge of the task area, as the real arm does.
+    - `mount_shift_m`, `mount_tilt_deg`: the wrist camera sits this far off the pose in `Look`, in the camera's own
+      frame (x right, y up, z back out of the lens); the tilt is a rotation vector in degrees. `Sim.model` then holds
+      the true mount (it renders the frames), so a policy must take its camera model from `build(SceneSpec())`."""
+
+    joint_offsets_deg: tuple[float, ...] = (0.0,) * len(MOTORS)
+    compliance_deg_per_nm: float = 0.0
+    mount_shift_m: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    mount_tilt_deg: tuple[float, float, float] = (0.0, 0.0, 0.0)
+
+    def on(self) -> bool:
+        return bool(any(self.joint_offsets_deg) or self.compliance_deg_per_nm or any(self.mount_shift_m) or any(self.mount_tilt_deg))
+
+
+@dataclass(frozen=True)
 class SimSpec:
     scene: SceneSpec = field(default_factory=SceneSpec)
     servo: ServoModel = field(default_factory=ServoModel)
     optics: Optics = field(default_factory=Optics)
+    errors: Errors = field(default_factory=Errors)
     start: dict[str, float] = field(default_factory=lambda: dict(START_JOINTS))
     image_size: tuple[int, int] = (640, 360)
     seed: int = 0
 
 
+@dataclass
+class _Object:
+    body: int
+    geoms: np.ndarray
+    qadr: int
+    kind: str
+    size: tuple[float, float, float]  # w, d, h
+
+
 class Sim:
-    """One arm, one box. Drive it with `step(seconds)` (simulated time), or pass `clock` to have physics keep up
-    with that clock on every call (what the HTTP server does). Safe to call from several threads."""
+    """One arm and the objects of a scene. Drive it with `step(seconds)` (simulated time), or pass `clock` to have
+    physics keep up with that clock on every call (what the HTTP server does). Safe to call from several threads."""
 
     def __init__(self, spec: SimSpec = SimSpec(), clock: Callable[[], float] | None = None):
-        self.spec = spec
         self.clock = clock
         self.lock = threading.RLock()
-        self.model = build(spec.scene)
-        self.data = mujoco.MjData(self.model)
-        m = self.model
-        jid = [mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_JOINT, j) for j in MOTORS]
-        self.qadr = np.array([m.jnt_qposadr[j] for j in jid])
-        self.range = np.degrees(m.jnt_range[jid])
-        self.act = np.array([mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_ACTUATOR, j) for j in MOTORS])
-        self.dadr = np.array([m.jnt_dofadr[j] for j in jid])
-        self.damping = m.dof_damping[self.dadr].copy()
-        for a in self.act:
-            m.actuator_gainprm[a, 0] = spec.servo.kp
-            m.actuator_biasprm[a, 1:3] = [-spec.servo.kp, -spec.servo.kv]
-        self.site = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_SITE, GRASP_SITE)
-        self.box_body = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, "box")
-        self.box_geom = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_GEOM, "box")
-        self.box_qadr = m.jnt_qposadr[mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_JOINT, "box")]
-        self.target_geom = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_GEOM, "target")
-        self.jaws = {mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, b) for b in ("gripper", "moving_jaw_so101_v1")}
-        self.robot_geoms = np.array([g for g in range(m.ngeom) if m.geom_bodyid[g] not in (0, self.box_body)])
-        self.rng = np.random.default_rng(spec.seed)
-        self.renderer = _RenderThread(self, spec.image_size)
-        self.reset(spec.scene.box, spec.scene.target_xy)
+        self.renderer: _RenderThread | None = None
+        self.load(spec)
+
+    def load(self, spec: SimSpec) -> None:
+        """Compiles `spec` afresh and starts it: another task's objects, or the arm's errors switched on or off."""
+        with self.lock:
+            if self.renderer is not None:
+                self.renderer.close()
+            self.spec = spec
+            self.model = build(spec.scene)
+            self.data = mujoco.MjData(self.model)
+            m = self.model
+            jid = [mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_JOINT, j) for j in MOTORS]
+            self.qadr = np.array([m.jnt_qposadr[j] for j in jid])
+            self.range = np.degrees(m.jnt_range[jid])
+            self.act = np.array([mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_ACTUATOR, j) for j in MOTORS])
+            self.dadr = np.array([m.jnt_dofadr[j] for j in jid])
+            self.damping = m.dof_damping[self.dadr].copy()
+            for a in self.act:
+                m.actuator_gainprm[a, 0] = spec.servo.kp
+                m.actuator_biasprm[a, 1:3] = [-spec.servo.kp, -spec.servo.kv]
+            self.site = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_SITE, GRASP_SITE)
+            scene = spec.scene
+            sizes = {t.id: (t.w, t.w if t.kind != "box" else t.d, t.h) for t in scene.things}
+            kinds = {t.id: t.kind for t in scene.things}
+            if scene.box is not None:
+                sizes["box"], kinds["box"] = (scene.box.w, scene.box.d, scene.box.h), "box"
+            self.objects: dict[str, _Object] = {}
+            for name in sizes:
+                body = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, name)
+                self.objects[name] = _Object(body, np.flatnonzero(m.geom_bodyid == body), int(m.jnt_qposadr[m.body_jntadr[body]]),
+                                             kinds[name], sizes[name])
+            self.goal_id = scene.goal if scene.goal in self.objects else next(iter(self.objects), None)
+            self.of_body = {o.body: name for name, o in self.objects.items()}
+            self.target_geom = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_GEOM, "target")
+            self.jaws = {mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, b) for b in ("gripper", "moving_jaw_so101_v1")}
+            self.robot_geoms = np.array([g for g in range(m.ngeom) if m.geom_bodyid[g] != 0 and m.geom_bodyid[g] not in self.of_body])
+            self.camera = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_CAMERA, WRIST_CAMERA)
+            self.offset = np.radians(np.asarray(spec.errors.joint_offsets_deg, float))
+            self.compliance = np.radians(spec.errors.compliance_deg_per_nm) * (np.arange(len(MOTORS)) < MOTORS.index("gripper"))
+            _shift_camera(m, self.camera, spec.errors)
+            self.kin = mujoco.MjData(m)
+            self.rng = np.random.default_rng(spec.seed)
+            self.renderer = _RenderThread(self, spec.image_size)
+            self.reset(scene.box, scene.target_xy)
+
+    @property
+    def box(self) -> BoxSpec | None:
+        return self._box
 
     def reset(self, box: BoxSpec | None = None, target_xy: tuple[float, float] | None = None, seed: int | None = None) -> None:
-        """A fresh episode in the same model. `seed` restarts the camera noise, so an episode's frames repeat."""
+        """A fresh episode in the same model. `seed` restarts the camera noise, so an episode's frames repeat. `box`
+        resizes the benchmark box in place; other objects start where the scene put them."""
         with self.lock:
             m, d = self.model, self.data
-            box = box or self.spec.scene.box
-            self._resize_box(box)
+            has_box = "box" in self.objects and self.spec.scene.box is not None
+            box = (box or self.spec.scene.box) if has_box else None
+            if box is not None:
+                self._resize_box(box)
             mujoco.mj_resetData(m, d)
             if seed is not None:
                 self.rng = np.random.default_rng(seed)
-            yaw = np.radians(box.yaw_deg)
-            d.qpos[self.box_qadr:self.box_qadr + 7] = [box.x, box.y, box.h / 2, np.cos(yaw / 2), 0, 0, np.sin(yaw / 2)]
+            if box is not None:
+                yaw = np.radians(box.yaw_deg)
+                q = self.objects["box"].qadr
+                d.qpos[q:q + 7] = [box.x, box.y, box.h / 2, np.cos(yaw / 2), 0, 0, np.sin(yaw / 2)]
+                self.objects["box"].size = (box.w, box.d, box.h)
             if target_xy is not None and self.target_geom >= 0:
                 m.geom_pos[self.target_geom][:2] = target_xy
             start = np.radians([self.spec.start[j] for j in MOTORS])
-            d.qpos[self.qadr] = start
-            d.ctrl[self.act] = start
+            d.qpos[self.qadr] = start - self.offset
+            d.ctrl[self.act] = start - self.offset
             self.goal = start.copy()
-            self.box = box
+            self.bend = np.zeros(len(MOTORS))
+            self._box = box
             self.torque_avg = np.zeros(len(MOTORS))
-            self.lifted_m = 0.0
+            self.lifted = {name: 0.0 for name in self.objects}
             m.opt.disableflags &= ~int(mujoco.mjtDisableBit.mjDSBL_ACTUATION)
             mujoco.mj_forward(m, d)
             self._t0 = self.clock() if self.clock else 0.0
@@ -119,14 +186,16 @@ class Sim:
         """Gives the compiled box another size, mass and friction, with the collision bounds and inertia that
         compiling the scene afresh would give: a box larger than its compiled bounds would pass through the jaws."""
         m = self.model
+        o = self.objects["box"]
+        g = int(o.geoms[0])
         half = np.array([box.w, box.d, box.h]) / 2
-        m.geom_size[self.box_geom] = half
-        m.geom_rbound[self.box_geom] = float(np.linalg.norm(half))
-        m.geom_aabb[self.box_geom] = [0.0, 0.0, 0.0, *half]
-        m.geom_friction[self.box_geom][0] = box.friction
-        m.body_mass[self.box_body] = box.mass_kg
+        m.geom_size[g] = half
+        m.geom_rbound[g] = float(np.linalg.norm(half))
+        m.geom_aabb[g] = [0.0, 0.0, 0.0, *half]
+        m.geom_friction[g][0] = box.friction
+        m.body_mass[o.body] = box.mass_kg
         hx, hy, hz = half ** 2
-        m.body_inertia[self.box_body] = box.mass_kg / 3 * np.array([hy + hz, hx + hz, hx + hy])
+        m.body_inertia[o.body] = box.mass_kg / 3 * np.array([hy + hz, hx + hz, hx + hy])
         mujoco.mj_setConst(m, self.data)
 
     def step(self, seconds: float) -> None:
@@ -164,8 +233,8 @@ class Sim:
         with self.lock:
             self.sync()
             if on:
-                self.goal = self.data.qpos[self.qadr].copy()
-                self.data.ctrl[self.act] = self.goal
+                self.goal = self._reading()
+                self.data.ctrl[self.act] = self.goal - self.offset - self.bend
                 self.model.opt.disableflags &= ~int(mujoco.mjtDisableBit.mjDSBL_ACTUATION)
             else:
                 self.model.opt.disableflags |= int(mujoco.mjtDisableBit.mjDSBL_ACTUATION)
@@ -173,7 +242,7 @@ class Sim:
     def joints(self) -> dict[str, float]:
         with self.lock:
             self.sync()
-            return dict(zip(MOTORS, (float(v) for v in np.degrees(self.data.qpos[self.qadr]))))
+            return dict(zip(MOTORS, (float(v) for v in np.degrees(self._reading()))))
 
     def torque_on(self) -> bool:
         return not (self.model.opt.disableflags & int(mujoco.mjtDisableBit.mjDSBL_ACTUATION))
@@ -194,34 +263,114 @@ class Sim:
             d = self.data
             return {
                 "t": round(float(d.time), 3),
-                "joints": {j: round(float(v), 2) for j, v in zip(MOTORS, np.degrees(d.qpos[self.qadr]))},
+                "joints": {j: round(float(v), 2) for j, v in zip(MOTORS, np.degrees(self._reading()))},
                 "goals": {j: round(float(v), 2) for j, v in zip(MOTORS, np.degrees(self.goal))},
                 "amps": {j: round(float(a), 3) for j, a in zip(MOTORS, self._amps())},
                 "torque": self.torque_on(),
-                "grasp_point": [round(float(v), 4) for v in d.site_xpos[self.site]],
+                "grasp_point": [round(float(v), 4) for v in self._grasp_point()],
             }
 
     def truth(self) -> dict:
-        """What only a simulator knows: for scoring, never for a policy to act on."""
+        """What only a simulator knows: for scoring, never for a policy to act on. `box`, `held`, `touching_jaws` and
+        `lifted_m` are the goal object's (the benchmark box in the box task); `objects` has every object by id."""
         with self.lock:
             self.sync()
-            d = self.data
-            pos = d.xpos[self.box_body]
-            rot = d.xmat[self.box_body].reshape(3, 3)
-            up = rot[:, 2]
-            touching = self._box_touches()
+            touches = self._touches()
+            objects = {name: self._object_truth(name, touches[name]) for name in self.objects}
             target = self.model.geom_pos[self.target_geom][:2] if self.target_geom >= 0 else None
-            return {
-                "box": {"x": round(float(pos[0]), 4), "y": round(float(pos[1]), 4), "z": round(float(pos[2]), 4),
-                        "yaw_deg": round(math.degrees(math.atan2(float(rot[1, 0]), float(rot[0, 0]))), 1),
-                        "tilt_deg": round(float(np.degrees(np.arccos(np.clip(abs(up[2]), 0, 1)))), 1),
-                        "w": self.box.w, "d": self.box.d, "h": self.box.h},
-                "held": bool(self.jaws <= touching and self._bottom_m() > 0.003),
-                "touching_jaws": bool(self.jaws & touching),
-                "lifted_m": round(self.lifted_m, 4),
+            out: dict = {}
+            if self.goal_id is not None:
+                g = objects[self.goal_id]
+                out = {
+                    "box": {k: g[k] for k in ("x", "y", "z", "yaw_deg", "tilt_deg", "w", "d", "h")},
+                    "held": g["held"],
+                    "touching_jaws": g["touching_jaws"],
+                    "lifted_m": g["lifted_m"],
+                }
+            out |= {
                 "target": None if target is None else [round(float(v), 4) for v in target],
                 "target_size_m": self.spec.scene.target_size_m,
+                "goal": self.goal_id,
+                "objects": objects,
             }
+            if self.spec.errors.on():
+                d = self.data
+                out["true_arm"] = {"joints": {j: round(float(v), 3) for j, v in zip(MOTORS, np.degrees(d.qpos[self.qadr]))},
+                                   "grasp_point": [round(float(v), 5) for v in d.site_xpos[self.site]],
+                                   "believed_grasp_point": [round(float(v), 5) for v in self._grasp_point()]}
+            return out
+
+    def _object_truth(self, name: str, touching: set[int]) -> dict:
+        o, d = self.objects[name], self.data
+        pos = d.xpos[o.body]
+        rot = d.xmat[o.body].reshape(3, 3)
+        up = rot[:, 2]
+        w, dd, h = o.size
+        speed = float(np.linalg.norm(d.qvel[self.model.jnt_dofadr[self.model.body_jntadr[o.body]]:][:3]))
+        on = sorted({"table" if b == 0 else "jaws" if b in self.jaws else self.of_body.get(b, "arm") for b in touching})
+        return {
+            "kind": o.kind,
+            "x": round(float(pos[0]), 4), "y": round(float(pos[1]), 4), "z": round(float(pos[2]), 4),
+            "yaw_deg": round(math.degrees(math.atan2(float(rot[1, 0]), float(rot[0, 0]))), 1),
+            "tilt_deg": round(float(np.degrees(np.arccos(np.clip(abs(up[2]), 0, 1)))), 1),
+            "w": w, "d": dd, "h": h,
+            "held": bool(self.jaws <= touching and self._bottom_m(name) > 0.003),
+            "touching_jaws": bool(self.jaws & touching),
+            "lifted_m": round(self.lifted[name], 4),
+            "still": speed < STILL_M_PER_S,
+            "touching": on,
+        }
+
+    def close_lift(self, lift_m: float = 0.03) -> dict:
+        """What closing the jaws here and lifting `lift_m` would do, played on a copy of the physics: which object
+        rises with the jaws. The live episode is untouched (its state, goals, filters and lift records are put back).
+        A grader's label for close and descend steps, never a policy's input."""
+        with self.lock:
+            self.sync()
+            live = (self.data, self.goal.copy(), self.torque_avg.copy(), dict(self.lifted), self.bend.copy())
+            fork = mujoco.MjData(self.model)
+            mujoco.mj_copyData(fork, self.model, self.data)
+            self.data = fork
+            try:
+                return self._close_lift(lift_m)
+            finally:
+                self.data, self.goal, self.torque_avg, self.lifted, self.bend = live
+
+    def _close_lift(self, lift_m: float) -> dict:
+        m, d = self.model, self.data
+        t0 = float(d.time)
+        g = MOTORS.index("gripper")
+        self.goal[g] = np.radians(self.range[g][0])
+        last = float(self._reading()[g])
+        for _ in range(60):
+            self._run_until(d.time + 0.05)
+            now = float(self._reading()[g])
+            if abs(now - last) < np.radians(0.05):
+                break
+            last = now
+        self.goal[g] = max(np.radians(self.range[g][0]), now - np.radians(3.0))
+        self._run_until(d.time + 0.3)
+        closed_pct = float(np.degrees(self._reading()[g]))
+        z0 = {name: float(d.xpos[o.body][2]) for name, o in self.objects.items()}
+        tip0 = d.site_xpos[self.site].copy()
+        aim = tip0 + [0.0, 0.0, lift_m]
+        arm = np.arange(g)
+        jacp, jacr = np.zeros((3, m.nv)), np.zeros((3, m.nv))
+        for _ in range(12):
+            mujoco.mj_jacSite(m, d, jacp, jacr, self.site)
+            jac = np.vstack([jacp, jacr])[:, self.dadr[arm]]
+            err = np.concatenate([aim - d.site_xpos[self.site], np.zeros(3)])
+            if np.linalg.norm(err[:3]) < 0.002:
+                break
+            self.goal[arm] += jac.T @ np.linalg.solve(jac @ jac.T + 1e-4 * np.eye(6), err)
+            self._run_until(d.time + 0.15)
+        self._run_until(d.time + 0.5)
+        touches = self._touches()
+        rose = {name: round((float(d.xpos[o.body][2]) - z0[name]) * 100, 2) for name, o in self.objects.items()}
+        tip_rose = float(d.site_xpos[self.site][2] - tip0[2])
+        riders = [n for n, o in self.objects.items() if self.jaws <= touches[n] and rose[n] / 100 >= 0.5 * tip_rose > 0.005]
+        return {"held": bool(riders), "object": riders[0] if riders else None, "rose_cm": rose,
+                "tip_rose_cm": round(tip_rose * 100, 2), "closed_pct": round(closed_pct, 1), "sim_s": round(float(d.time) - t0, 2)}
 
     def frame(self, cam: str = "wrist") -> Image.Image:
         """The upright frame: for the wrist camera, what the real pipeline delivers after turning the raw image."""
@@ -229,52 +378,73 @@ class Sim:
         return develop(image, self.spec.optics, self.rng) if cam == "wrist" else image
 
     def masks(self, cam: str = "wrist") -> dict[str, np.ndarray]:
-        """The box's, the target square's and the arm's own visible pixels in the frame `frame(cam)` delivers, from
-        MuJoCo's segmentation render put through the same lens. A perfect segmenter's answer: what SAM 3 approximates
-        on the real arm, never pose truth."""
+        """Each object's (by id), the target square's and the arm's own visible pixels in the frame `frame(cam)`
+        delivers, from MuJoCo's segmentation render put through the same lens. A perfect segmenter's answer: what
+        SAM 3 approximates on the real arm, never pose truth."""
         seg = self.renderer.render(CAMERAS[cam], segmentation=True)
         ids, kinds = seg[..., 0], seg[..., 1]
         if cam == "wrist" and self.spec.optics.barrel_k1:
             sy, sx = barrel_map(*ids.shape, self.spec.optics.barrel_k1)
             ids, kinds = ids[sy, sx], kinds[sy, sx]
-        geom = int(mujoco.mjtObj.mjOBJ_GEOM)
-        out = {name: (kinds == geom) & (ids == g) if g >= 0 else np.zeros(ids.shape, bool)
-               for name, g in (("box", self.box_geom), ("target", self.target_geom))}
-        out["robot"] = (kinds == geom) & np.isin(ids, self.robot_geoms)
+        geom = kinds == int(mujoco.mjtObj.mjOBJ_GEOM)
+        out = {name: geom & np.isin(ids, o.geoms) for name, o in self.objects.items()}
+        out["target"] = geom & (ids == self.target_geom) if self.target_geom >= 0 else np.zeros(ids.shape, bool)
+        out["robot"] = geom & np.isin(ids, self.robot_geoms)
         return out
 
     def image_boxes(self, cam: str = "wrist") -> dict:
-        """Where the box and the target square show in `frame(cam)`: bounding boxes in 0..1, None when out of sight."""
+        """Where each object and the target square show in `frame(cam)`: bounding boxes in 0..1, None when out of sight."""
         return {name: mask_box(m) for name, m in self.masks(cam).items() if name != "robot"}
 
     def grasp_point(self) -> np.ndarray:
+        """Where the arm believes its grasp point is: forward kinematics of its readings (exact without `Errors`)."""
         with self.lock:
             self.sync()
+            return self._grasp_point()
+
+    def _reading(self) -> np.ndarray:
+        return self.data.qpos[self.qadr] + self.bend + self.offset
+
+    def _grasp_point(self) -> np.ndarray:
+        if not self.offset.any() and not self.compliance.any():
             return self.data.site_xpos[self.site].copy()
+        self.kin.qpos[self.qadr] = self._reading()
+        mujoco.mj_kinematics(self.model, self.kin)
+        return self.kin.site_xpos[self.site].copy()
 
     def _run_until(self, t: float) -> None:
         m, d, servo = self.model, self.data, self.spec.servo
         dt = m.opt.timestep
         max_step = np.radians(servo.max_speed_dps) * dt
         alpha = dt / CURRENT_FILTER_S
+        bends = bool(self.compliance.any())
         while d.time < t:
-            ctrl = d.ctrl[self.act]
-            d.ctrl[self.act] = ctrl + np.clip(self.goal - ctrl, -max_step, max_step)
+            # ctrl is where the servo drives the joint: its goal less its zero error, less the bend under load
+            motor = d.ctrl[self.act] + self.bend
+            motor += np.clip(self.goal - self.offset - motor, -max_step, max_step)
+            if bends:
+                self.bend += alpha * (self.compliance * d.actuator_force[self.act] - self.bend)
+            d.ctrl[self.act] = motor - self.bend
             mujoco.mj_step(m, d)
             load = d.actuator_force[self.act] - self.damping * d.qvel[self.dadr]
             self.torque_avg += alpha * (np.abs(load) - self.torque_avg)
-            if self.jaws <= self._box_touches():
-                self.lifted_m = max(self.lifted_m, self._bottom_m())
+            for name, bodies in self._touches().items():
+                if self.jaws <= bodies:
+                    self.lifted[name] = max(self.lifted[name], self._bottom_m(name))
 
-    def _bottom_m(self) -> float:
-        return float(self.data.xpos[self.box_body][2] - self.box.h / 2)
+    def _bottom_m(self, name: str) -> float:
+        return float(self.data.xpos[self.objects[name].body][2] - self.objects[name].size[2] / 2)
 
-    def _box_touches(self) -> set[int]:
-        out = set()
+    def _touches(self) -> dict[str, set[int]]:
+        """For each object, the bodies in contact with it."""
+        out: dict[str, set[int]] = {name: set() for name in self.objects}
+        body = self.model.geom_bodyid
         for c in self.data.contact[: self.data.ncon]:
-            if self.box_geom in (c.geom1, c.geom2):
-                other = c.geom2 if c.geom1 == self.box_geom else c.geom1
-                out.add(int(self.model.geom_bodyid[other]))
+            b1, b2 = int(body[c.geom1]), int(body[c.geom2])
+            if b1 in self.of_body:
+                out[self.of_body[b1]].add(b2)
+            if b2 in self.of_body:
+                out[self.of_body[b2]].add(b1)
         return out
 
 
@@ -284,6 +454,7 @@ class _RenderThread:
     def __init__(self, sim: Sim, size: tuple[int, int]):
         self.sim = sim
         self.size = size
+        self.model = sim.model
         self.jobs: queue.Queue = queue.Queue()
         threading.Thread(target=self._serve, daemon=True, name="valet-sim-render").start()
 
@@ -295,12 +466,22 @@ class _RenderThread:
             raise RuntimeError(f"render failed: {out}")
         return out
 
+    def close(self) -> None:
+        self.jobs.put(None)
+
     def _serve(self) -> None:
         w, h = self.size
-        renderer = mujoco.Renderer(self.sim.model, h, w)
+        renderer = None
         while True:
-            camera, segmentation, done = self.jobs.get()
+            job = self.jobs.get()
+            if job is None:
+                if renderer is not None:
+                    renderer.close()
+                return
+            camera, segmentation, done = job
             try:
+                # made on first use, so a sim that never renders (the scripted expert) opens no GL context
+                renderer = renderer or mujoco.Renderer(self.model, h, w)
                 if segmentation:
                     renderer.enable_segmentation_rendering()
                 with self.sim.lock:
@@ -310,7 +491,7 @@ class _RenderThread:
             except Exception as e:
                 done.put((False, f"{type(e).__name__}: {e}"))
             finally:
-                if segmentation:
+                if segmentation and renderer is not None:
                     renderer.disable_segmentation_rendering()
 
 
@@ -349,6 +530,19 @@ def develop(image: Image.Image, optics: Optics, rng: np.random.Generator) -> Ima
         a = a + rng.normal(0, optics.noise_sd, a.shape).astype(np.float32)
     out = Image.fromarray((np.clip(a, 0, 1) * 255).astype(np.uint8))
     return out.filter(ImageFilter.GaussianBlur(optics.blur_px)) if optics.blur_px else out
+
+
+def _shift_camera(m: mujoco.MjModel, cam: int, errors: Errors) -> None:
+    shift, tilt = np.asarray(errors.mount_shift_m, float), np.radians(np.asarray(errors.mount_tilt_deg, float))
+    if not shift.any() and not tilt.any():
+        return
+    rot = np.zeros(9)
+    mujoco.mju_quat2Mat(rot, m.cam_quat[cam])
+    m.cam_pos[cam] += rot.reshape(3, 3) @ shift
+    turn, out = np.zeros(4), np.zeros(4)
+    mujoco.mju_axisAngle2Quat(turn, tilt / (np.linalg.norm(tilt) or 1.0), float(np.linalg.norm(tilt)))
+    mujoco.mju_mulQuat(out, m.cam_quat[cam], turn)
+    m.cam_quat[cam] = out
 
 
 def realtime(spec: SimSpec = SimSpec()) -> Sim:

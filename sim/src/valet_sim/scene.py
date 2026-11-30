@@ -1,4 +1,5 @@
-"""The SO-101 (MuJoCo Menagerie's model) on a table with a box and a target square, built with MjSpec."""
+"""The SO-101 (MuJoCo Menagerie's model) on a table with a box and a target square, built with MjSpec. A task may set
+other objects on the table too (`Thing`): bottles, jars, an open jar, blocks."""
 
 from __future__ import annotations
 
@@ -35,6 +36,31 @@ class BoxSpec:
 
 
 @dataclass(frozen=True)
+class Thing:
+    """An object on the table other than the benchmark box. `kind` is "box", "cylinder" (a bottle or a closed jar) or
+    "cup" (an open container: a floor and a ring of wall slabs). `w` is a box's width and a cylinder's or cup's outer
+    diameter; `d` is a box's depth; `h` its height. Sizes, masses and frictions are real objects' (sim/README.md).
+    `names` are the category nouns /segment's stand-in segmenter answers to: a category, never an instance."""
+
+    id: str
+    kind: str
+    x: float
+    y: float
+    yaw_deg: float = 0.0
+    w: float = 0.05
+    d: float = 0.05
+    h: float = 0.08
+    wall: float = 0.003
+    mass_kg: float = 0.03
+    friction: float = 0.4
+    rgba: tuple[float, float, float, float] = (0.96, 0.96, 0.97, 1.0)
+    names: tuple[str, ...] = ()
+
+
+CUP_SLABS = 16
+
+
+@dataclass(frozen=True)
 class Look:
     """The wrist camera is fitted to the real arm's: the fixed jaw's outline in real frames (jaw IoU 0.16 -> 0.64
     over Menagerie's mount), held level at wrist roll -90 and within 25 degrees of the jaw axis."""
@@ -53,10 +79,13 @@ class Look:
 
 @dataclass(frozen=True)
 class SceneSpec:
-    box: BoxSpec = field(default_factory=BoxSpec)
+    box: BoxSpec | None = field(default_factory=BoxSpec)
     target_xy: tuple[float, float] | None = (0.22, 0.15)
     target_size_m: float = 0.07
     look: Look = field(default_factory=Look)
+    things: tuple[Thing, ...] = ()
+    # the object a task's goal is about: truth's "box" and the oracle follow it
+    goal: str = "box"
 
 
 def build(scene: SceneSpec = SceneSpec()) -> mujoco.MjModel:
@@ -98,13 +127,44 @@ def build(scene: SceneSpec = SceneSpec()) -> mujoco.MjModel:
                        pos=[*scene.target_xy, 0.0005], rgba=list(look.target_rgba), contype=0, conaffinity=0)
 
     b = scene.box
-    yaw = math.radians(b.yaw_deg)
-    body = world.add_body(name="box", pos=[b.x, b.y, b.h / 2], quat=[math.cos(yaw / 2), 0, 0, math.sin(yaw / 2)])
-    body.add_freejoint(name="box")
-    body.add_geom(name="box", type=mujoco.mjtGeom.mjGEOM_BOX, size=[b.w / 2, b.d / 2, b.h / 2], mass=b.mass_kg,
-                  rgba=list(b.rgba), friction=[b.friction, 0.01, 0.001], condim=4, solref=[0.01, 1])
+    if b is not None:
+        yaw = math.radians(b.yaw_deg)
+        body = world.add_body(name="box", pos=[b.x, b.y, b.h / 2], quat=[math.cos(yaw / 2), 0, 0, math.sin(yaw / 2)])
+        body.add_freejoint(name="box")
+        body.add_geom(name="box", type=mujoco.mjtGeom.mjGEOM_BOX, size=[b.w / 2, b.d / 2, b.h / 2], mass=b.mass_kg,
+                      rgba=list(b.rgba), friction=[b.friction, 0.01, 0.001], condim=4, solref=[0.01, 1])
+    for t in scene.things:
+        _add_thing(world, t)
     world.add_camera(name=SIDE_CAMERA, pos=[0.25, -0.55, 0.3], xyaxes=[1, 0, 0, 0, 0.45, 1], fovy=55)
     model = spec.compile()
     model.vis.map.znear = NEAR_CLIP_M / model.stat.extent
     return model
+
+
+def _add_thing(world, t: Thing) -> None:
+    """A free body named `t.id` with its origin at the object's middle, as the box has."""
+    yaw = math.radians(t.yaw_deg)
+    body = world.add_body(name=t.id, pos=[t.x, t.y, t.h / 2], quat=[math.cos(yaw / 2), 0, 0, math.sin(yaw / 2)])
+    body.add_freejoint(name=t.id)
+    common = dict(rgba=list(t.rgba), friction=[t.friction, 0.01, 0.001], condim=4, solref=[0.01, 1])
+    if t.kind == "box":
+        body.add_geom(name=t.id, type=mujoco.mjtGeom.mjGEOM_BOX, size=[t.w / 2, t.d / 2, t.h / 2], mass=t.mass_kg, **common)
+    elif t.kind == "cylinder":
+        body.add_geom(name=t.id, type=mujoco.mjtGeom.mjGEOM_CYLINDER, size=[t.w / 2, t.h / 2, 0], mass=t.mass_kg, **common)
+    elif t.kind == "cup":
+        r = t.w / 2
+        floor = math.pi * r * r * t.wall
+        side = 2 * math.pi * r * t.h * t.wall
+        body.add_geom(name=f"{t.id}/floor", type=mujoco.mjtGeom.mjGEOM_CYLINDER, size=[r, t.wall / 2, 0],
+                      pos=[0, 0, -t.h / 2 + t.wall / 2], mass=t.mass_kg * floor / (floor + side), **common)
+        # slabs a little longer than the chord, so the ring has no gaps for a small object to slip through
+        half_len = r * math.tan(math.pi / CUP_SLABS) * 1.05
+        rc = r - t.wall / 2
+        for i in range(CUP_SLABS):
+            a = 2 * math.pi * i / CUP_SLABS
+            body.add_geom(name=f"{t.id}/wall{i}", type=mujoco.mjtGeom.mjGEOM_BOX, size=[t.wall / 2, half_len, t.h / 2],
+                          pos=[rc * math.cos(a), rc * math.sin(a), 0], quat=[math.cos(a / 2), 0, 0, math.sin(a / 2)],
+                          mass=t.mass_kg * side / (floor + side) / CUP_SLABS, **common)
+    else:
+        raise ValueError(f"no such kind of thing: {t.kind!r}")
 

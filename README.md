@@ -87,7 +87,8 @@ A candidate is every prompt target's text. Each GEPA batch is one `eval.ts --jso
 sets, so cached answers cost nothing. A step scores 1 when the director acts right, 0.3 when it is unsure and 0 when it
 acts wrong, minus 0.05 per 100 characters over today's total. The reflection LM (Claude Haiku by default; `--reflection`
 picks any litellm model, and `--reflection-base` an OpenAI-compatible server such as Ollama's) rewrites one target at a
-time. It is shown the wrist frames, facts, picks and the labels' reasons for the steps where that skill was wanted or
+time. Opus reflects far better than Haiku here: on Haiku-chat, from the same seed and budget, its words gained 7 points
+of top-1 on val and Haiku's gained none, so pass `--reflection anthropic/claude-opus-5-5` (about $0.40 a run). It is shown the wrist frames, facts, picks and the labels' reasons for the steps where that skill was wanted or
 picked. GEPA trains on the train split and selects on `--select` val steps. The report covers all of val, hand and
 auto sets apart, with two passes each, plus a paired comparison over runs. `--save` writes the winner to this decider's
 words through `eval --save`, and only when the paired interval clears zero and the gain clears the noise floor.

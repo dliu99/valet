@@ -78,7 +78,8 @@ export type Placed = { pan_deg: number; reach_cm: number; height_cm: number } | 
 
 /**
  * Where a SAM mask's points lie around the arm: its centroid, leftmost and rightmost points on a plane `heightCm`
- * above the table, and its bottom-centre on the table. `locate` is armd's /locate, live or at recorded joints.
+ * above the table, and its bottom-centre on the table; `planes` has its topmost point on the table and 10 cm up, and
+ * its leftmost and rightmost points `heightCm` and 10 cm up. `locate` is armd's /locate, live or at recorded joints.
  */
 export async function placeMask(r: Segment | undefined, frame: { width: number; height: number }, heightCm: number, locate: Locate) {
 	if (!r?.found) return { found: false as const, score: r?.score ?? 0 };
@@ -88,7 +89,11 @@ export async function placeMask(r: Segment | undefined, frame: { width: number; 
 		return { at: (hit.hit ? { pan_deg: hit.pan_deg, reach_cm: cm(hit.reach_m), height_cm: h } : null) as Placed, ray: hit.ray };
 	};
 	const [centre, foot, left, right] = await Promise.all([on(r.centroid, heightCm), on(r.bottom, 0), on(r.left, heightCm), on(r.right, heightCm)]);
-	return { ...r, centre: centre.at, foot: foot.at, leftmost: left.at, rightmost: right.at, ray: centre.ray, rays: { centre: centre.ray, bottom: foot.ray } };
+	// The topmost, leftmost and rightmost points on two more planes, so a caller can place them at a height it works out.
+	// A second batch: armd's server queues 5 connections and resets the rest.
+	const [top0, top10, left10, right10] = await Promise.all([on(r.top, 0), on(r.top, 10), on(r.left, 10), on(r.right, 10)]);
+	const planes = { top: [top0.at, top10.at], left: [left.at, left10.at], right: [right.at, right10.at] };
+	return { ...r, centre: centre.at, foot: foot.at, leftmost: left.at, rightmost: right.at, planes, ray: centre.ray, rays: { centre: centre.ray, bottom: foot.ray, top: top0.ray } };
 }
 
 /** The arm API programs and skills use: distances in cm, angles in degrees. */

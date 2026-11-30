@@ -266,6 +266,8 @@ const store = { get: (k) => { try { return localStorage.getItem(k); } catch { re
 async function get(path) { const r = await fetch(path); return r.json(); }
 
 let config = { deciders: ["jev", "h2o", "chat"], decider: "jev", sure: 0.35, locateMin: 0.3, armd: "" };
+/** The shown run's decider's thresholds: its own from runs/calibration.json, else the director's constants. */
+const bar = () => ({ sure: config.sure, margin: config.margin, ...(config.calibration?.[detail?.run?.decider] ?? {}) });
 let library = { skills: [], error: null, file: "brain/skills.ts", mtime: 0, prompts: { texts: {}, history: [] }, defaults: {} };
 let selected = Number(new URLSearchParams(location.search).get("run")) || null;
 let newestRun = null;
@@ -565,7 +567,7 @@ function outcome(s) {
   if (s.tick?.error) return { cls: "bad", word: "error", text: `the decision failed: ${s.tick.error}` };
   const r = s.result;
   if (!r) return detail.run.status === "running" ? { cls: "running", word: "running", text: `running ${choiceText(s)}…` } : { cls: "bad", word: "no result", text: "no result was recorded for this step" };
-  if (UNSURE_WHY.test(r.why)) return { cls: "unsure", word: "unsure", text: `Jev was unsure (p ${fx(r.p)}: below ${config.sure}, or under ${config.margin} ahead of the next choice): nothing ran` };
+  if (UNSURE_WHY.test(r.why)) return { cls: "unsure", word: "unsure", text: `Jev was unsure (p ${fx(r.p)}: below ${bar().sure}, or under ${bar().margin} ahead of the next choice): nothing ran` };
   if (r.skill === "done") return { cls: "ok", word: "done", text: r.why };
   if (r.skill === "stuck") return { cls: "bad", word: "stuck", text: r.why };
   return r.ok ? { cls: "ok", word: "ok", text: r.why } : { cls: "bad", word: "failed", text: r.why };
@@ -733,10 +735,10 @@ function choiceView(t, chosen) {
       const est = aq && aa?.type === "score" ? levelAt(aq.criteria, aa.score) : null;
       return h("div", { class: `opt${row.name === chosen ? " chosen" : ""}${ENDS.has(row.name) ? " end" : ""}` },
         h("div", { class: "opt-top" }, h("code", {}, row.name), rewriteTag(rewriteOf(row.name, row.says)), est ? h("span", { class: "opt-amt", title: `amount score ${fx(aa.score)}` }, "about ", est) : null, h("span", { class: "opt-p" }, fx(row.p))),
-        h("div", { class: "opt-bar" }, h("i", { style: `width:${row.p * 100}%` }), h("s", { style: `left:${config.sure * 100}%` })),
+        h("div", { class: "opt-bar" }, h("i", { style: `width:${row.p * 100}%` }), h("s", { style: `left:${bar().sure * 100}%` })),
         h("div", { class: "says" }, row.says));
     })),
-    h("div", { class: "legend" }, a ? `confidence ${fx(a.confidence)} · ` : "no answer · ", "the", h("s"), `mark is ${config.sure}: below it, or under ${config.margin} ahead of the next choice, Jev is unsure and nothing runs`),
+    h("div", { class: "legend" }, a ? `confidence ${fx(a.confidence)} · ` : "no answer · ", "the", h("s"), `mark is ${bar().sure}: below it, or under ${bar().margin} ahead of the next choice, Jev is unsure and nothing runs`),
     notOffered.length ? h("p", { class: "not-offered" }, "Not offered at this step (precondition false): ", notOffered.flatMap((k, j) => [j ? ", " : "", h("code", { title: k.ready ?? "" }, k.name)])) : null);
 }
 
@@ -812,11 +814,12 @@ function lookView(t) {
  */
 function libraryPanel(s) {
   const t = s?.tick, state = t?.state ?? {}, q = t?.questions ?? {}, crit = q.skill?.criteria ?? null;
-  const P = library.prompts ?? { texts: {}, history: [] };
+  const P0 = library.prompts ?? { texts: {}, history: [] };
+  const P = { ...P0, texts: { ...P0.texts, ...(P0.deciders?.[detail?.run?.decider]?.texts ?? {}) } };
   const ends = Object.entries(crit ?? {}).filter(([k]) => ENDS.has(k)).map(([name, says]) => ({ name, says, amount: null, ready: null, end: true }));
   const wording = (target, original, saw) => {
     const now = P.texts[target] ?? original;
-    const edit = P.texts[target] != null ? (P.history ?? []).findLast((e) => e.target === target) : null;
+    const edit = P.texts[target] != null ? rewriteOf(target, now) : null;
     return [
       h("div", {}, now, rewriteTag(edit)),
       edit ? h("div", { class: "was", title: "as brain/skills.ts has it" }, original) : null,

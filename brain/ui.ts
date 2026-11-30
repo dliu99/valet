@@ -7,10 +7,10 @@ import { armClient } from "./arm.ts";
 import { DECIDER_KINDS, type Config, type DeciderKind } from "./config.ts";
 import { makeDecider, type DecisionModel, type DecisionRequest, type Exchange, type ImageName } from "./decision.ts";
 import { ctx, fileSink, recorded, Recorder, RunDoc, RunIndex, runEntries, TickEntry, type Store, type TickData } from "./record.ts";
-import { SKILL_MARGIN, SKILL_SURE } from "./director.ts";
+import { readCalibration, SKILL_MARGIN, SKILL_SURE } from "./director.ts";
 import { CLAIMS, ON_DISAGREE } from "./overseer.ts";
 import { LOCATE_MIN_CONFIDENCE } from "./program.ts";
-import { CHOICE_TARGET, DEFAULT_CHOICE, readPrompts } from "./prompts.ts";
+import { CHOICE_TARGET, DEFAULT_CHOICE, readPromptsFile } from "./prompts.ts";
 import type { Skill } from "./skills.ts";
 
 const PAGE = new URL("../ui/index.html", import.meta.url);
@@ -54,7 +54,7 @@ export async function serveUI(opts: UIOptions): Promise<Server> {
 				const file = join(store.framesDir, parts[1]!);
 				return existsSync(file) ? send(200, readFileSync(file), "image/jpeg", "max-age=31536000, immutable") : send(404, { error: "no such frame" });
 			}
-			if (req.method === "GET" && url.pathname === "/api/config") return send(200, { deciders: DECIDER_KINDS, decider: config.decider.kind, armd: config.armdUrl, sure: SKILL_SURE, margin: SKILL_MARGIN, locateMin: LOCATE_MIN_CONFIDENCE, claims: CLAIMS, onDisagree: ON_DISAGREE });
+			if (req.method === "GET" && url.pathname === "/api/config") return send(200, { deciders: DECIDER_KINDS, decider: config.decider.kind, armd: config.armdUrl, sure: SKILL_SURE, margin: SKILL_MARGIN, calibration: calibrationNow(store.runsDir), locateMin: LOCATE_MIN_CONFIDENCE, claims: CLAIMS, onDisagree: ON_DISAGREE });
 			if (req.method === "GET" && url.pathname === "/api/skills") return send(200, { ...(await library()), prompts: promptsNow(store.runsDir), defaults: { [CHOICE_TARGET]: DEFAULT_CHOICE } });
 			if (req.method === "GET" && url.pathname === "/api/live") {
 				const state = await live.state().catch((e: Error) => e);
@@ -151,13 +151,22 @@ function precondition(ready: NonNullable<Skill["ready"]>): string {
 	return arrow ? arrow[2]!.replace(new RegExp(`\\b${arrow[1]}\\.`, "g"), "").trim() : src;
 }
 
-/** Claude's rewrites of the words Jev reads (brain/prompts.ts), or why they could not be read. */
+/** The words the deciders read (brain/prompts.ts): shared, and per decider id; or why they could not be read. */
 function promptsNow(runsDir: string) {
 	const file = join(runsDir, "prompts.json");
 	try {
-		return { file, ...readPrompts(runsDir) };
+		return { file, ...readPromptsFile(runsDir) };
 	} catch (e) {
-		return { file, texts: {}, history: [], error: `${file} did not parse: ${(e as Error).message}` };
+		return { file, texts: {}, history: [], deciders: {}, error: `${file} did not parse: ${(e as Error).message}` };
+	}
+}
+
+/** Each decider's thresholds (runs/calibration.json); empty when there are none or they do not parse. */
+function calibrationNow(runsDir: string) {
+	try {
+		return readCalibration(runsDir);
+	} catch {
+		return {};
 	}
 }
 

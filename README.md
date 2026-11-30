@@ -73,6 +73,25 @@ npm run calibrate -- --decider <kind>          # fit when to act vs. stay unsure
 
 `runs/eval/steps.jsonl` holds steps labelled by hand, `runs/eval/auto.jsonl` the ones `label` adds.
 
+### Optimizing the words
+
+`opt/` evolves a decider's words with [GEPA](https://github.com/gepa-ai/gepa) instead of rewriting them during runs.
+It is its own uv project, so the root venv's LeRobot is left alone:
+
+```bash
+cd opt && uv sync
+uv run --no-sync valet-opt --decider chat --chat anthropic/claude-haiku-5-5 --budget 1500 --select 120 [--save]
+```
+
+A candidate is every prompt target's text. Each GEPA batch is one `eval.ts --json --only <ids>` call over both labelled
+sets, so cached answers cost nothing. A step scores 1 when the director acts right, 0.3 when it is unsure and 0 when it
+acts wrong, minus 0.05 per 100 characters over today's total. The reflection LM (Claude Haiku by default; `--reflection`
+picks any litellm model, and `--reflection-base` an OpenAI-compatible server such as Ollama's) rewrites one target at a
+time. It is shown the wrist frames, facts, picks and the labels' reasons for the steps where that skill was wanted or
+picked. GEPA trains on the train split and selects on `--select` val steps. The report covers all of val, hand and
+auto sets apart, with two passes each, plus a paired comparison over runs. `--save` writes the winner to this decider's
+words through `eval --save`, and only when the paired interval clears zero and the gain clears the noise floor.
+
 ## Sim and bench
 
 `valet-armd serve --sim --allow-motion` runs armd on MuJoCo physics and rendered cameras instead of the bus

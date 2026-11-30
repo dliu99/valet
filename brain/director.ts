@@ -1,6 +1,8 @@
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import type { ArmState, Frame } from "./arm.ts";
-import { topChoice, type Answers, type DecisionRequest, type JsonObject, type Question } from "./decision.ts";
-import { makeRobot, settle, type ProgramDeps } from "./program.ts";
+import { topChoice, type Answer, type Answers, type DecisionRequest, type JsonObject, type Question } from "./decision.ts";
+import { makeRobot, SETTLE_MS, type ProgramDeps } from "./program.ts";
 import type { DecisionPlan } from "./record.ts";
 import type { CheckpointKind, Overseer } from "./overseer.ts";
 import { applyPrompts, currentTexts, DEFAULT_CHOICE, type Prompts } from "./prompts.ts";
@@ -39,6 +41,57 @@ export const DEFAULT_STEPS = 24;
 /** With about ten skills on offer, a top choice this likely, and this far ahead of the next, is acted on. */
 export const SKILL_SURE = 0.25;
 export const SKILL_MARGIN = 0.05;
+
+/** When a decider's answer is acted on. Each decider has its own, fitted offline by `npm run calibrate`. */
+export interface Thresholds {
+	/** The top choice is acted on when its probability is at least `sure` and `margin` ahead of the runner-up. */
+	sure: number;
+	margin: number;
+	/** Unsure this many steps in a row hands back to Claude. */
+	unsure_handback: number;
+	/** Multiplies each option's probability before the top choice is read (then renormalised); 1 when absent. */
+	weights?: Record<string, number>;
+}
+
+export const DEFAULT_THRESHOLDS: Thresholds = { sure: SKILL_SURE, margin: SKILL_MARGIN, unsure_handback: UNSURE_HANDBACK };
+export const CALIBRATION_FILE = "calibration.json";
+
+/** runs/calibration.json: per decider id, its thresholds and how they were fitted. */
+export type Calibration = Record<string, Partial<Thresholds> & { fitted?: unknown }>;
+
+export function readCalibration(runsDir: string): Calibration {
+	const file = join(runsDir, CALIBRATION_FILE);
+	return existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as Calibration) : {};
+}
+
+/** `decider`'s thresholds from runs/calibration.json, today's constants for any it does not set. */
+export function thresholdsFor(runsDir: string, decider: string): Thresholds {
+	const c = readCalibration(runsDir)[decider] ?? {};
+	return { sure: c.sure ?? SKILL_SURE, margin: c.margin ?? SKILL_MARGIN, unsure_handback: c.unsure_handback ?? UNSURE_HANDBACK, ...(c.weights ? { weights: c.weights } : {}) };
+}
+
+/** The choice probabilities with `weights` applied and renormalised. */
+export function weigh(probabilities: Record<string, number>, weights?: Record<string, number>): Record<string, number> {
+	if (!weights) return probabilities;
+	const w = Object.fromEntries(Object.entries(probabilities).map(([k, p]) => [k, p * (weights[k] ?? 1)]));
+	const sum = Object.values(w).reduce((a, b) => a + b, 0);
+	return sum > 0 ? Object.fromEntries(Object.entries(w).map(([k, p]) => [k, p / sum])) : probabilities;
+}
+
+/** The top choice, its probability and its lead over the runner-up, with `weights` applied. */
+export function topOf(answer: Answer | undefined, weights?: Record<string, number>): { choice: string; p: number; margin: number } | undefined {
+	if (answer?.type !== "choice") return undefined;
+	const probs = answer.probabilities ?? {};
+	if (!weights || !Object.keys(probs).length) {
+		const ranked = Object.values(probs).sort((x, y) => y - x);
+		return { ...topChoice(answer)!, margin: ranked.length > 1 ? ranked[0]! - ranked[1]! : 1 };
+	}
+	const ranked = Object.entries(weigh(probs, weights)).sort((x, y) => y[1] - x[1]);
+	return { choice: ranked[0]![0], p: ranked[0]![1], margin: ranked.length > 1 ? ranked[0]![1] - ranked[1]![1] : 1 };
+}
+
+/** The director acts on an answer this sure. */
+export const acts = (r: { p: number; margin: number }, t: Thresholds) => r.p >= t.sure && r.margin >= t.margin;
 /** A skill that fails the same way this many times in a row ends the goal: choosing it again will not help. */
 export const REPEATS = 3;
 /** How many times a goal may go on at Claude's say-so after Jev stops. */
@@ -104,12 +157,9 @@ export interface GoalReading {
 	amount?: number;
 }
 
-/** The top choice, and the amount Jev scored for it, between the skill's levels. */
-export function readGoal(answers: Answers, skills: readonly Skill[]): GoalReading {
-	const choice = answers[CHOICE_ID];
-	const ranked = choice?.type === "choice" ? Object.values(choice.probabilities ?? {}).sort((x, y) => y - x) : [];
-	const pick = topChoice(choice);
-	const top = pick && { ...pick, margin: ranked.length > 1 ? ranked[0]! - ranked[1]! : 1 };
+/** The top choice (with the decider's weights applied), and the amount Jev scored for it, between the skill's levels. */
+export function readGoal(answers: Answers, skills: readonly Skill[], weights?: Record<string, number>): GoalReading {
+	const top = topOf(answers[CHOICE_ID], weights);
 	if (top && isEnd(top.choice)) return top;
 	const skill = top && skills.find((k) => k.name === top.choice);
 	if (!top || !skill) throw new Error(`the ${CHOICE_ID} answer named no skill: ${JSON.stringify(answers[CHOICE_ID])}`);
@@ -143,12 +193,15 @@ export async function runSkill(skill: Skill, args: SkillArgs, scratch: Scratch, 
 export interface Helpers {
 	/** Claude, asked at checkpoints: after a skill with a checkpoint succeeds, when Jev says done, and at a handback. */
 	overseer?: Overseer;
-	/** The words Jev reads (runs/prompts.json, tuned offline by `npm run eval` and `npm run optimize`). */
+	/** The words the decider reads (runs/prompts.json, tuned offline by `npm run eval`). */
 	prompts?: () => Prompts;
+	/** When to act on the decider's answer (runs/calibration.json); today's constants when absent. */
+	thresholds?: Thresholds;
 }
 
 export async function runGoal(goal: Goal, deps: ProgramDeps, signal: AbortSignal, skills: readonly Skill[] = SKILLS, scratch: Scratch = {}, more: Helpers = {}): Promise<GoalReport> {
 	const prompts = more.prompts ?? (() => ({ texts: {}, history: [] }));
+	const t = more.thresholds ?? DEFAULT_THRESHOLDS;
 	const names = skills.map((k) => k.name);
 	const clash = names.find((n, i) => isEnd(n) || names.indexOf(n) !== i);
 	if (clash) throw new Error(`skill name ${clash} is taken (skills: ${names.join(", ")}; done and stuck are reserved)`);
@@ -160,11 +213,17 @@ export async function runGoal(goal: Goal, deps: ProgramDeps, signal: AbortSignal
 
 	let n = 0;
 	let decided: Frame | undefined;
+	/** When a skill last ran: the wrist camera lags the arm, so a frame is taken no sooner than SETTLE_MS after. */
+	let movedAt = -Infinity;
+	const settled = async () => {
+		const wait = movedAt + SETTLE_MS - performance.now();
+		if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+	};
 	/** Asks Claude about a checkpoint; its verdict joins the recent steps Jev sees. Null when there is no overseer or it failed. */
 	const oversee = async (kind: CheckpointKind, reason?: string) => {
 		if (!more.overseer) return null;
 		try {
-			await settle();
+			await settled();
 			const [arm, now] = await Promise.all([deps.arm.state(), deps.arm.frames(["wrist"])]);
 			const frames = [...(decided ? [{ label: "the picture Jev chose its last step on", frame: decided }] : []), ...(now.frames.wrist ? [{ label: "the picture now", frame: now.frames.wrist }] : [])];
 			const recent = ran.slice(-RECENT).map((r) => ({ skill: r.skill, ...(r.amount !== undefined ? { amount: r.amount } : {}), ok: r.ok, result: r.why }));
@@ -188,6 +247,7 @@ export async function runGoal(goal: Goal, deps: ProgramDeps, signal: AbortSignal
 	/** Runs a skill, records it, and asks Claude at its checkpoint; returns a report when the goal ends on it. */
 	const runStep = async (skill: Skill, how: { amount?: number }, p: number, note: string): Promise<GoalReport | null> => {
 		const run = await runSkill(skill, { what: goal.what, ...how, ...(more.overseer ? { oversee: (kind: "aligned" | "gripped") => oversee(kind) } : {}) }, scratch, deps, signal, `${id}.${n}`);
+		movedAt = performance.now();
 		const same = run.result.ok ? 0 : ran.slice(-(REPEATS - 1)).filter((r) => r.skill === skill.name && !r.ok && r.why.startsWith(run.result.why)).length;
 		const step: GoalStep = { skill: skill.name, ...how, p, ok: run.result.ok, why: `${run.result.why}${note}`, ms: run.ms };
 		ran.push(step);
@@ -248,7 +308,7 @@ export async function runGoal(goal: Goal, deps: ProgramDeps, signal: AbortSignal
 		let reading: GoalReading | undefined;
 		let only = false;
 		try {
-			if (n > 1) await settle();
+			await settled();
 			const t0 = performance.now();
 			const [arm, look] = await Promise.all([deps.arm.state(), deps.arm.frames(["wrist"], deps.model.caps.maxSide)]);
 			const framesMs = Math.round(performance.now() - t0);
@@ -267,7 +327,7 @@ export async function runGoal(goal: Goal, deps: ProgramDeps, signal: AbortSignal
 				tick: n,
 				facts: { arm, recent, framesMs },
 				plan: (a): DecisionPlan => {
-					reading = readGoal(a, offered);
+					reading = readGoal(a, offered, t.weights);
 					return { reading: { action: reading.choice, p: reading.p }, motion: null, step: amountText(reading.skill, reading.amount) };
 				},
 			});
@@ -277,9 +337,9 @@ export async function runGoal(goal: Goal, deps: ProgramDeps, signal: AbortSignal
 		const { choice, p, skill, amount } = reading!;
 		const how = amount !== undefined ? { amount } : {};
 
-		if (p < SKILL_SURE || reading!.margin < SKILL_MARGIN) {
+		if (!acts(reading!, t)) {
 			await record(n, { skill: choice, ...how, p, ok: false, why: "unsure; ran nothing", ms: 0 });
-			if (++unsure >= UNSURE_HANDBACK) {
+			if (++unsure >= t.unsure_handback) {
 				const r = await handback("unsure", `Jev was unsure ${unsure} steps in a row (last: ${choice} at p ${p.toFixed(2)})`);
 				if (r) return r;
 			}

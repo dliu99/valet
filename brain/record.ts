@@ -179,6 +179,19 @@ export async function runEntries(store: Store, id: ConversationId): Promise<Entr
 	return entries;
 }
 
+/** The runs in the store's index, oldest first. */
+export async function listRuns(store: Store): Promise<RunIndexState["runs"]> {
+	const root = await store.harness.root(ctx);
+	return (await store.harness.snapshot(RunIndex, root.id, ctx))?.runs ?? [];
+}
+
+/** One run's state and every entry it recorded, in order, by the id the run index gives it. */
+export async function readRun(store: Store, runId: number): Promise<{ run: RunState; entries: EntryRecord[] }> {
+	const id = runId as unknown as ConversationId;
+	const run = (await store.harness.snapshot(RunDoc, id, ctx)) as RunState;
+	return { run, entries: await runEntries(store, id) };
+}
+
 export interface Sink {
 	append(kind: string, data: JsonObject): Promise<void>;
 }

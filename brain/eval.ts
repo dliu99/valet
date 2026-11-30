@@ -6,8 +6,11 @@
  * recorded facts) and today's words for this decider (runs/prompts.json, plus any variant being tried), and scored the
  * way the director acts on it, with the decider's thresholds from runs/calibration.json.
  *
- *   npm run eval -- [--decider jev] [--variants <file.json>] [--only <id,id>] [--clear] [--split train|val|all]
- *                   [--repeat N] [--no-cache] [--json] [--save <variant>]
+ *   npm run eval -- [--decider jev] [--set <a.jsonl,b.jsonl>] [--variants <file.json>] [--only <id,id>] [--clear]
+ *                   [--split train|val|all] [--repeat N] [--no-cache] [--json] [--save <variant>]
+ *
+ * --set takes one or more labelled sets (default runs/eval/steps.jsonl); runs/eval/auto.jsonl holds the ones `npm run label`
+ * labels with hindsight, so `--set runs/eval/steps.jsonl,runs/eval/auto.jsonl` scores both.
  *
  * A variants file maps a name to the texts it changes, by prompt target (`choice`, a skill's name, `<skill>.amount`):
  * { "short_descend": { "descend": "..." } }. The current words always run first, as `current`. `--save` writes the
@@ -314,7 +317,7 @@ export function readLabelled(file: string): Labelled[] {
 }
 
 /** Runs `fn` over `items`, at most `width` at a time, keeping their order. */
-async function pool<T, R>(items: readonly T[], width: number, fn: (item: T, i: number) => Promise<R>): Promise<R[]> {
+export async function pool<T, R>(items: readonly T[], width: number, fn: (item: T, i: number) => Promise<R>): Promise<R[]> {
 	const out: R[] = new Array(items.length);
 	let next = 0;
 	await Promise.all(
@@ -448,7 +451,7 @@ export async function setup(values: { config?: string; runs?: string; decider?: 
 	if (!DECIDER_KINDS.includes(kind)) throw new Error(`--decider must be one of ${DECIDER_KINDS.join(", ")}`);
 	const split = values.split ?? "all";
 	if (!["train", "val", "all"].includes(split)) throw new Error("--split is train, val or all");
-	let items = readLabelled(values.set ?? join(runsDir, "eval", "steps.jsonl"));
+	let items = (values.set ?? join(runsDir, "eval", "steps.jsonl")).split(",").flatMap(readLabelled);
 	if (values.only) items = items.filter((i) => values.only!.split(",").includes(i.id));
 	if (values.clear) items = items.filter((i) => !i.ambiguous);
 	if (split !== "all") items = items.filter((i) => splitOf(i.run) === split);

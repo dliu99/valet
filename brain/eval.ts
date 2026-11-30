@@ -5,7 +5,10 @@
  * looking at the frame. Every decision is asked again with today's skills (offered by their `ready` on the recorded
  * facts) and today's wording (runs/prompts.json, plus any variant being tried), and scored the way the director acts.
  *
- *   npm run eval -- [--variants <file.json>] [--repeat N] [--only <id,id>] [--clear] [--save <variant>]
+ *   npm run eval -- [--set <a.jsonl,b.jsonl>] [--variants <file.json>] [--repeat N] [--only <id,id>] [--clear] [--save <variant>]
+ *
+ * --set takes one or more labelled sets (default runs/eval/steps.jsonl); runs/eval/auto.jsonl holds the ones `npm run label`
+ * labels with hindsight, so `--set runs/eval/steps.jsonl,runs/eval/auto.jsonl` scores both.
  *
  * A variants file maps a name to the texts it changes, by prompt target (`choice`, a skill's name, `<skill>.amount`):
  * { "short_descend": { "descend": "..." } }. The current wording always runs first, as `current`.
@@ -171,7 +174,7 @@ export function readLabelled(file: string): Labelled[] {
 }
 
 /** Runs `fn` over `items`, at most `width` at a time, keeping their order. */
-async function pool<T, R>(items: readonly T[], width: number, fn: (item: T, i: number) => Promise<R>): Promise<R[]> {
+export async function pool<T, R>(items: readonly T[], width: number, fn: (item: T, i: number) => Promise<R>): Promise<R[]> {
 	const out: R[] = new Array(items.length);
 	let next = 0;
 	await Promise.all(
@@ -252,7 +255,7 @@ async function main(): Promise<number> {
 	const runsDir = values.runs ?? config.runsDir;
 	const kind = (values.decider ?? "jev") as DeciderKind;
 	if (!DECIDER_KINDS.includes(kind)) throw new Error(`--decider must be one of ${DECIDER_KINDS.join(", ")}`);
-	let items = readLabelled(values.set ?? join(runsDir, "eval", "steps.jsonl"));
+	let items = (values.set ?? join(runsDir, "eval", "steps.jsonl")).split(",").flatMap(readLabelled);
 	if (values.only) items = items.filter((i) => values.only!.split(",").includes(i.id));
 	if (values.clear) items = items.filter((i) => !i.ambiguous);
 	const base = readPrompts(runsDir);

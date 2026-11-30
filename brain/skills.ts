@@ -9,8 +9,10 @@ export interface Spot {
 
 /** What one run's skills know about each other's work. */
 export interface Scratch {
-	/** Where the object's axis stands, from find_object. */
+	/** Where the object's axis stands, from find_object, moved along with the jaws' nudges. */
 	target?: Spot;
+	/** Where find_object last put the object, before any nudge or line-up move. */
+	found?: Spot;
 	/** The centre of the spot the goal names to set the object on (the goal's `to`), from find_target. */
 	onto?: Spot;
 	/** Where the jaws closed last. */
@@ -182,6 +184,11 @@ export const GRASP = {
 	/** Rounds of Claude's look-and-move before closing, and the largest move per round. */
 	line_up_rounds: 3,
 	line_up_max_cm: 4,
+	/**
+	 * Claude's line-up moves may take the jaws at most this far from where find_object put the object. With the object
+	 * out of the wrist view at grip height, Claude kept asking for "out" until descend was refused at 45 cm (sim bench).
+	 */
+	line_up_max_drift_cm: 5,
 	/** Things the jaws must never come down on; descend asks about each first. */
 	keep_off: ["computer keyboard"],
 	/**
@@ -460,6 +467,14 @@ async function lineUp(r: Robot, a: SkillArgs, s: Scratch): Promise<SkillResult |
 		if (!m || (Math.abs(m.right_cm) < 0.3 && Math.abs(m.out_cm) < 0.3)) return { ok: false, why: `Claude does not see the object in the opening and gave no move: ${v.why}` };
 		const right = Math.max(-GRASP.line_up_max_cm, Math.min(GRASP.line_up_max_cm, m.right_cm));
 		const out = Math.max(-GRASP.line_up_max_cm, Math.min(GRASP.line_up_max_cm, m.out_cm));
+		if (s.found && s.target) {
+			const now = await r.arm();
+			const next = { ...s.target, pan_deg: s.target.pan_deg + (right / now.reach_cm) * DEG, reach_cm: s.target.reach_cm + out };
+			if (apart(next, s.found) > GRASP.line_up_max_drift_cm) {
+				s.target = undefined;
+				return { ok: false, why: `Claude's move (${r1(right)} cm right, ${r1(out)} cm out) would take the jaws more than ${GRASP.line_up_max_drift_cm} cm from where the object was found; it is likely out of view, so find it again` };
+			}
+		}
 		await shift(r, s, right, out);
 		moves.push(`${r1(right)} cm right, ${r1(out)} cm out`);
 	}
@@ -475,7 +490,7 @@ export const SKILLS: readonly Skill[] = [
 		checkpoint: { kind: "found", refute: (s) => void (s.target = undefined) },
 		run: async (r, a, s) => {
 			const found = await find(r, a.what);
-			if (found.axis) s.target = found.axis;
+			if (found.axis) s.target = s.found = found.axis;
 			s.set_down = false;
 			return found;
 		},

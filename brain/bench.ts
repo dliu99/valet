@@ -23,6 +23,7 @@ import { SKILLS, type Scratch } from "./skills.ts";
 const HELP = `npm run bench -- [options]: valet do on armd's MuJoCo scenes, scored from the sim's ground truth.
 
   --decider <kind>     ${DECIDER_KINDS.join(" | ")} (default from [decider], jev)
+  --chat <p/m>         with --decider chat: the chat model, e.g. anthropic/claude-haiku-5-5
   --category <list>    ${CATEGORIES_HELP()} (default all)
   --seeds <list>       episode seeds (default 0,1,2)
   --steps <n>          decisions per episode (default 24)
@@ -219,6 +220,7 @@ async function main(): Promise<number> {
 	const { values } = parseArgs({
 		options: {
 			decider: { type: "string" },
+			chat: { type: "string" },
 			category: { type: "string" },
 			seeds: { type: "string" },
 			steps: { type: "string" },
@@ -247,6 +249,7 @@ async function main(): Promise<number> {
 		if (!DECIDER_KINDS.includes(values.decider as DeciderKind)) throw new Error(`--decider must be one of ${DECIDER_KINDS.join(", ")}`);
 		config.decider.kind = values.decider as DeciderKind;
 	}
+	if (values.chat) config.decider.chat = values.chat;
 	const url = values.armd ?? config.armdUrl;
 	const categories = (values.category ?? CATEGORIES_HELP()).split(",").map((c) => c.trim());
 	const seeds = (values.seeds ?? "0,1,2").split(",").map(Number);

@@ -33,15 +33,25 @@ export function chatDecider(models: Models, model: Model<Api>): DecisionModel {
 			}
 			content.push({ type: "text", text: `Questions:\n${JSON.stringify(describe(req.questions), null, 2)}\n\n${FORMAT}` });
 			let request: unknown = null;
-			// completeSimple without `reasoning` turns thinking off on every provider (anthropic, google, local).
-			const reply = await models.completeSimple(model, { systemPrompt: SYSTEM, messages: [{ role: "user", content, timestamp: Date.now() }] }, {
-				// OpenAI-compatible servers (Ollama) take a JSON schema, so every question gets an answer; others ignore it.
-				samplingParams: { response_format: { type: "json_schema", json_schema: { name: "answers", strict: true, schema: answerSchema(req.questions) } } },
-				onPayload: (payload: unknown) => {
-					request = payload;
-					return undefined;
-				},
-			});
+			const ask = () =>
+				// completeSimple without `reasoning` turns thinking off on every provider (anthropic, google, local).
+				models.completeSimple(model, { systemPrompt: SYSTEM, messages: [{ role: "user", content, timestamp: Date.now() }] }, {
+					// OpenAI-compatible servers (Ollama) take a JSON schema, so every question gets an answer; others ignore it.
+					samplingParams: { response_format: { type: "json_schema", json_schema: { name: "answers", strict: true, schema: answerSchema(req.questions) } } },
+					onPayload: (payload: unknown) => {
+						request = payload;
+						return undefined;
+					},
+				});
+			let reply = await ask();
+			// Over a rate limit (Google's free tier allows 15 requests a minute): wait as long as the provider asks, a few times.
+			for (let attempt = 0; attempt < 3 && reply.stopReason === "error"; attempt++) {
+				const wait = /\b429\b|RESOURCE_EXHAUSTED|rate.?limit/i.test(reply.errorMessage ?? "") ? retryDelayMs(reply.errorMessage!) : null;
+				if (wait === null) break;
+				ctx.exchange?.({ request, response: reply, usage: null });
+				await new Promise((r) => setTimeout(r, wait));
+				reply = await ask();
+			}
 			const usage = reply.usage ? { input: reply.usage.input, output: reply.usage.output } : null;
 			ctx.exchange?.({ request, response: reply, usage });
 			if (reply.stopReason === "error" || reply.stopReason === "aborted") throw new DecisionError(`${name}: ${reply.errorMessage ?? reply.stopReason}`);
@@ -49,6 +59,12 @@ export function chatDecider(models: Models, model: Model<Api>): DecisionModel {
 			return readChatAnswers(req.questions, text);
 		},
 	};
+}
+
+function retryDelayMs(message: string): number | null {
+	const said = /retry in (\d+(?:\.\d+)?)s|"retryDelay":\s*\\?"(\d+)s/i.exec(message);
+	const ms = Math.ceil(Number(said?.[1] ?? said?.[2] ?? 30) * 1000) + 500;
+	return ms <= 65_000 ? ms : null;
 }
 
 function answerSchema(questions: Record<string, Question>) {

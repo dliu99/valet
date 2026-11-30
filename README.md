@@ -31,8 +31,16 @@ scores a decider on the labelled steps.
 | --- | --- | --- |
 | `jev` (default) | TypeSafe Jev, System One wire | `TYPESAFE_API_KEY` |
 | `gemini` | Gemini Decision 1 (Decisions API); `resolution` sets image detail | `GEMINI_API_KEY` |
-| `h2o` | h2o-lightning-4b on this Mac, System One wire at :8741 | `cd ../h2o-lightning-mlx && MODEL=model ./serve.sh` (~10 GB) |
+| `h2o` | h2o-lightning-4b on this Mac, System One wire at :8741; `attention_mode` two-way (default) or one-way | `cd ../h2o-lightning-mlx && MODEL=model FACADE_IDLE_UNLOAD_S=0 ./serve.sh` (bf16, ~10 GB) |
 | `chat` + `chat = "<p/m>"` / `--chat` | any chat model with images, asked for JSON probabilities, thinking off | its key |
+
+h2o reads every question in its own pass over the whole prompt, so valet sends it a 320 px wrist frame and
+asks the skill choice first, then only the chosen skill's amount (`caps.askAmountAfterChoice`), instead of
+the choice and every amount at once. Serve the bf16 weights two-way: on an M1 Max the 8- and 4-bit builds are
+slower (8.0 s against 6.5 s a step), and one-way is no faster and changes about one answer in five. The
+facade's `valet-image-cache` branch (`git checkout valet-image-cache` in h2o-lightning-mlx) encodes the frame
+once instead of once per question, with identical answers. With both, a step takes 2.0 s median (p90 3.5 s)
+on the 144 hand-labelled steps, against 6.5 s before, at 59.0% top-1 (640 px: 59.7%, 2.6 s).
 
 A chat model is `provider/model`: `anthropic/claude-haiku-5-5`, `google/gemini-3.5-flash-lite`, or
 `local/<model>` for a model on an OpenAI-compatible server (`[local] base_url`, Ollama's

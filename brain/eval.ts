@@ -53,7 +53,7 @@ import type { ArmState, Frame } from "./arm.ts";
 import { DECIDER_KINDS, loadConfig, loadEnv, type DeciderKind } from "./config.ts";
 import { chatModels } from "./models.ts";
 import { makeDecider, type Answers, type DecisionModel, type DecisionRequest } from "./decision.ts";
-import { acts, amountId, CHOICE_ID, compileGoal, readySkills, thresholdsFor, weigh, type GoalStep, type Thresholds } from "./director.ts";
+import { acts, amountId, amountOnly, choiceOnly, CHOICE_ID, compileGoal, readySkills, thresholdsFor, weigh, type GoalStep, type Thresholds } from "./director.ts";
 import { applyPrompts, CHOICE_TARGET, currentTexts, readPrompts, savePromptEdits, type Prompts } from "./prompts.ts";
 import { fileSink, recorded, Recorder, type RecordedModel } from "./record.ts";
 import { GRASP, SKILLS, type Facts, type Skill } from "./skills.ts";
@@ -390,16 +390,27 @@ export async function evaluate(items: readonly Labelled[], skills: readonly Skil
 			const choice = offered[0]!.name;
 			return score(item, offered, { [CHOICE_ID]: { type: "choice", choice, probabilities: { [choice]: 1 }, confidence: 1 } }, ask.thresholds, pass, true, true);
 		}
-		const key = ask.cache && AnswerCache.key(ask.decider, request);
-		const hit = key ? ask.cache!.samples(key)[pass] : undefined;
-		if (hit) {
-			ask.cached++;
-			return score(item, offered, hit, ask.thresholds, pass, true);
-		}
-		ask.calls++;
-		const answers = await ask.model.decide(request, { role: "replay", task: `eval:${label}:${item.id}`, tick: item.tick, facts: { arm: item.state.arm, recent: item.state.recent } });
-		if (key) ask.cache!.add(key, answers);
-		return score(item, offered, answers, ask.thresholds, pass, false);
+		let cached = true;
+		const once = async (req: DecisionRequest): Promise<Answers> => {
+			const key = ask.cache && AnswerCache.key(ask.decider, req);
+			const hit = key ? ask.cache!.samples(key)[pass] : undefined;
+			if (hit) {
+				ask.cached++;
+				return hit;
+			}
+			ask.calls++;
+			cached = false;
+			const answers = await ask.model.decide(req, { role: "replay", task: `eval:${label}:${item.id}`, tick: item.tick, facts: { arm: item.state.arm, recent: item.state.recent } });
+			if (key) ask.cache!.add(key, answers);
+			return answers;
+		};
+		// as the director asks: a decider that pays per question gets the choice alone, then the chosen skill's amount
+		if (!ask.decider.caps.askAmountAfterChoice) return score(item, offered, await once(request), ask.thresholds, pass, cached);
+		const first = await once(choiceOnly(request));
+		const r = score(item, offered, first, ask.thresholds, pass, cached);
+		const follow = r.acted ? amountOnly(request, r.choice) : null;
+		const answers = follow ? { ...first, ...(await once(follow)) } : first;
+		return score(item, offered, answers, ask.thresholds, pass, cached);
 	});
 	return { rows: rows.filter((r): r is Scored => r !== null), skipped };
 }

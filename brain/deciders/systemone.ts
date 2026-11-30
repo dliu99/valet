@@ -13,16 +13,19 @@ export interface SystemOneOptions {
 	apiKey?: string;
 	maxSide?: number;
 	timeoutMs?: number;
+	/** h2o only: sent as `attention_mode`; a server that does not run that mode answers 400. */
+	attentionMode?: "one-way" | "two-way";
+	askAmountAfterChoice?: boolean;
 }
 
 export function systemOne(opts: SystemOneOptions): DecisionModel {
 	const url = new URL("systemone", opts.baseUrl.replace(/\/*$/, "/"));
 	return {
 		id: opts.id,
-		caps: { maxSide: opts.maxSide ?? 640 },
-		wire: (req) => wireRequest(opts.model, req),
+		caps: { maxSide: opts.maxSide ?? 640, askAmountAfterChoice: opts.askAmountAfterChoice },
+		wire: (req) => wireRequest(opts.model, req, opts.attentionMode),
 		async decide(req, ctx) {
-			const request = wireRequest(opts.model, req);
+			const request = wireRequest(opts.model, req, opts.attentionMode);
 			const headers: Record<string, string> = { "Content-Type": "application/json", ...IMAGE_OPT_IN };
 			if (opts.apiKey) headers.Authorization = `Bearer ${opts.apiKey}`;
 			let res: Response;
@@ -48,7 +51,7 @@ export function systemOne(opts: SystemOneOptions): DecisionModel {
 	};
 }
 
-export function wireRequest(model: string, req: DecisionRequest): JsonObject {
+export function wireRequest(model: string, req: DecisionRequest, attentionMode?: string): JsonObject {
 	const refs: Record<string, string> = {};
 	const assets: JsonObject = {};
 	for (const [name, frame] of Object.entries(req.images)) {
@@ -61,6 +64,7 @@ export function wireRequest(model: string, req: DecisionRequest): JsonObject {
 	for (const [id, q] of Object.entries(req.questions)) questions[id] = wireQuestion(q);
 	const request: JsonObject = { model, state: Object.keys(refs).length ? { ...req.state, images: refs } : req.state, questions };
 	if (Object.keys(assets).length) request.assets = assets;
+	if (attentionMode) request.attention_mode = attentionMode;
 	return request;
 }
 

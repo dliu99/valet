@@ -39,6 +39,9 @@ export interface DecideCtx {
 
 export interface Caps {
 	maxSide: number;
+	/** For a decider that reads each question in its own pass (h2o): ask the skill choice alone, then only the chosen
+	 * skill's amount, instead of every offered skill's amount with the choice. */
+	askAmountAfterChoice?: boolean;
 }
 
 export interface DecisionModel {
@@ -80,8 +83,10 @@ export async function makeDecider(kind: DeciderKind, deps: DeciderDeps): Promise
 			baseUrl: config.decider.baseUrl || (jev ? JEV_BASE_URL : H2O_BASE_URL),
 			model: config.decider.model || (jev ? "jev-latest" : "h2o-lightning-4b"),
 			apiKey: jev ? requireKey("TYPESAFE_API_KEY", "--decider jev") : undefined,
-			// h2o runs on this Mac: ~20 s for a step's six questions, longer while its weights load.
+			// h2o runs on this Mac: seconds per question, longer while its weights load.
 			timeoutMs: jev ? 20_000 : 120_000,
+			// h2o re-reads the whole prompt for every question: a smaller frame and fewer questions are what make it fast
+			...(jev ? {} : { attentionMode: config.decider.attentionMode || undefined, maxSide: 320, askAmountAfterChoice: true }),
 		});
 	}
 	if (kind === "gemini") {

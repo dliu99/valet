@@ -25,6 +25,8 @@ kind = "jev"                            # jev (TYPESAFE_API_KEY) | gemini (GEMIN
 base_url = ""                           # empty: the default; h2o: http://127.0.0.1:8741/v1
 # model = "jev-latest"                  # jev: jev-latest; gemini: gemini-decision-1; h2o: h2o-lightning-4b
 # resolution = "low"                    # gemini: image detail, low | medium | high | ultra_high
+# attention_mode = "two-way"            # h2o: two-way | one-way | "" (the server's default); h2o's serve.sh
+                                        # TWO_WAY=0 serves one-way only and answers a two-way request with 400
 # chat = "anthropic/claude-haiku-5-5"   # kind = "chat": any provider/model that takes images, as a benchmark:
                                         # anthropic/..., google/... (GEMINI_API_KEY), local/<ollama model>
 

@@ -9,14 +9,18 @@ export const DECIDER_KINDS: readonly DeciderKind[] = ["jev", "gemini", "h2o", "c
 export type Resolution = "low" | "medium" | "high" | "ultra_high";
 export const RESOLUTIONS: readonly Resolution[] = ["low", "medium", "high", "ultra_high"];
 
+/** How h2o reads the prompt: one-way (causal) or two-way (bidirectional full-attention layers); "" leaves it to the server. */
+export type AttentionMode = "" | "one-way" | "two-way";
+export const ATTENTION_MODES: readonly AttentionMode[] = ["", "one-way", "two-way"];
+
 /** Ollama's OpenAI-compatible endpoint, where `local/<model>` names a model by default. */
 export const LOCAL_BASE_URL = "http://127.0.0.1:11434/v1";
 
 export interface Config {
 	armdUrl: string;
 	viewpoints: { wrist: string; side: string };
-	/** chat: a provider/model; resolution: gemini's image detail. */
-	decider: { kind: DeciderKind; baseUrl: string; model: string; chat: string; resolution: Resolution };
+	/** chat: a provider/model; resolution: gemini's image detail; attentionMode: h2o's reading. */
+	decider: { kind: DeciderKind; baseUrl: string; model: string; chat: string; resolution: Resolution; attentionMode: AttentionMode };
 	/** The model that checks key states in `valet do`, as provider/model. */
 	overseer: string;
 	/** The OpenAI-compatible server behind the `local` provider. */
@@ -28,7 +32,7 @@ export interface Config {
 export const DEFAULTS: Config = {
 	armdUrl: "http://127.0.0.1:8750",
 	viewpoints: { wrist: "on the gripper, looking along the jaws", side: "fixed, beside the table" },
-	decider: { kind: "jev", baseUrl: "", model: "", chat: "anthropic/claude-opus-5-5", resolution: "low" },
+	decider: { kind: "jev", baseUrl: "", model: "", chat: "anthropic/claude-opus-5-5", resolution: "low", attentionMode: "two-way" },
 	overseer: "anthropic/claude-opus-5-5",
 	localBaseUrl: LOCAL_BASE_URL,
 	uiPort: 8760,
@@ -45,6 +49,8 @@ export function loadConfig(path?: string): Config {
 	if (!DECIDER_KINDS.includes(kind)) throw new Error(`[decider] kind must be one of ${DECIDER_KINDS.join(", ")}, got ${JSON.stringify(kind)}`);
 	const resolution = t.decider?.resolution ?? d.decider.resolution;
 	if (!RESOLUTIONS.includes(resolution)) throw new Error(`[decider] resolution must be one of ${RESOLUTIONS.join(", ")}, got ${JSON.stringify(resolution)}`);
+	const attentionMode = t.decider?.attention_mode ?? d.decider.attentionMode;
+	if (!ATTENTION_MODES.includes(attentionMode)) throw new Error(`[decider] attention_mode must be one of ${ATTENTION_MODES.map((m) => JSON.stringify(m)).join(", ")}, got ${JSON.stringify(attentionMode)}`);
 	return {
 		armdUrl: t.armd?.url ?? d.armdUrl,
 		viewpoints: { wrist: t.cameras?.wrist_view ?? d.viewpoints.wrist, side: t.cameras?.side_view ?? d.viewpoints.side },
@@ -54,6 +60,7 @@ export function loadConfig(path?: string): Config {
 			model: t.decider?.model ?? d.decider.model,
 			chat: t.decider?.chat ?? d.decider.chat,
 			resolution,
+			attentionMode,
 		},
 		overseer: t.overseer?.model ?? d.overseer,
 		localBaseUrl: t.local?.base_url ?? d.localBaseUrl,

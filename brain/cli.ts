@@ -31,7 +31,7 @@ const HELP = `valet: Jev picks every move of the SO-101, Claude writes Jev's car
                             re-ask a run's recorded ticks with a task; report agreement with the recorded actions
   valet ui                  the debug UI over runs/valet.sqlite, read-only
 
-  --decider <kind>          jev | h2o | chat (default from [decider], jev)
+  --decider <kind>          jev | h2o | chat | gemini (default from [decider], jev)
   --planner <p/m>           any pi-ai chat model, e.g. anthropic/claude-opus-5-5
   --armd <url>              armd's URL (default from [armd], http://127.0.0.1:8750)
   --config <file>           valet.toml (default: ./valet.toml if present)
@@ -39,7 +39,7 @@ const HELP = `valet: Jev picks every move of the SO-101, Claude writes Jev's car
   --port <n>                the debug UI's port (default 8760)
   --ui                      with run or do: serve the debug UI while the run goes
 
-Keys (TYPESAFE_API_KEY, ANTHROPIC_API_KEY) come from .env here, else from the main checkout's .env.
+Keys (TYPESAFE_API_KEY, ANTHROPIC_API_KEY, GEMINI_API_KEY) come from .env here, else from the main checkout's .env.
 `;
 
 async function main(): Promise<number> {

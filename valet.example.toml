@@ -21,9 +21,10 @@ ky_m = 0.32
 window = { center_x = 0.47, center_y = 0.62, width = 0.08, height = 0.12 }
 
 [decider]                               # who picks each move
-kind = "jev"                            # jev (TYPESAFE_API_KEY) | h2o | chat | fake
+kind = "jev"                            # jev (TYPESAFE_API_KEY) | h2o | chat | gemini (GEMINI_API_KEY)
 base_url = ""                           # empty: the provider default; h2o: http://127.0.0.1:8741/v1
-# model = "jev-latest"                  # the System One model; h2o: h2o-lightning-4b
+# model = "jev-latest"                  # the System One model; h2o: h2o-lightning-4b; gemini: gemini-decision-1
+# box_model = "gemini-3.1-flash-lite"   # gemini: answers box questions (find_object's locate) via generateContent
 # chat = "anthropic/claude-opus-5-5"    # kind = "chat": any pi-ai chat model with images, as a benchmark
 
 [planner]                               # who writes the cards: any pi-ai chat model with tools and images

@@ -2,13 +2,13 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { parse } from "smol-toml";
 
-export type DeciderKind = "jev" | "h2o" | "chat";
-export const DECIDER_KINDS: readonly DeciderKind[] = ["jev", "h2o", "chat"];
+export type DeciderKind = "jev" | "h2o" | "chat" | "gemini";
+export const DECIDER_KINDS: readonly DeciderKind[] = ["jev", "h2o", "chat", "gemini"];
 
 export interface Config {
 	armdUrl: string;
 	viewpoints: { wrist: string; side: string };
-	decider: { kind: DeciderKind; baseUrl: string; model: string; chat: string };
+	decider: { kind: DeciderKind; baseUrl: string; model: string; chat: string; boxModel: string };
 	planner: { provider: string; model: string };
 	uiPort: number;
 	runsDir: string;
@@ -17,7 +17,7 @@ export interface Config {
 export const DEFAULTS: Config = {
 	armdUrl: "http://127.0.0.1:8750",
 	viewpoints: { wrist: "on the gripper, looking along the jaws", side: "fixed, beside the table" },
-	decider: { kind: "jev", baseUrl: "", model: "", chat: "anthropic/claude-opus-5-5" },
+	decider: { kind: "jev", baseUrl: "", model: "", chat: "anthropic/claude-opus-5-5", boxModel: "gemini-3.1-flash-lite" },
 	planner: { provider: "anthropic", model: "claude-opus-5-5" },
 	uiPort: 8760,
 	runsDir: "runs",
@@ -39,6 +39,7 @@ export function loadConfig(path?: string): Config {
 			baseUrl: t.decider?.base_url ?? d.decider.baseUrl,
 			model: t.decider?.model ?? d.decider.model,
 			chat: t.decider?.chat ?? d.decider.chat,
+			boxModel: t.decider?.box_model ?? d.decider.boxModel,
 		},
 		planner: { provider: t.planner?.provider ?? d.planner.provider, model: t.planner?.model ?? d.planner.model },
 		uiPort: t.ui?.port ?? d.uiPort,

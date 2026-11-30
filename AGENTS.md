@@ -3,8 +3,9 @@
 - Jev picks every step and how far it goes (`valet do`, `brain/director.ts`) from small code skills
   in `brain/skills.ts`; Claude writes the skills. Each skill does its own careful motion and has a
   `ready(facts)` precondition, so Jev is only offered steps that can run; when one step is possible
-  it runs without asking. Add capability as a new small skill, not a longer script. Boxes from Jev
-  locate an object coarsely; the last centimetres are Jev's nudges. `armd` is the only process on
+  it runs without asking. Add capability as a new small skill, not a longer script. SAM 3's masks
+  (armd POST /segment) locate an object; decision models answer only yes/no, choice and score
+  questions; the last centimetres are Jev's nudges. `armd` is the only process on
   the servo bus; it moves where it is told and only an explicit POST /relax turns torque off.
 - Python 3.12, managed with uv. `uv sync` and plain `uv run` uninstall a hand-installed LeRobot,
   so use `uv run --no-sync`.

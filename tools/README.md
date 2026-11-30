@@ -12,7 +12,7 @@ Helpers used while tuning valet on the real arm. Run them from the repo root; th
 
 ## Arm programs
 
-- `node tools/prog.ts tools/programs/park.js [seconds]`: runs one arm program with the same helpers skills use (`moveTo`, `move`, `grip`, `locate`, `segment`, `find`, `check`, `log`). It saves the last wrist picture to `runs/prog/prog.jpg`.
+- `node tools/prog.ts tools/programs/park.js [seconds]`: runs one arm program with the same helpers skills use (`moveTo`, `move`, `grip`, `segment`, `find`, `check`, `log`). It saves the last wrist picture to `runs/prog/prog.jpg`.
 - `tools/programs/` holds the programs used along the way. `park.js` parks the arm. Some call skills that no longer exist (`pick`, `place_right`).
 
 ## Reading runs

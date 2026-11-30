@@ -168,6 +168,7 @@ class Armd:
         self.guard.interrupt("fake reset")
         with self._motion:
             fake.reset(placed)
+            self.guard.goal = None
             self.guard.hold()
             self.mover.forget_grip()
         return fake.truth()
@@ -187,6 +188,7 @@ class Armd:
         self.guard.interrupt("sim reset")
         with self._motion:
             world.reset(ep)
+            self.guard.goal = None
             self.guard.hold()
             self.mover.forget_grip()
         return world.truth()

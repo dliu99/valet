@@ -45,6 +45,8 @@ export const SLOW_CALLS_PER_EPISODE = 5;
 const LOCATED_CM = 3;
 const POLL_MS = 500;
 const SETTLE_AFTER_MS = 1500;
+/** Skills that can only fail without an overseer; not offered when there is none. */
+const NEEDS_CLAUDE = ["line_up"];
 
 interface SimObject {
 	name: string;
@@ -86,6 +88,8 @@ export interface EpisodeLine {
 	exit: string;
 	reason: string;
 	steps: number;
+	/** Each step: skill, amount, Jev's p, and whether it worked. */
+	trace: string[];
 	/** The jaws closed on an object other than the named one. */
 	wrong_object: boolean;
 	off_target_cm: number;
@@ -137,7 +141,7 @@ async function episode(o: { url: string; store: Store; category: string; seed: n
 	const t0 = performance.now();
 	let report;
 	try {
-		report = await runGoal({ text: goal, what, steps: o.steps, id: `bench.${o.category}.${o.seed}` }, { arm: c.arm, model: recorded(c.decider, recorder), recorder, view: o.view }, limit, SKILLS, scratch, { prompts: () => readPrompts(o.runsDir), ...(c.overseer ? { overseer: c.overseer } : {}) });
+		report = await runGoal({ text: goal, what, steps: o.steps, id: `bench.${o.category}.${o.seed}` }, { arm: c.arm, model: recorded(c.decider, recorder), recorder, view: o.view }, limit, overseer ? SKILLS : SKILLS.filter((k) => !NEEDS_CLAUDE.includes(k.name)), scratch, { prompts: () => readPrompts(o.runsDir), ...(c.overseer ? { overseer: c.overseer } : {}) });
 	} finally {
 		clearInterval(poll);
 	}
@@ -165,6 +169,7 @@ async function episode(o: { url: string; store: Store; category: string; seed: n
 		exit: report.exit,
 		reason: report.reason,
 		steps: report.steps.length,
+		trace: report.steps.map((x) => `${x.skill}${x.amount === undefined ? "" : ` ${x.amount}`} p${x.p.toFixed(2)} ${x.ok ? "ok" : "no"}`),
 		wrong_object: seen.wrong,
 		off_target_cm: Math.round(s.off_target_m * 1000) / 10,
 		run: Number(id),

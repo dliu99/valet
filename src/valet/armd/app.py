@@ -15,7 +15,7 @@ from .fake import DEFAULT_BOX, FakeArm
 from .fakecam import FakeCameras
 from .frames import Cameras, FileCameras, NoFrame, encode, fresh_capture, fresh_frames, turned
 from .guard import Clock, Guard, Servos
-from .kinematics import GRIPPER, MOTORS, ROLL, URDF_PATH, Kinematics
+from .kinematics import GRIPPER, MOTORS, ROLL, Kinematics
 from .motion import Mover
 from .poses import PoseBook
 from .segment import DEFAULT_SIZE, SIZES, Segmenter, describe, edge_band
@@ -35,12 +35,19 @@ class Armd:
         self.kin = Kinematics()
         self.guard = Guard(servos, clock)
         self.poses = PoseBook(poses_path)
-        self.mover = Mover(self.guard, self.kin, self.poses, settings.speed_dps, settings.table_z)
+        self.mover = Mover(self.guard, self.kin, self.poses, settings.speed_dps, settings.table_z, settings.min_jaw_height_m, settings.max_reach_m)
         self._locator = None
         self.cameras = cameras
         self.fake = fake
         self.segmenter = Segmenter()
         self._motion = threading.Lock()
+        # A file-fed camera's frame is served only once one was taken after the last motion ended (wall clock, as its
+        # t_capture is) plus the camera's lag. Fake and sim frames are rendered when asked for, so they never lag.
+        self._moved_at = 0.0
+        self._camera_lag_s = settings.camera_lag_s if isinstance(cameras, FileCameras) else None
+
+    def _since(self) -> float | None:
+        return None if self._camera_lag_s is None else self._moved_at + self._camera_lag_s
 
     def state(self) -> dict:
         r = self.guard.read()
@@ -96,6 +103,8 @@ class Armd:
             t0 = time.monotonic()
             before = self.state()
             outcome = self.mover.execute(motion)
+            if moves and not outcome.refused:
+                self._moved_at = time.time()
             after = self.state()
         result = {"ok": outcome.ok, "before": before, "after": after, "ms": round((time.monotonic() - t0) * 1000.0)}
         if outcome.refused:
@@ -112,6 +121,7 @@ class Armd:
 
     def relax(self) -> dict:
         self.guard.relax("relaxed by request")
+        self._moved_at = time.time()
         return self.state()
 
     def frames(self, cams: object, max_side: object = None) -> dict:
@@ -119,7 +129,7 @@ class Armd:
             raise ArmdError(400, "bad_request", 'cams is a list of camera names, e.g. ["wrist", "side"]')
         if max_side is not None and (isinstance(max_side, bool) or not isinstance(max_side, int) or max_side < 16):
             raise ArmdError(400, "bad_request", "max_side is an integer of at least 16")
-        return fresh_frames(self.cameras, cams, max_side, float(self.guard.read().q[ROLL]))
+        return fresh_frames(self.cameras, cams, max_side, float(self.guard.read().q[ROLL]), since=self._since())
 
     def segment(self, body: dict) -> dict:
         """SAM 3 on the current frame of one camera (upright, as /frames serves it), best mask per prompt.
@@ -136,7 +146,7 @@ class Armd:
         if max_side is not None and (isinstance(max_side, bool) or not isinstance(max_side, int) or max_side < 16):
             raise ArmdError(400, "bad_request", "max_side is an integer of at least 16")
         try:
-            capture, now = fresh_capture(self.cameras, cam)
+            capture, now = fresh_capture(self.cameras, cam, since=self._since())
         except NoFrame as e:
             raise ArmdError(503, "no_frame", f"no {cam} frame: {e}") from None
         roll = float(self.guard.read().q[ROLL])
@@ -167,8 +177,11 @@ class Armd:
         self.guard.interrupt("fake reset")
         with self._motion:
             fake.reset(placed)
+            # hold() keeps a goal it already has; the reset moved the arm out from under it.
+            self.guard.goal = None
             self.guard.hold()
             self.mover.forget_grip()
+            self._moved_at = time.time()
         return fake.truth()
 
     def close(self) -> None:
@@ -205,5 +218,5 @@ def open_sim(settings: Settings, clock: Clock | None = None, poses_path: Path = 
 def open_so101(settings: Settings, poses_path: Path = POSES_FILE) -> Armd:
     from ..hardware.direct import Arm
 
-    arm = Arm(port=settings.port, robot_id=settings.robot_id, urdf=str(URDF_PATH))
+    arm = Arm(port=settings.port, robot_id=settings.robot_id)
     return Armd(settings, arm, FileCameras(settings.cameras), "so101", poses_path)

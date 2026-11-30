@@ -148,6 +148,13 @@ export function compileGoal(goal: Goal, skills: readonly Skill[], s: Situation, 
 	return { state, images: { wrist: s.frame }, questions };
 }
 
+/** A goal request cut down to the skill choice alone, or to one skill's amount (null when it has none). */
+export const choiceOnly = (req: DecisionRequest): DecisionRequest => ({ ...req, questions: { [CHOICE_ID]: req.questions[CHOICE_ID]! } });
+export const amountOnly = (req: DecisionRequest, skill: string): DecisionRequest | null => {
+	const q = req.questions[amountId(skill)];
+	return q ? { ...req, questions: { [amountId(skill)]: q } } : null;
+};
+
 export interface GoalReading {
 	choice: string;
 	p: number;
@@ -322,16 +329,21 @@ export async function runGoal(goal: Goal, deps: ProgramDeps, signal: AbortSignal
 			if (offered.length === 1 && !offered[0]!.amount) {
 				reading = { choice: offered[0]!.name, p: 1, margin: 1, skill: offered[0]! };
 				only = true;
-			} else await deps.model.decide(compileGoal(goal, offered, { arm, frame: look.frames.wrist, held: scratch.held, facts, recent, view: deps.view }, currentTexts(skills, words).choice), {
-				role: "step",
-				task: id,
-				tick: n,
-				facts: { arm, recent, framesMs },
-				plan: (a): DecisionPlan => {
-					reading = readGoal(a, offered, t.weights);
-					return { reading: { action: reading.choice, p: reading.p }, motion: null, step: amountText(reading.skill, reading.amount) };
-				},
-			});
+			} else {
+				const req = compileGoal(goal, offered, { arm, frame: look.frames.wrist, held: scratch.held, facts, recent, view: deps.view }, currentTexts(skills, words).choice);
+				const ctx = { role: "step" as const, task: id, tick: n, facts: { arm, recent, framesMs } };
+				const split = deps.model.caps.askAmountAfterChoice;
+				let first: Answers = {};
+				const plan = (a: Answers): DecisionPlan => {
+					const r = readGoal({ ...first, ...a }, offered, t.weights);
+					reading = split && r.skill?.amount && !first[CHOICE_ID] ? { ...r, amount: undefined } : r;
+					return { reading: { action: r.choice, p: r.p }, motion: null, step: amountText(reading.skill, reading.amount) };
+				};
+				first = await deps.model.decide(split ? choiceOnly(req) : req, { ...ctx, plan });
+				const r = reading as GoalReading | undefined;
+				const follow = split && r?.skill?.amount && acts(r, t) ? amountOnly(req, r.skill.name) : null;
+				if (follow) await deps.model.decide(follow, { ...ctx, plan });
+			}
 		} catch (e) {
 			return end("failed", `step ${n}: ${(e as Error).message}`);
 		}

@@ -176,18 +176,10 @@ class RealRobot:
         def run():
             q0 = self._q()
             # Solve for armd's tip so that the sim's grasp point lands on the target: the offset turns with the jaws.
-            tip = target.copy()
-            q = q0.copy()
-            for _ in range(5):
-                pan, reach = self._spot(tip)
-                try:
-                    q[:5] = self._kin.solve(pan, reach, tip[2] + self._table_z, float(pitch_deg), float(roll_deg), q0, self._limit)
-                except Unreachable as e:
-                    return {"status": "unreachable", "why": str(e), "grasp_point": _r(self._grasp(q0).tolist()), "pitch_deg": None, "error_m": None, "goal_joints": None}
-                err = target - self._grasp(q)
-                if np.linalg.norm(err) < 5e-4:
-                    break
-                tip = tip + err
+            solved = self._solve(target, float(pitch_deg), float(roll_deg), q0)
+            if solved is None:
+                return {"status": "unreachable", "why": "no joints reach that pose", "grasp_point": _r(self._grasp(q0).tolist()), "pitch_deg": None, "error_m": None, "goal_joints": None}
+            q, tip = solved
             pan, reach = self._spot(tip)
             r = self._http("POST", "/act", {"motion": {"kind": "to", "pan_deg": pan, "reach_m": reach, "height_m": float(tip[2]), "pitch_deg": float(pitch_deg),
                                                          "roll_deg": float(roll_deg), "stop_on_contact": True}}, timeout=timeout_s + 30)
@@ -195,6 +187,8 @@ class RealRobot:
             if r.get("http_error"):
                 status = "unreachable" if r["http_error"] == 422 else "stopped"
                 return {"status": status, "why": r.get("error"), "grasp_point": _r(self._grasp(q0).tolist()), "pitch_deg": None, "error_m": None, "goal_joints": _r(q[:5].tolist(), 2)}
+            if "after" not in r:
+                return {"status": "stopped", "why": str(r.get("error")), "grasp_point": _r(self._grasp(self._q()).tolist()), "pitch_deg": None, "error_m": None, "goal_joints": _r(q[:5].tolist(), 2)}
             after = self._q(r["after"]["joints"])
             g = self._grasp(after)
             return {"status": "reached" if r.get("ok") else "stopped", "grasp_point": _r(g.tolist()), "pitch_deg": r["after"]["pitch_deg"],
@@ -213,9 +207,13 @@ class RealRobot:
             r = self._http("POST", "/act", {"motion": {"kind": "grip", "to": "close"} if closing else {"kind": "grip", "to": "open", "pct": min(100.0, pct)}})
             self._moved = time.monotonic()
             after = r.get("after") or self._state()
+            if "gripper_pct" not in after:
+                return {"status": "error", "why": str(r.get("error") or after.get("error")), "gripper": None, "amps": None}
             stalled = closing and after.get("grip") in ("holding", "jammed")
             return {"status": "stalled" if stalled else "reached" if r.get("ok") else "timeout", "gripper": after["gripper_pct"], "amps": after["amps"]["gripper"]}
-        return self._call("set_gripper", {"pct": pct}, run)
+        out = self._call("set_gripper", {"pct": pct}, run)
+        self._save(self._frame()[1], f"c{self._n_calls:02d}_grip.jpg")
+        return out
 
     # ---- geometry helpers (not traced) -------------------------------------------------------------------------
 
@@ -253,6 +251,25 @@ class RealRobot:
         if not (0 <= uv[0] <= 1 and 0 <= uv[1] <= 1):
             return None
         return [float(uv[0] * W), float(uv[1] * H)]
+
+    def can_reach(self, xyz, pitch_deg: float, roll_deg: float = -90.0) -> bool:
+        """Whether move_to_pose could put the grasp point at xyz with this pitch and roll. Does not move the arm."""
+        return self._solve(np.array([float(v) for v in xyz]), float(pitch_deg), float(roll_deg), self._q()) is not None
+
+    def _solve(self, target: np.ndarray, pitch_deg: float, roll_deg: float, q0: np.ndarray):
+        """Joints that put the sim's grasp point on target, and armd's tip there; None when out of reach."""
+        tip, q = target.copy(), q0.copy()
+        for _ in range(5):
+            pan, reach = self._spot(tip)
+            try:
+                q[:5] = self._kin.solve(pan, reach, tip[2] + self._table_z, pitch_deg, roll_deg, q0, self._limit)
+            except Unreachable:
+                return None
+            err = target - self._grasp(q)
+            if np.linalg.norm(err) < 5e-4:
+                break
+            tip = tip + err
+        return q, tip
 
     def close(self) -> None:
         self._trace.close()

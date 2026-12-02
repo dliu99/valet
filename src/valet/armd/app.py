@@ -17,7 +17,7 @@ from .fake import DEFAULT_BOX, FakeArm
 from .fakecam import FakeCameras
 from .frames import Cameras, FileCameras, NoFrame, encode, fresh_capture, fresh_frames, turned
 from .guard import Clock, Guard, Servos
-from .kinematics import ARM, GRIPPER, MOTORS, ROLL, URDF_PATH, Kinematics, Unreachable
+from .kinematics import ARM, GRIPPER, MOTORS, ROLL, SPOON_M, URDF_PATH, Kinematics, Unreachable
 from .motion import TELEOP_TILT_AXES, TELEOP_TIP_AXES, Mover
 from .poses import PoseBook
 from .segment import DEFAULT_SIZE, SIZES, Segmenter, candidates, describe, edge_band, mask_stats, outlined
@@ -45,8 +45,6 @@ def _clearance(table_z: float, spoons: bool = False):
 
 
 def _kinematics(settings: Settings) -> Kinematics:
-    from .simscene import SPOON_M
-
     return Kinematics(tool_m=SPOON_M if settings.spoons else 0.0)
 
 
@@ -135,10 +133,12 @@ class Armd:
             raise ArmdError(400, "bad_request", "body is {pose?: {pan_deg, reach_m, height_m, pitch_deg, roll_deg}, pct?}") from e
         if self._locator is None:
             self._locator = self._new_locator()
-        fixed, moving = self.mover.clearance.jaw_ends(q)
-        lowest, part = self.mover.clearance.lowest(q)
+        # The desk check of a move uses the same MuJoCo state: one at a time.
+        with self._motion:
+            fixed, moving = self.mover.clearance.jaw_ends(q)
+            lowest, part = self.mover.clearance.lowest(q)
+            n = self.mover.clearance.closing_normal(q)
         # The face's direction across the table, from the arm's line out to the jaws (counter-clockwise from above).
-        n = self.mover.clearance.closing_normal(q)
         out = fixed[:2] - self.kin.pan_axis_xy
         face_deg = math.degrees(math.atan2(n[1], n[0]) - math.atan2(out[1], out[0]))
         return {"face_deg": round((face_deg + 180) % 360 - 180, 1),"fixed": self._locator.place(fixed), "moving": self._locator.place(moving), "gap_m": round(float(np.linalg.norm(moving - fixed)), 4),

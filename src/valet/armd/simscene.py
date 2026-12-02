@@ -13,6 +13,8 @@ os.environ.setdefault("MUJOCO_GL", "cgl" if os.uname().sysname == "Darwin" else 
 
 import mujoco
 
+from .kinematics import SPOON_M
+
 ROOT = Path(__file__).resolve().parents[3]
 ARM_XML = ROOT / "sim" / "model" / "so101.xml"
 DESK_TEXTURE = ROOT / "SO101" / "textures" / "desk.png"
@@ -23,7 +25,6 @@ BOXES = 3
 FOODS = ("bread", "ham")
 TEXTURES = ROOT / "runs" / "sim-textures"
 # Spoons taped to the jaws (SceneSpec.spoons): a flat bowl on each, reaching SPOON_M past the jaw's tip.
-SPOON_M = 0.035
 SPOON_HALF_WIDTH_M = 0.012
 SPOON_OVERLAP_M = 0.01
 SPOON_RGBA = (0.78, 0.78, 0.8, 1.0)

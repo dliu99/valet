@@ -365,8 +365,10 @@ export async function runGoal(goal: Goal, deps: ProgramDeps, signal: AbortSignal
 	 * One slow call, once the object is found and measured: Claude plans the grasp from where it stands (top or side
 	 * depends on how far out it is) and names the special-purpose skills the goal needs.
 	 */
+	let planTried = false;
 	const planNow = async () => {
-		if (!more.overseer || scratch.plan || !scratch.target) return;
+		if (!more.overseer || scratch.plan || !scratch.target || planTried) return;
+		planTried = true;
 		try {
 			await settled();
 			const look = await deps.arm.frames(["wrist"]);
@@ -434,8 +436,8 @@ export async function runGoal(goal: Goal, deps: ProgramDeps, signal: AbortSignal
 		if (!skill) {
 			await record(n, { skill: choice, p, ok: choice === "done", why: choice === "done" ? "Jev judged the goal accomplished" : "Jev judged the goal out of reach of these skills", ms: 0 });
 			if (choice === "done") {
-				// Not check(): the decider would grade its own call on the same picture.
-				const v = await oversee("done");
+				// Not check() when Claude is there: the decider would grade its own call on the same picture.
+				const v = more.overseer ? await oversee("done") : await check("done");
 				if (v && !v.agree) continue;
 				return end("done", `Jev chose done (p ${p.toFixed(2)})${v ? "; Claude agreed" : ""}`);
 			}

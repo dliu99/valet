@@ -190,10 +190,10 @@ export function makeRobot(id: string, deps: ProgramDeps, stop: AbortSignal, log:
 		 * segment() places one, with the frame outlined and numbered for the decider to choose among. A prompt is only
 		 * a way to propose outlines: which one is `what` is the decider's call (choose()).
 		 */
-		candidates: async (what: string, opts: { height_cm?: number } = {}) => {
+		candidates: async (what: string | readonly string[], opts: { height_cm?: number } = {}) => {
 			live();
 			await settled();
-			const s = await deps.arm.segment([...new Set([...samPrompts(what), "object"])], { candidates: true });
+			const s = await deps.arm.segment([...new Set([...(typeof what === "string" ? samPrompts(what) : what), "object"])], { candidates: true });
 			// One candidate at a time: armd's server queues 5 connections, and placing one mask takes 5 at once.
 			const placed = [];
 			for (const c of s.candidates ?? []) placed.push({ n: c.n, prompt: c.prompt, ...(await placeMask(c, s.frame, opts.height_cm ?? 0, (u, v, aspect, h) => deps.arm.locate(u, v, aspect, h))) });
@@ -205,6 +205,13 @@ export function makeRobot(id: string, deps: ProgramDeps, stop: AbortSignal, log:
 			return (await ask(questions, image)).answers;
 		},
 		jawsAt: (t: { pan_deg: number; reach_cm: number; height_cm: number }, o: { width_cm?: number; gap_cm?: number; pitch_deg: number; depth_cm?: number }) => jawsAt(t, o),
+		/** Where both jaws' ends would be with the tips at `p` (cm, degrees) and the gripper at `pct`. */
+		jaws: async (p: Pose, pct: number) => {
+			live();
+			const j = await deps.arm.jaws({ pose: metres(p), pct });
+			const at = (x: { pan_deg: number; reach_m: number; height_m: number }) => ({ pan_deg: x.pan_deg, reach_cm: cm(x.reach_m), height_cm: cm(x.height_m) });
+			return { fixed: at(j.fixed), moving: at(j.moving), gap_cm: cm(j.gap_m), lowest_cm: cm(j.lowest.height_m), face_deg: j.face_deg };
+		},
 		triangulate: async (a: { ray?: Ray }, b: { ray?: Ray }) => {
 			live();
 			if (!a?.ray || !b?.ray) return { ok: false as const, why: "one of the two segment() results found nothing" };

@@ -33,6 +33,13 @@ TELEOP_ACCEL_DEG_S2 = 300.0
 TELEOP_IDLE_S = 1.0
 TELEOP_MAX_JOINT_STEP_DEG = 10.0
 TELEOP_PITCH_GIVE_DEG = (5, -5, 10, -10, 15, -15, 20, -20, 30, -30, 40, -40)
+# A straight move solves the joints every STRAIGHT_STEP_M of jaw-tip travel (or STRAIGHT_STEP_DEG of tilt and turn).
+STRAIGHT_STEP_M = 0.005
+STRAIGHT_STEP_DEG = 5.0
+# Waypoints this far apart in any joint mean the solver jumped to another way of holding the arm: not a straight move.
+STRAIGHT_MAX_JUMP_DEG = 20.0
+# The tilts a refusal at the desk reports the lowest jaw-tip height for, besides the one asked.
+FLOOR_PITCHES = (-10, 0, 10, 20, 30, 45, 60, 75, 90)
 
 
 @dataclass(frozen=True)
@@ -40,6 +47,8 @@ class Outcome:
     ok: bool
     refused: str | None = None
     stopped: str | None = None
+    # With a refusal at the desk: the lowest the jaw tips may come at the goal, by tilt ({pitch_deg, height_m}).
+    floor: list[dict] | None = None
 
 
 @dataclass(frozen=True)
@@ -51,6 +60,21 @@ class GripStop:
 
 def _smoothstep(s: float) -> float:
     return s * s * (3 - 2 * s)
+
+
+def _floor_words(floor: list[dict], reach_m: float) -> str:
+    """'there (28 cm out) the jaw tips may come down to 3.4 cm at pitch 0°, 1.8 cm at 10°, 1.0 cm at 20-90°'."""
+    if not floor:
+        return f"no tilt brings the jaw tips low there ({reach_m * 100:.0f} cm out)"
+    groups: list[list] = []
+    for f in floor:
+        h = round(f["height_m"] * 100, 1)
+        if groups and groups[-1][2] == h:
+            groups[-1][1] = f["pitch_deg"]
+        else:
+            groups.append([f["pitch_deg"], f["pitch_deg"], h])
+    said = ", ".join(f"{h:.1f} cm at {a:.0f}°" if a == b else f"{h:.1f} cm at {a:.0f}-{b:.0f}°" for a, b, h in groups)
+    return f"there ({reach_m * 100:.0f} cm out) the jaw tips may come down to: {said} pitch"
 
 
 def _number(motion: dict, key: str) -> float:
@@ -100,7 +124,7 @@ class Mover:
                 target[:ARM_JOINTS] = self.kin.solve(target[PAN], reach, z, now.pitch_deg + d["pitch_deg"], target[ROLL], start, self.guard.limit)
             except Unreachable as e:
                 raise self._unreachable(e, target[PAN], reach, z, target[ROLL], start) from e
-        return self.move_joints(target, speed, bool(motion.get("stop_on_contact")), motion.get("contact_deg"))
+        return self.move_joints(target, speed, bool(motion.get("stop_on_contact")), motion.get("contact_deg"), straight=True)
 
     def to(self, motion: dict) -> Outcome:
         start = self._engaged_goal()
@@ -116,7 +140,7 @@ class Mover:
             target[:ARM_JOINTS] = self.kin.solve(target[PAN], reach, z, given.get("pitch_deg", now.pitch_deg), target[ROLL], start, self.guard.limit)
         except Unreachable as e:
             raise self._unreachable(e, target[PAN], reach, z, target[ROLL], start) from e
-        return self.move_joints(target, _number(motion, "speed_dps") or self.max_speed_dps, bool(motion.get("stop_on_contact")), motion.get("contact_deg"))
+        return self.move_joints(target, _number(motion, "speed_dps") or self.max_speed_dps, bool(motion.get("stop_on_contact")), motion.get("contact_deg"), straight=True)
 
     def teleop(self, command: Callable[[], dict[str, float]]) -> Outcome:
         """Drives the arm at the velocities `command()` gives each tick, as a game pad would. The jaw tips: `side` toward
@@ -208,22 +232,99 @@ class Mover:
             raise ArmdError(400, "bad_request", str(e)) from e
         return Outcome(True)
 
-    def move_joints(self, target: np.ndarray, speed_dps: float, stop_on_contact: bool = False, contact_deg=None) -> Outcome:
+    def move_joints(self, target: np.ndarray, speed_dps: float, stop_on_contact: bool = False, contact_deg=None, straight: bool = False) -> Outcome:
         """Eases every joint to `target` (kept inside the joint limits) at up to `speed_dps`. With `stop_on_contact`
-        (the skills ask for it), a joint falling behind its goal, as when the arm presses on something, stops it."""
+        (the skills ask for it), a joint falling behind its goal, as when the arm presses on something, stops it.
+        Easing the joints swings the jaws along a curve that can dip below both ends; with `straight`, a move whose
+        curve would reach the desk takes the jaw tips along the straight line instead, and a goal that is itself too
+        low is refused with how low the tips may come there at each tilt."""
         start = self._engaged_goal()
         speed = min(abs(speed_dps), self.max_speed_dps) or self.max_speed_dps
         target = self._clamped(np.asarray(target, float))
-        biggest = float(np.max(np.abs(target - start)[:ARM_JOINTS]))
-        n = max(1, math.ceil(EASED_PEAK_OVER_MEAN_SPEED * biggest / speed / self.guard.tick_s))
-        path = [start + (target - start) * _smoothstep(k / n) for k in range(1, n + 1)]
+        path = self._eased(start, [target], speed)
         hit = self._into_desk(start, path)
+        if hit and straight:
+            line = self._straight_line(start, target)
+            if line is not None and not self._into_desk(start, eased := self._eased(start, line, speed)):
+                path, hit = eased, None
         if hit:
-            return Outcome(False, refused=hit)
+            if not straight:
+                return Outcome(False, refused=hit)
+            if self._into_desk(start, [target]) is None:
+                return Outcome(False, refused=f"{hit} on the way there; the goal itself is clear of the desk, so go up first, then across and down")
+            goal = self.kin.pose(target)
+            floor = self._floor(float(target[PAN]), goal.reach_m, goal.pitch_deg, float(target[ROLL]), target)
+            return Outcome(False, refused=f"{hit}; {_floor_words(floor, goal.reach_m)}", floor=floor)
         if contact_deg is not None and (isinstance(contact_deg, bool) or not isinstance(contact_deg, (int, float)) or contact_deg <= 0):
             raise ArmdError(400, "bad_request", "contact_deg is how many degrees of extra lag count as touching, above 0")
         followed = self.guard.follow(path, stop_on_lag=stop_on_contact, lag_deg=None if contact_deg is None else float(contact_deg))
         return Outcome(followed.stopped is None, stopped=followed.stopped)
+
+    def _eased(self, start: np.ndarray, waypoints: list[np.ndarray], speed: float) -> list[np.ndarray]:
+        """Ticks from `start` through each waypoint in turn, slow at both ends, no joint faster than `speed` on
+        average."""
+        points = [start, *waypoints]
+        travel = float(np.max(np.sum([np.abs(b - a) for a, b in zip(points, points[1:])], axis=0)[:ARM_JOINTS]))
+        n = max(1, math.ceil(EASED_PEAK_OVER_MEAN_SPEED * travel / speed / self.guard.tick_s))
+        segs = len(waypoints)
+        path = []
+        for k in range(1, n + 1):
+            at = _smoothstep(k / n) * segs
+            i = min(int(at), segs - 1)
+            path.append(points[i] + (points[i + 1] - points[i]) * (at - i))
+        return path
+
+    def _straight_line(self, start: np.ndarray, target: np.ndarray) -> list[np.ndarray] | None:
+        """Joint waypoints that take the jaw tips evenly to `target` (height, reach and pan, tilt and roll each
+        changing at a steady rate, so the height never dips below both ends); None where that leaves the arm's reach."""
+        a, b = self.kin.pose(start), self.kin.pose(target)
+        across = math.radians(float(target[PAN] - start[PAN])) * max(a.reach_m, b.reach_m)
+        travel = math.hypot(b.reach_m - a.reach_m, float(b.xyz[2] - a.xyz[2]), across)
+        steps = max(1, math.ceil(max(travel / STRAIGHT_STEP_M, abs(b.pitch_deg - a.pitch_deg) / STRAIGHT_STEP_DEG,
+                                     abs(float(target[ROLL] - start[ROLL])) / STRAIGHT_STEP_DEG)))
+        out, seed = [], start
+        for k in range(1, steps):
+            s = k / steps
+            q = start + (target - start) * s
+            try:
+                q[:ARM_JOINTS] = self.kin.solve(float(q[PAN]), a.reach_m + (b.reach_m - a.reach_m) * s, float(a.xyz[2] + (b.xyz[2] - a.xyz[2]) * s),
+                                                a.pitch_deg + (b.pitch_deg - a.pitch_deg) * s, float(q[ROLL]), seed, self.guard.limit)
+            except Unreachable:
+                return None
+            if float(np.max(np.abs(q - seed)[:ARM_JOINTS])) > STRAIGHT_MAX_JUMP_DEG:
+                return None
+            out.append(q)
+            seed = q
+        return [*out, target]
+
+    def _floor(self, pan: float, reach: float, pitch: float, roll: float, like: np.ndarray) -> list[dict]:
+        """How low the jaw tips may come at this pan and reach (every part kept off the desk), for each tilt that
+        reaches down there: [{pitch_deg, height_m}], lowest first by tilt."""
+        from .clearance import FLOOR_M
+
+        def clear(h: float, p: float) -> bool:
+            try:
+                q = like.copy()
+                q[:ARM_JOINTS] = self.kin.solve(pan, reach, self.table_z + h, p, roll, like, self.guard.limit)
+            except Unreachable:
+                return False
+            return self.clearance.lowest(q)[0] >= FLOOR_M
+
+        out = []
+        for p in sorted({*FLOOR_PITCHES, round(pitch)}):
+            lo, hi = 0.0, None
+            for h in (0.015, 0.03, 0.05, 0.08, 0.12, 0.16):
+                if clear(h, p):
+                    hi = h
+                    break
+                lo = h
+            if hi is None:
+                continue
+            for _ in range(5):
+                mid = (lo + hi) / 2
+                lo, hi = (lo, mid) if clear(mid, p) else (mid, hi)
+            out.append({"pitch_deg": float(p), "height_m": round(hi, 3)})
+        return out
 
     def _into_desk(self, start: np.ndarray, path: list[np.ndarray]) -> str | None:
         """Why the path would drive part of the gripper or the camera into the desk, or None. A path that starts that

@@ -23,6 +23,22 @@ So: **level jaws only work from about 26 cm out; straight down only works within
 shrinks: far out and high is out of reach. A move to a pose out of reach is refused with the tilts that would work
 there; nothing moves.
 
+How low the jaw tips can go (every part of the gripper and camera kept off the desk, roll -90):
+
+| reach | level (0) | 10 | 20 | 30-90 |
+|---|---|---|---|---|
+| 22 cm | 11 cm | 7 cm | 1.2 cm | 1 cm |
+| 24 cm | 9 cm | 4 cm | 1 cm | 1 cm |
+| 26 cm | 7 cm | 1.8 cm | 1 cm | 1 cm |
+| 28 cm | 3.5 cm | 1.8 cm | 1 cm | 1 cm |
+| 30-36 cm | 3.2 cm | 1.8 cm | 1 cm | 1 cm |
+
+Close in, level jaws cannot come low: the forearm slopes down toward the jaws and the wrist bends back only about
+100°. Far out, level jaws still stop about 3 cm up, because the gripper's body hangs below the tips; tilting them
+10-20° down lets the tips reach 1-2 cm. A move that would put a part into the desk is refused, nothing moves, and
+the refusal lists how low the tips may come there at each tilt. Moves run in a straight line when the usual swing
+would dip into the desk on the way.
+
 ## The gripper
 
 The jaw tips open to about 10 cm apart at 85%. One jaw is fixed (wrapped in a grey knitted sleeve); the other swings

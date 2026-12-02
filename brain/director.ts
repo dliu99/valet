@@ -4,9 +4,9 @@ import type { ArmState, Frame } from "./arm.ts";
 import { topChoice, type Answer, type Answers, type DecisionRequest, type JsonObject, type Question } from "./decision.ts";
 import { makeRobot, SETTLE_MS, type ProgramDeps } from "./program.ts";
 import type { DecisionPlan } from "./record.ts";
-import type { CheckpointKind, Overseer } from "./overseer.ts";
+import type { CheckpointKind, Overseer, Verdict } from "./overseer.ts";
 import { applyPrompts, currentTexts, DEFAULT_CHOICE, type Prompts } from "./prompts.ts";
-import { factsOf, SKILLS, type Facts, type Scratch, type Skill, type SkillArgs, type SkillResult } from "./skills.ts";
+import { factsOf, GRASP, SKILLS, type Facts, type Scratch, type Skill, type SkillArgs, type SkillResult } from "./skills.ts";
 import { armFacts, levelValue, RECENT, UNSURE_HANDBACK, WRIST_CONVENTION, type Level } from "./words.ts";
 
 /** A goal for Jev to reach by choosing skills. `what` is the object the skills act on. */
@@ -119,10 +119,23 @@ export interface Situation {
 	facts: Facts;
 	recent: readonly GoalStep[];
 	view: string;
+	/** The planner's steps for this goal, when it gave a plan. */
+	plan?: string;
 }
 
-/** The skills whose preconditions hold on these facts: the only ones the chooser is offered. */
-export const readySkills = (skills: readonly Skill[], f: Facts) => skills.filter((k) => !k.ready || k.ready(f));
+/**
+ * The skills whose preconditions hold on these facts: the only ones the chooser is offered. Special-purpose skills
+ * (`planned`) are offered only when the planner's plan names them.
+ */
+export const readySkills = (skills: readonly Skill[], f: Facts, plan?: Scratch["plan"]) =>
+	skills.filter((k) => (!k.ready || k.ready(f)) && (!k.planned || Boolean(plan?.skills.includes(k.name))));
+
+/** The yes/no question the decider answers first at a checkpoint; Claude is asked only when the answer is unsure. */
+const CHECK_FIRST: Partial<Record<CheckpointKind, (g: Goal) => string>> = {
+	found: (g) => `Is there a ${g.what} in the picture?`,
+	gripped: (g) => `Is the ${g.what} held between the gripper's jaws, off the desk?`,
+	done: (g) => `Does the picture show this done: "${g.text}"?`,
+};
 
 /** One request to Jev: which skill next toward the goal (or done, or stuck), and for each skill with an amount, how much. */
 export function compileGoal(goal: Goal, skills: readonly Skill[], s: Situation, choice = DEFAULT_CHOICE): DecisionRequest {
@@ -132,6 +145,7 @@ export function compileGoal(goal: Goal, skills: readonly Skill[], s: Situation, 
 		...(goal.to ? { target: goal.to } : {}),
 		held: s.held ? s.held.what : "nothing",
 		...armFacts(s.arm),
+		...(s.plan ? { plan: s.plan } : {}),
 		facts: { ...s.facts },
 		recent_steps: s.recent.slice(-RECENT).map((step): JsonObject => {
 			const amount = amountText(skills.find((k) => k.name === step.skill), step.amount);
@@ -239,8 +253,12 @@ export async function runGoal(goal: Goal, deps: ProgramDeps, signal: AbortSignal
 			const frames = [...(decided ? [{ label: "the picture Jev chose its last step on", frame: decided }] : []), ...(now.frames.wrist ? [{ label: "the picture now", frame: now.frames.wrist }] : [])];
 			const recent = ran.slice(-RECENT).map((r) => ({ skill: r.skill, ...(r.amount !== undefined ? { amount: r.amount } : {}), ok: r.ok, result: r.why }));
 			const facts = factsOf(arm, scratch, goal.to);
-			const ready = readySkills(skills, facts).map((k) => k.name);
+			const ready = readySkills(skills, facts, scratch.plan).map((k) => k.name);
 			const v = await more.overseer.look({ kind, goal: goal.text, what: goal.what, ...(reason ? { reason } : {}), facts, recent, ready, frames });
+			if (!v) {
+				await record(n, { skill: `claude:${kind}`, p: 0, ok: false, why: "Claude gave no verdict, so the check did not run", ms: 0 });
+				return null;
+			}
 			const note: GoalStep = { skill: `claude:${kind}`, p: 1, ok: v.agree, why: `Claude ${v.agree ? "agrees" : "disagrees"}: ${v.why}`, ms: 0 };
 			ran.push(note);
 			await record(n, note);
@@ -250,6 +268,25 @@ export async function runGoal(goal: Goal, deps: ProgramDeps, signal: AbortSignal
 			return null;
 		}
 	};
+	/**
+	 * A checkpoint, decider first: its yes at GRASP.jev_sure_yes or more passes, its no at jev_sure_no or less refutes;
+	 * only between does Claude look. Without an overseer an unsure answer lets the step stand.
+	 */
+	const check = async (kind: CheckpointKind): Promise<Verdict | null> => {
+		const ask = CHECK_FIRST[kind];
+		if (!ask) return oversee(kind);
+		await settled();
+		const question = ask(goal);
+		const p = await makeRobot(`${id}.${n}.${kind}`, deps, signal, []).check(question);
+		if (p >= GRASP.jev_sure_yes || p <= GRASP.jev_sure_no) {
+			const agree = p >= GRASP.jev_sure_yes;
+			const note: GoalStep = { skill: `check:${kind}`, p, ok: agree, why: `the decision model answers ${agree ? "yes" : "no"} (p ${p}) to "${question}"`, ms: 0 };
+			ran.push(note);
+			await record(n, note);
+			return { agree, why: note.why };
+		}
+		return oversee(kind);
+	};
 	const end = async (exit: Exit, reason: string): Promise<GoalReport> => {
 		if (exit === "interrupted") await deps.arm.hold().catch(() => undefined);
 		return { exit, reason, steps };
@@ -257,7 +294,9 @@ export async function runGoal(goal: Goal, deps: ProgramDeps, signal: AbortSignal
 	let replans = 0;
 	/** Runs a skill, records it, and asks Claude at its checkpoint; returns a report when the goal ends on it. */
 	const runStep = async (skill: Skill, how: { amount?: number }, p: number, note: string): Promise<GoalReport | null> => {
-		const run = await runSkill(skill, { what: goal.what, ...(goal.to ? { to: goal.to } : {}), ...how, ...(more.overseer ? { oversee: (kind: "aligned" | "gripped") => oversee(kind) } : {}) }, scratch, deps, signal, `${id}.${n}`);
+		// Claude's line-up is asked straight (the skill asks the decider first itself); a grip check goes decider-first.
+		const ask = (kind: "aligned" | "gripped") => (kind === "aligned" ? oversee(kind) : check(kind));
+		const run = await runSkill(skill, { what: goal.what, ...(goal.to ? { to: goal.to } : {}), ...how, ...(more.overseer ? { oversee: ask } : {}) }, scratch, deps, signal, `${id}.${n}`);
 		movedAt = performance.now();
 		const same = run.result.ok ? 0 : ran.slice(-(REPEATS - 1)).filter((r) => r.skill === skill.name && !r.ok && r.why.startsWith(run.result.why)).length;
 		const step: GoalStep = { skill: skill.name, ...how, p, ok: run.result.ok, why: `${run.result.why}${note}`, ms: run.ms };
@@ -265,8 +304,14 @@ export async function runGoal(goal: Goal, deps: ProgramDeps, signal: AbortSignal
 		await record(n, step, run);
 		if (same >= REPEATS - 1) return handback("stuck", `${skill.name} failed the same way ${REPEATS} times in a row: ${run.result.why}`);
 		if (run.result.ok && skill.checkpoint && !run.result.claude_checked) {
-			const v = await oversee(skill.checkpoint.kind);
+			const v = await check(skill.checkpoint.kind);
 			if (v && !v.agree) skill.checkpoint.refute(scratch);
+		}
+		// Once the object is let go and the jaws are clear, the goal may be done: Jev did not choose done after a put-down
+		// and went on to grip the placed bottle again (run #990).
+		if (run.result.ok && scratch.set_down && !scratch.held && skill.name === "retreat") {
+			const v = await check("done");
+			if (v?.agree) return end("done", `the goal looks done after ${skill.name}: ${v.why}`);
 		}
 		return null;
 	};
@@ -279,6 +324,8 @@ export async function runGoal(goal: Goal, deps: ProgramDeps, signal: AbortSignal
 		if (!v?.next || replans >= MAX_REPLANS || signal.aborted) return end(exit, reason);
 		const skill = applyPrompts(skills, prompts()).find((k) => k.name === v.next!.skill);
 		const ready = skill && (!skill.ready || skill.ready(factsOf(await deps.arm.state(), scratch, goal.to)));
+		// A special-purpose skill Claude names joins the plan, so the decider may choose it again.
+		if (skill?.planned && scratch.plan && !scratch.plan.skills.includes(skill.name)) scratch.plan.skills.push(skill.name);
 		if (!skill || !ready) {
 			await record(n, { skill: `claude:next`, p: 0, ok: false, why: `Claude named ${v.next.skill}, which ${skill ? "cannot run now" : "is no skill"}`, ms: 0 });
 			return end(exit, reason);
@@ -314,6 +361,21 @@ export async function runGoal(goal: Goal, deps: ProgramDeps, signal: AbortSignal
 	} catch (e) {
 		return end("failed", `armd would not hold: ${(e as Error).message}`);
 	}
+	// One slow call up front: Claude plans the grasp and names the special-purpose skills the goal needs.
+	if (more.overseer && !scratch.plan) {
+		try {
+			const look = await deps.arm.frames(["wrist"]);
+			const plan = look.frames.wrist && (await more.overseer.plan({ goal: goal.text, what: goal.what, ...(goal.to ? { to: goal.to } : {}), frame: look.frames.wrist, skills: skills.map((k) => ({ name: k.name, says: k.says, planned: Boolean(k.planned) })) }));
+			if (plan) {
+				scratch.plan = { grasp: plan.grasp, skills: plan.skills.filter((name) => skills.some((k) => k.name === name && k.planned)), steps: plan.steps };
+				const note: GoalStep = { skill: "claude:plan", p: 1, ok: true, why: `grasp ${plan.grasp}; skills ${scratch.plan.skills.join(", ") || "none extra"}; ${plan.steps}`, ms: 0 };
+				ran.push(note);
+				await record(0, note);
+			}
+		} catch (e) {
+			await record(0, { skill: "claude:plan", p: 0, ok: false, why: `Claude could not plan: ${(e as Error).message}`, ms: 0 });
+		}
+	}
 	for (n = 1; n <= max; n++) {
 		if (signal.aborted) return end("interrupted", "stopped from outside");
 		let reading: GoalReading | undefined;
@@ -327,13 +389,13 @@ export async function runGoal(goal: Goal, deps: ProgramDeps, signal: AbortSignal
 			const recent = ran.slice(-RECENT);
 			const facts = factsOf(arm, scratch, goal.to);
 			const words = prompts();
-			const offered = applyPrompts(readySkills(skills, facts), words);
+			const offered = applyPrompts(readySkills(skills, facts, scratch.plan), words);
 			decided = look.frames.wrist;
 			if (offered.length === 1 && !offered[0]!.amount) {
 				reading = { choice: offered[0]!.name, p: 1, margin: 1, skill: offered[0]! };
 				only = true;
 			} else {
-				const req = compileGoal(goal, offered, { arm, frame: look.frames.wrist, held: scratch.held, facts, recent, view: deps.view }, currentTexts(skills, words).choice);
+				const req = compileGoal(goal, offered, { arm, frame: look.frames.wrist, held: scratch.held, facts, recent, view: deps.view, ...(scratch.plan ? { plan: scratch.plan.steps } : {}) }, currentTexts(skills, words).choice);
 				const ctx = { role: "step" as const, task: id, tick: n, facts: { arm, recent, framesMs } };
 				const split = deps.model.caps.askAmountAfterChoice;
 				let first: Answers = {};
@@ -365,7 +427,7 @@ export async function runGoal(goal: Goal, deps: ProgramDeps, signal: AbortSignal
 		if (!skill) {
 			await record(n, { skill: choice, p, ok: choice === "done", why: choice === "done" ? "Jev judged the goal accomplished" : "Jev judged the goal out of reach of these skills", ms: 0 });
 			if (choice === "done") {
-				const v = await oversee("done");
+				const v = await check("done");
 				if (v && !v.agree) continue;
 				return end("done", `Jev chose done (p ${p.toFixed(2)})${v ? "; Claude agreed" : ""}`);
 			}

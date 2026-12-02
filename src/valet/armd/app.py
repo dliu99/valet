@@ -124,6 +124,8 @@ class Armd:
         result = {"ok": outcome.ok, "before": before, "after": after, "ms": round((time.monotonic() - t0) * 1000.0)}
         if outcome.refused:
             result["refused"] = outcome.refused
+        if outcome.floor is not None:
+            result["floor"] = outcome.floor
         if outcome.stopped:
             result["stopped"] = outcome.stopped
         return result

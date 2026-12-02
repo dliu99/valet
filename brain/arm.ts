@@ -40,10 +40,17 @@ export type Motion =
 	| { kind: "grip"; to: "open" | "close"; pct?: number }
 	| { kind: "remember"; name: string };
 
+/** How low the jaw tips may come at a spot, for one tilt (armd's answer to a move it refused at the desk). */
+export interface Floor {
+	pitch_deg: number;
+	height_m: number;
+}
+
 export interface MotionResult {
 	ok: boolean;
 	refused?: string;
 	stopped?: string;
+	floor?: Floor[];
 	before: ArmState;
 	after: ArmState;
 	ms: number;

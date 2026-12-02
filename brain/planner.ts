@@ -143,14 +143,21 @@ async function decide(p: Planner, task: Task, frame: Frame, things: Thing[], hel
 		{ type: "text", text },
 		{ type: "image", data: frame.data_b64, mimeType: frame.mime },
 	];
-	const reply = await p.models.completeSimple(p.model, { systemPrompt: SYSTEM, messages: [{ role: "user", content, timestamp: Date.now() }] }, {
-		samplingParams: { response_format: { type: "json_schema", json_schema: { name: "action", strict: true, schema: SCHEMA } } },
-	});
-	if (reply.stopReason === "error" || reply.stopReason === "aborted") throw new Error(`planner: ${reply.errorMessage ?? reply.stopReason}`);
-	const said = reply.content.flatMap((c) => (c.type === "text" ? [c.text] : [])).join("");
-	const json = said.slice(said.indexOf("{"), said.lastIndexOf("}") + 1);
-	const a = JSON.parse(json) as { reason: string; action: string; n: number; what: string };
-	return { ...a, prompt: text, said };
+	// A thinking model may think (local servers that read chat_template_kwargs); if its thinking runs out the reply
+	// (Ornith once gave no answer at all), it is asked again with thinking off.
+	let said = "";
+	for (const think of [true, false]) {
+		const reply = await p.models.completeSimple(p.model, { systemPrompt: SYSTEM, messages: [{ role: "user", content, timestamp: Date.now() }] }, {
+			samplingParams: { max_tokens: 6000, chat_template_kwargs: { enable_thinking: think }, response_format: { type: "json_schema", json_schema: { name: "action", strict: true, schema: SCHEMA } } },
+		});
+		if (reply.stopReason === "error" || reply.stopReason === "aborted") throw new Error(`planner: ${reply.errorMessage ?? reply.stopReason}`);
+		said = reply.content.flatMap((c) => (c.type === "text" ? [c.text] : [])).join("");
+		try {
+			const a = JSON.parse(said.slice(said.indexOf("{"), said.lastIndexOf("}") + 1)) as { reason: string; action: string; n: number; what: string };
+			return { ...a, prompt: text, said };
+		} catch {}
+	}
+	throw new Error(`planner: no action in its reply: ${JSON.stringify(said.slice(0, 200))}`);
 }
 
 export async function runTask(task: Task, deps: ProgramDeps, signal: AbortSignal, planner: Planner): Promise<TaskReport> {

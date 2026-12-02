@@ -1,8 +1,13 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ArmState, Frame } from "./arm.ts";
+<<<<<<< HEAD
+import { topChoice, type Answers, type DecisionRequest, type JsonObject, type Question } from "./decision.ts";
+import { makeRobot, type ProgramDeps } from "./program.ts";
+=======
 import { topChoice, type Answer, type Answers, type DecisionRequest, type JsonObject, type Question } from "./decision.ts";
 import { makeRobot, SETTLE_MS, type ProgramDeps } from "./program.ts";
+>>>>>>> origin/main
 import type { DecisionPlan } from "./record.ts";
 import type { CheckpointKind, Overseer } from "./overseer.ts";
 import { applyPrompts, currentTexts, DEFAULT_CHOICE, type Prompts } from "./prompts.ts";
@@ -40,9 +45,17 @@ export interface GoalReport {
 }
 
 export const DEFAULT_STEPS = 24;
-/** With about ten skills on offer, a top choice this likely, and this far ahead of the next, is acted on. */
+/** With about ten skills on offer, a top choice this likely, and this far ahead of the next, is acted on (set for Jev's spread). */
 export const SKILL_SURE = 0.25;
 export const SKILL_MARGIN = 0.05;
+<<<<<<< HEAD
+/** A top choice runs only when at least `sure` likely and `margin` ahead of the next; otherwise nothing runs. */
+export interface Gate {
+	sure: number;
+	margin: number;
+}
+export const GATE: Gate = { sure: SKILL_SURE, margin: SKILL_MARGIN };
+=======
 
 /** When a decider's answer is acted on. Each decider has its own, fitted offline by `npm run calibrate`. */
 export interface Thresholds {
@@ -94,6 +107,7 @@ export function topOf(answer: Answer | undefined, weights?: Record<string, numbe
 
 /** The director acts on an answer this sure. */
 export const acts = (r: { p: number; margin: number }, t: Thresholds) => r.p >= t.sure && r.margin >= t.margin;
+>>>>>>> origin/main
 /** A skill that fails the same way this many times in a row ends the goal: choosing it again will not help. */
 export const REPEATS = 3;
 /** How many times a goal may go on at Claude's say-so after Jev stops. */
@@ -103,8 +117,10 @@ export const amountId = (skill: string) => `amount_${skill}`;
 
 const ENDS = {
 	done: "`goal` is accomplished.",
-	stuck: "`goal` cannot be accomplished with these skills from here.",
+	stuck: "Stop for good: something no skill can fix keeps `goal` from going on, such as the object being gone.",
 } as const;
+/** Without this, deciders read the offered skills as the whole toolset and choose stuck before the next skill is ready. */
+const READY_ONLY = "Only the skills that can run now are listed; the others come once these have run.";
 type End = keyof typeof ENDS;
 const isEnd = (choice: string): choice is End => choice in ENDS;
 
@@ -142,7 +158,7 @@ export function compileGoal(goal: Goal, skills: readonly Skill[], s: Situation, 
 	const questions: Record<string, Question> = {
 		[CHOICE_ID]: {
 			type: "choice",
-			instructions: choice,
+			instructions: `${choice} ${READY_ONLY}`,
 			criteria: { ...Object.fromEntries(skills.map((k) => [k.name, k.says])), ...ENDS },
 		},
 	};
@@ -205,14 +221,23 @@ export interface Helpers {
 	overseer?: Overseer;
 	/** The words the decider reads (runs/prompts.json, tuned offline by `npm run eval`). */
 	prompts?: () => Prompts;
+<<<<<<< HEAD
+	/** How sure a choice must be to run (default GATE); { sure: 0, margin: 0 } acts on the top choice. */
+	gate?: Gate;
+=======
 	/** When to act on the decider's answer (runs/calibration.json); today's constants when absent. */
 	thresholds?: Thresholds;
+>>>>>>> origin/main
 }
 
 export async function runGoal(goal: Goal, deps: ProgramDeps, signal: AbortSignal, all: readonly Skill[] = SKILLS, scratch: Scratch = {}, more: Helpers = {}): Promise<GoalReport> {
 	const skills = more.overseer ? all : all.filter((k) => !k.needsOverseer);
 	const prompts = more.prompts ?? (() => ({ texts: {}, history: [] }));
+<<<<<<< HEAD
+	const gate = more.gate ?? GATE;
+=======
 	const t = more.thresholds ?? DEFAULT_THRESHOLDS;
+>>>>>>> origin/main
 	const names = skills.map((k) => k.name);
 	const clash = names.find((n, i) => isEnd(n) || names.indexOf(n) !== i);
 	if (clash) throw new Error(`skill name ${clash} is taken (skills: ${names.join(", ")}; done and stuck are reserved)`);
@@ -234,7 +259,10 @@ export async function runGoal(goal: Goal, deps: ProgramDeps, signal: AbortSignal
 	const oversee = async (kind: CheckpointKind, reason?: string) => {
 		if (!more.overseer) return null;
 		try {
+<<<<<<< HEAD
+=======
 			await settled();
+>>>>>>> origin/main
 			const [arm, now] = await Promise.all([deps.arm.state(), deps.arm.frames(["wrist"])]);
 			const frames = [...(decided ? [{ label: "the picture Jev chose its last step on", frame: decided }] : []), ...(now.frames.wrist ? [{ label: "the picture now", frame: now.frames.wrist }] : [])];
 			const recent = ran.slice(-RECENT).map((r) => ({ skill: r.skill, ...(r.amount !== undefined ? { amount: r.amount } : {}), ok: r.ok, result: r.why }));
@@ -319,7 +347,10 @@ export async function runGoal(goal: Goal, deps: ProgramDeps, signal: AbortSignal
 		let reading: GoalReading | undefined;
 		let only = false;
 		try {
+<<<<<<< HEAD
+=======
 			await settled();
+>>>>>>> origin/main
 			const t0 = performance.now();
 			const [arm, look] = await Promise.all([deps.arm.state(), deps.arm.frames(["wrist"], deps.model.caps.maxSide)]);
 			const framesMs = Math.round(performance.now() - t0);
@@ -353,7 +384,11 @@ export async function runGoal(goal: Goal, deps: ProgramDeps, signal: AbortSignal
 		const { choice, p, skill, amount } = reading!;
 		const how = amount !== undefined ? { amount } : {};
 
+<<<<<<< HEAD
+		if (p < gate.sure || reading!.margin < gate.margin) {
+=======
 		if (!acts(reading!, t)) {
+>>>>>>> origin/main
 			await record(n, { skill: choice, ...how, p, ok: false, why: "unsure; ran nothing", ms: 0 });
 			if (++unsure >= t.unsure_handback) {
 				const r = await handback("unsure", `Jev was unsure ${unsure} steps in a row (last: ${choice} at p ${p.toFixed(2)})`);
@@ -363,7 +398,7 @@ export async function runGoal(goal: Goal, deps: ProgramDeps, signal: AbortSignal
 		}
 		unsure = 0;
 		if (!skill) {
-			await record(n, { skill: choice, p, ok: choice === "done", why: choice === "done" ? "Jev judged the goal accomplished" : "Jev judged the goal out of reach of these skills", ms: 0 });
+			await record(n, { skill: choice, p, ok: choice === "done", why: choice === "done" ? "Jev judged the goal accomplished" : "Jev judged the goal blocked for good", ms: 0 });
 			if (choice === "done") {
 				const v = await oversee("done");
 				if (v && !v.agree) continue;

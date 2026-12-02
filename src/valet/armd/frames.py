@@ -12,6 +12,8 @@ from PIL import Image
 
 STALE_AFTER_MS = 300.0
 FROZEN_AFTER_S = 1.0
+POST_MOTION_WAIT_S = 1.0
+POLL_S = 0.02
 JPEG_QUALITY = 90
 UPRIGHT_VERIFIED_AT_ROLL_DEG = -90.0
 UPRIGHT_VERIFIED_WITHIN_DEG = 10.0
@@ -99,9 +101,18 @@ def encode(cam: str, capture: Capture, now: float, max_side: int | None, wrist_r
     }
 
 
-def fresh_capture(cameras: Cameras, cam: str, wall: Callable[[], float] = time.time) -> tuple[Capture, float]:
-    capture = cameras.capture(cam)
-    now = wall()
+def fresh_capture(cameras: Cameras, cam: str, wall: Callable[[], float] = time.time, since: float | None = None) -> tuple[Capture, float]:
+    """The newest capture; given `since`, once one was taken at or after it, as an older one can show the arm before
+    its last move."""
+    deadline = max(since or 0.0, wall()) + POST_MOTION_WAIT_S
+    while True:
+        capture = cameras.capture(cam)
+        now = wall()
+        if since is None or capture.t_capture >= since:
+            break
+        if now > deadline:
+            raise NoFrame(f"none taken since the last motion ended (the newest is {(since - capture.t_capture) * 1000:.0f} ms older)")
+        time.sleep(POLL_S)
     age_ms = (now - capture.t_capture) * 1000.0
     if age_ms > STALE_AFTER_MS:
         raise NoFrame(f"stale {age_ms:.0f} ms")
@@ -109,11 +120,11 @@ def fresh_capture(cameras: Cameras, cam: str, wall: Callable[[], float] = time.t
 
 
 def fresh_frames(cameras: Cameras, cams: list[str], max_side: int | None, wrist_roll_deg: float,
-                 wall: Callable[[], float] = time.time) -> dict:
+                 wall: Callable[[], float] = time.time, since: float | None = None) -> dict:
     frames, missing = {}, {}
     for cam in cams:
         try:
-            capture, now = fresh_capture(cameras, cam, wall)
+            capture, now = fresh_capture(cameras, cam, wall, since)
         except NoFrame as e:
             missing[cam] = str(e)
             continue

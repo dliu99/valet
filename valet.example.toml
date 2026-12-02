@@ -8,18 +8,30 @@ robot_id = "valet_follower"             # the id you calibrated under (`lerobot-
 allow_motion = false                    # true lets /act move the arm; false answers 403
 table_z = 0.0                           # measured by touching the table
 speed_dps = 25
+min_jaw_height_m = 0.01                 # /act refuses a move that would take the jaw tips lower than this above table_z
+max_reach_m = 0.42                      # /act refuses a move that would take the jaw tips farther than this from the base
 
 [cameras]                               # files camfeed.py keeps fresh
 wrist = "runs/live/wrist.jpg"
 side = "runs/live/side.jpg"
 wrist_view = "on the gripper, looking along the jaws"
 side_view = "fixed, beside the table"
+lag_ms = 700                            # after a move, frames are served only once one was captured this long after it ended
 
-[servo]                                 # image-space servoing for `center`
-kx_deg = 80.0
-ky_m = 0.32
-window = { center_x = 0.47, center_y = 0.62, width = 0.08, height = 0.12 }
+<<<<<<< HEAD
+[decider]                               # who picks each move
+kind = "jev"                            # jev (TYPESAFE_API_KEY) | h2o | chat | gemini (GEMINI_API_KEY)
+base_url = ""                           # empty: the provider default; h2o: http://127.0.0.1:8741/v1
+# model = "jev-latest"                  # the System One model; h2o: h2o-lightning-4b; gemini: gemini-decision-1
+# box_model = "gemini-3.1-flash-lite"   # gemini: answers box questions (find_object's locate) via generateContent
+# chat = "anthropic/claude-opus-5-5"    # kind = "chat": any pi-ai chat model with images, as a benchmark
+# sure = 0.25                           # valet do runs a choice only this likely (set for Jev's spread) ...
+# margin = 0.05                         # ... and this far ahead of the next; 0 and 0 act on the top choice
 
+[planner]                               # who checks `valet do`'s checkpoints: any pi-ai chat model with images
+provider = "anthropic"                  # ANTHROPIC_API_KEY
+model = "claude-opus-5-5"
+=======
 [decider]                               # who picks each step: one line picks the model
 kind = "jev"                            # jev (TYPESAFE_API_KEY) | gemini (GEMINI_API_KEY) | h2o (local) | chat
 base_url = ""                           # empty: the default; h2o: http://127.0.0.1:8741/v1
@@ -35,6 +47,7 @@ model = "anthropic/claude-opus-5-5"     # ANTHROPIC_API_KEY; or google/..., loca
 
 [local]                                 # the OpenAI-compatible server behind local/<model>
 base_url = "http://127.0.0.1:11434/v1"  # Ollama
+>>>>>>> origin/main
 
 [ui]
 port = 8760

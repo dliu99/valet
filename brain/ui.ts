@@ -2,12 +2,20 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFil
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import { join } from "node:path";
 import type { ConversationId } from "@earendil-works/pi-durable";
+<<<<<<< HEAD
+import { armClient, type ArmState } from "./arm.ts";
+import { DECIDER_KINDS, type Config, type DeciderKind } from "./config.ts";
+import { makeDecider, type DecisionModel, type Exchange } from "./decision.ts";
+import { ctx, fileSink, recorded, recordedDecisions, Recorder, requestOf, RunDoc, RunIndex, runEntries, type Store } from "./record.ts";
+import { GATE } from "./director.ts";
+=======
 import { armClient, type ArmClient, type ArmState, type Motion } from "./arm.ts";
 import { DECIDER_KINDS, type Config, type DeciderKind } from "./config.ts";
 import type { ChatModels } from "./models.ts";
 import { makeDecider, type DecisionModel, type DecisionRequest, type Exchange, type ImageName } from "./decision.ts";
 import { ctx, fileSink, recorded, Recorder, RunDoc, RunIndex, runEntries, TickEntry, type Store, type TickData } from "./record.ts";
 import { readCalibration, SKILL_MARGIN, SKILL_SURE } from "./director.ts";
+>>>>>>> origin/main
 import { CLAIMS, ON_DISAGREE } from "./overseer.ts";
 import { CHOICE_TARGET, DEFAULT_CHOICE, readPromptsFile } from "./prompts.ts";
 import type { Skill } from "./skills.ts";
@@ -54,7 +62,11 @@ export async function serveUI(opts: UIOptions): Promise<Server> {
 				const file = join(store.framesDir, parts[1]!);
 				return existsSync(file) ? send(200, readFileSync(file), "image/jpeg", "max-age=31536000, immutable") : send(404, { error: "no such frame" });
 			}
+<<<<<<< HEAD
+			if (req.method === "GET" && url.pathname === "/api/config") return send(200, { deciders: DECIDER_KINDS, decider: config.decider.kind, armd: config.armdUrl, ...GATE, ...config.decider.gate, locateMin: LOCATE_MIN_CONFIDENCE, claims: CLAIMS, onDisagree: ON_DISAGREE });
+=======
 			if (req.method === "GET" && url.pathname === "/api/config") return send(200, { deciders: DECIDER_KINDS, decider: config.decider.kind, armd: config.armdUrl, sure: SKILL_SURE, margin: SKILL_MARGIN, calibration: calibrationNow(store.runsDir), claims: CLAIMS, onDisagree: ON_DISAGREE });
+>>>>>>> origin/main
 			if (req.method === "GET" && url.pathname === "/api/skills") return send(200, { ...(await library()), prompts: promptsNow(store.runsDir), defaults: { [CHOICE_TARGET]: DEFAULT_CHOICE } });
 			if (req.method === "GET" && url.pathname === "/api/live") {
 				const state = await live.state().catch((e: Error) => e);
@@ -98,6 +110,17 @@ export async function serveUI(opts: UIOptions): Promise<Server> {
 			}
 			if (req.method === "GET" && parts[0] === "api" && parts[1] === "runs" && parts[2]) return send(200, await runDetail(store, frames, Number(parts[2]) as ConversationId));
 			if (req.method === "POST" && url.pathname === "/api/reask") {
+<<<<<<< HEAD
+				const body = JSON.parse(await readBody(req)) as { run: number; entry: string; decider: DeciderKind };
+				if (!DECIDER_KINDS.includes(body.decider)) return send(400, { error: `decider: one of ${DECIDER_KINDS.join(", ")}` });
+				const model = await decider(body.decider);
+				const t = (await recordedDecisions(store, body.run as ConversationId)).find((x) => x.entry === String(body.entry));
+				if (!t) return send(404, { error: "no such decision" });
+				const box = { exchange: undefined as Exchange | undefined };
+				const t0 = performance.now();
+				const answers = await recorded(model, frames).decide(requestOf(t, frames), { role: "replay", task: t.task ?? "replay", tick: t.tick ?? 0, facts: { arm: t.arm as unknown as ArmState, recent: [] }, exchange: (e) => (box.exchange = e) });
+				return send(200, { decider: model.id, answers, ms: Math.round(performance.now() - t0), usage: box.exchange?.usage ?? null, wire: { request: frames.redact(box.exchange?.request), response: frames.redact(box.exchange?.response) } });
+=======
 				const body = JSON.parse(await readBody(req)) as { run: number; entry: string; state?: DecisionRequest["state"]; questions?: DecisionRequest["questions"]; decider: DeciderKind };
 				if (!DECIDER_KINDS.includes(body.decider)) return send(400, { error: `decider: one of ${DECIDER_KINDS.join(", ")}` });
 				const tick = await findTick(store, body.run as ConversationId, body.entry);
@@ -113,6 +136,7 @@ export async function serveUI(opts: UIOptions): Promise<Server> {
 				let exchange: Exchange | undefined;
 				const answers = await model.decide(request, { role: "replay", task: `reask:${body.run}:${tick.task}`, ...(tick.tick !== null ? { tick: tick.tick } : {}), exchange: (e) => (exchange = e) });
 				return send(200, { decider: model.id, answers, questions: request.questions, wire: { request: frames.redact(exchange?.request), response: frames.redact(exchange?.response) } });
+>>>>>>> origin/main
 			}
 			send(404, { error: "not found" });
 		} catch (e) {
@@ -318,11 +342,6 @@ async function runDetail(store: Store, frames: Recorder, id: ConversationId) {
 	if (!run) return { error: "no such run" };
 	const entries = (await runEntries(store, id)).map((e) => ({ id: String(e.id), kind: e.kind, data: e.data, model: e.model ? frames.redact(e.model) : undefined }));
 	return { id, run, entries };
-}
-
-async function findTick(store: Store, run: ConversationId, entry: string): Promise<TickData | undefined> {
-	const hit = (await runEntries(store, run)).find((e) => String(e.id) === entry && e.kind === TickEntry.kind);
-	return hit?.data as TickData | undefined;
 }
 
 function readBody(req: IncomingMessage): Promise<string> {

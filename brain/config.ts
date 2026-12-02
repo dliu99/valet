@@ -1,7 +1,12 @@
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { parse } from "smol-toml";
+import type { Gate } from "./director.ts";
 
+<<<<<<< HEAD
+export type DeciderKind = "jev" | "h2o" | "chat" | "gemini";
+export const DECIDER_KINDS: readonly DeciderKind[] = ["jev", "h2o", "chat", "gemini"];
+=======
 export type DeciderKind = "jev" | "gemini" | "h2o" | "chat";
 export const DECIDER_KINDS: readonly DeciderKind[] = ["jev", "gemini", "h2o", "chat"];
 
@@ -15,16 +20,23 @@ export const ATTENTION_MODES: readonly AttentionMode[] = ["", "one-way", "two-wa
 
 /** Ollama's OpenAI-compatible endpoint, where `local/<model>` names a model by default. */
 export const LOCAL_BASE_URL = "http://127.0.0.1:11434/v1";
+>>>>>>> origin/main
 
 export interface Config {
 	armdUrl: string;
 	viewpoints: { wrist: string; side: string };
+<<<<<<< HEAD
+	/** `gate` holds only what [decider] sets; the rest of the gate is the director's GATE. */
+	decider: { kind: DeciderKind; baseUrl: string; model: string; chat: string; boxModel: string; gate: Partial<Gate> };
+	planner: { provider: string; model: string };
+=======
 	/** chat: a provider/model; resolution: gemini's image detail; attentionMode: h2o's reading. */
 	decider: { kind: DeciderKind; baseUrl: string; model: string; chat: string; resolution: Resolution; attentionMode: AttentionMode };
 	/** The model that checks key states in `valet do`, as provider/model. */
 	overseer: string;
 	/** The OpenAI-compatible server behind the `local` provider. */
 	localBaseUrl: string;
+>>>>>>> origin/main
 	uiPort: number;
 	runsDir: string;
 }
@@ -32,9 +44,14 @@ export interface Config {
 export const DEFAULTS: Config = {
 	armdUrl: "http://127.0.0.1:8750",
 	viewpoints: { wrist: "on the gripper, looking along the jaws", side: "fixed, beside the table" },
+<<<<<<< HEAD
+	decider: { kind: "jev", baseUrl: "", model: "", chat: "anthropic/claude-opus-5-5", boxModel: "gemini-3.1-flash-lite", gate: {} },
+	planner: { provider: "anthropic", model: "claude-opus-5-5" },
+=======
 	decider: { kind: "jev", baseUrl: "", model: "", chat: "anthropic/claude-opus-5-5", resolution: "low", attentionMode: "two-way" },
 	overseer: "anthropic/claude-opus-5-5",
 	localBaseUrl: LOCAL_BASE_URL,
+>>>>>>> origin/main
 	uiPort: 8760,
 	runsDir: "runs",
 };
@@ -59,14 +76,25 @@ export function loadConfig(path?: string): Config {
 			baseUrl: t.decider?.base_url ?? d.decider.baseUrl,
 			model: t.decider?.model ?? d.decider.model,
 			chat: t.decider?.chat ?? d.decider.chat,
+<<<<<<< HEAD
+			boxModel: t.decider?.box_model ?? d.decider.boxModel,
+			gate: Object.fromEntries((["sure", "margin"] as const).filter((k) => t.decider?.[k] !== undefined).map((k) => [k, probability(`[decider] ${k}`, t.decider[k])])),
+=======
 			resolution,
 			attentionMode,
+>>>>>>> origin/main
 		},
 		overseer: t.overseer?.model ?? d.overseer,
 		localBaseUrl: t.local?.base_url ?? d.localBaseUrl,
 		uiPort: t.ui?.port ?? d.uiPort,
 		runsDir: d.runsDir,
 	};
+}
+
+export function probability(name: string, v: unknown): number {
+	const p = typeof v === "string" && v.trim() !== "" ? Number(v) : v;
+	if (typeof p !== "number" || !(p >= 0 && p <= 1)) throw new Error(`${name} must be a number from 0 to 1, got ${JSON.stringify(v)}`);
+	return p;
 }
 
 export function loadEnv(cwd = process.cwd()): string | undefined {

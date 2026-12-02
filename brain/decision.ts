@@ -21,6 +21,10 @@ export interface DecisionRequest {
 export interface Usage {
 	input: number;
 	output: number;
+	/** Thinking tokens, billed as output (Gemini's thoughtsTokenCount). */
+	thoughts?: number;
+	/** The exact model that answered. */
+	model?: string;
 }
 
 export interface Exchange {
@@ -30,7 +34,11 @@ export interface Exchange {
 }
 
 export interface DecideCtx {
+<<<<<<< HEAD
+	/** step: a skill choice toward a goal (brain/director.ts); ask: a look inside a skill; replay: a re-ask of a recorded decision. */
+=======
 	/** step: a skill choice toward a goal (brain/director.ts); ask: a look inside a skill; replay: a re-ask or an eval. */
+>>>>>>> origin/main
 	role: "step" | "ask" | "replay";
 	task?: string;
 	tick?: number;
@@ -90,8 +98,13 @@ export async function makeDecider(kind: DeciderKind, deps: DeciderDeps): Promise
 		});
 	}
 	if (kind === "gemini") {
+<<<<<<< HEAD
+		const { gemini, GEMINI_DECISION_MODEL } = await import("./deciders/gemini.ts");
+		return gemini({ apiKey: requireKey("GEMINI_API_KEY", "--decider gemini"), model: config.decider.model || GEMINI_DECISION_MODEL, boxModel: config.decider.boxModel, baseUrl: config.decider.baseUrl });
+=======
 		const { geminiDecider } = await import("./deciders/gemini.ts");
 		return geminiDecider({ apiKey: requireKey("GEMINI_API_KEY", "--decider gemini"), model: config.decider.model || "gemini-decision-1", resolution: config.decider.resolution, url: config.decider.baseUrl });
+>>>>>>> origin/main
 	}
 	const { chatDecider } = await import("./deciders/chat.ts");
 	if (!deps.chat) throw new Error("the chat decider needs pi-ai chat models");

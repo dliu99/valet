@@ -14,7 +14,10 @@ class Settings:
     allow_motion: bool = False
     table_z: float = 0.0
     speed_dps: float = 60.0
+    min_jaw_height_m: float = 0.01
+    max_reach_m: float = 0.42
     cameras: dict[str, Path] = field(default_factory=lambda: {"wrist": Path("runs/live/wrist.jpg"), "side": Path("runs/live/side.jpg")})
+    camera_lag_s: float = 0.7
 
     @property
     def listen(self) -> tuple[str, int]:
@@ -27,6 +30,8 @@ def load(path: Path | None) -> Settings:
         return Settings()
     doc = tomllib.loads(Path(path).read_text())
     armd = doc.get("armd", {})
-    known = {k: armd[k] for k in ("url", "port", "robot_id", "allow_motion", "table_z", "speed_dps") if k in armd}
-    cams = {cam: Path(p) for cam, p in doc.get("cameras", {}).items() if cam in ("wrist", "side")}
-    return Settings(**known, **({"cameras": cams} if cams else {}))
+    known = {k: armd[k] for k in ("url", "port", "robot_id", "allow_motion", "table_z", "speed_dps", "min_jaw_height_m", "max_reach_m") if k in armd}
+    cameras = doc.get("cameras", {})
+    cams = {cam: Path(p) for cam, p in cameras.items() if cam in ("wrist", "side")}
+    lag = {"camera_lag_s": cameras["lag_ms"] / 1000.0} if "lag_ms" in cameras else {}
+    return Settings(**known, **({"cameras": cams} if cams else {}), **lag)

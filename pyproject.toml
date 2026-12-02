@@ -4,7 +4,7 @@ version = "0.2.0"
 description = "armd, the SO-101 arm server for valet: Jev drives the arm, Claude plans."
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
-# LeRobot (with placo) drives the real arm. It is installed by hand from a checkout and imported
+# LeRobot's Feetech bus drives the real arm. It is installed by hand from a checkout and imported
 # only on the hardware path; `uv sync` and plain `uv run` uninstall it, so use `--no-sync`.
 dependencies = [
     "numpy>=2",

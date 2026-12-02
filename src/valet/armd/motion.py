@@ -24,6 +24,8 @@ EMPTY_AT_OR_BELOW_PCT = 4.0
 JAMMED_IF_CLOSED_LESS_THAN_PCT = 5.0
 GRIP_MOVED_SINCE_PCT = 6.0
 DROPPED_IF_CLOSED_FURTHER_PCT = 1.5
+# Moving in joint space, the jaws can arc a little past the straight line between two in-bounds points.
+PATH_SLACK_M = 0.003
 LAST_GRASP_POSE = "last_grasp"
 DELTA_FIELDS = ("pan_deg", "reach_m", "height_m", "pitch_deg", "roll_deg")
 TELEOP_TIP_AXES = ("side", "reach", "height")
@@ -61,9 +63,12 @@ def _number(motion: dict, key: str) -> float:
 
 
 class Mover:
-    def __init__(self, guard: Guard, kin: Kinematics, poses: PoseBook, max_speed_dps: float, table_z: float = 0.0):
+    def __init__(self, guard: Guard, kin: Kinematics, poses: PoseBook, max_speed_dps: float, table_z: float = 0.0,
+                 min_jaw_height_m: float = 0.01, max_reach_m: float = 0.42):
         self.guard = guard
         self.table_z = table_z
+        self.floor_z = table_z + min_jaw_height_m
+        self.max_reach_m = max_reach_m
         self.kin = kin
         self.poses = poses
         self.max_speed_dps = max_speed_dps
@@ -208,6 +213,7 @@ class Mover:
         biggest = float(np.max(np.abs(target - start)[:ARM_JOINTS]))
         n = max(1, math.ceil(EASED_PEAK_OVER_MEAN_SPEED * biggest / speed / self.guard.tick_s))
         path = [start + (target - start) * _smoothstep(k / n) for k in range(1, n + 1)]
+        self._refuse_out_of_bounds(start, path)
         followed = self.guard.follow(path, stop_on_lag=stop_on_contact)
         return Outcome(followed.stopped is None, stopped=followed.stopped)
 
@@ -257,6 +263,26 @@ class Mover:
 
     def forget_grip(self) -> None:
         self._grip = None
+
+    def _refuse_out_of_bounds(self, start: np.ndarray, path: list[np.ndarray]) -> None:
+        """Refuses, before anything moves, a path that takes the jaws below the floor or past the reach limit.
+        Refused rather than clamped: a clamped move ends somewhere the caller did not ask for and goes on planning
+        from. A path that starts out of bounds may still head back in, as long as it goes no further out."""
+        here, end = self.kin.pose(start), self.kin.pose(path[-1])
+        z0, z1 = float(here.xyz[2]), float(end.xyz[2])
+        if z1 < self.floor_z and z1 < z0:
+            raise ArmdError(422, "out_of_bounds", f"the jaws would end {self._above(z1)} above the table, below the {self._above(self.floor_z)} floor; nothing moved")
+        if end.reach_m > self.max_reach_m and end.reach_m > here.reach_m:
+            raise ArmdError(422, "out_of_bounds", f"the jaws would end {end.reach_m * 100:.1f} cm from the base, past the {self.max_reach_m * 100:.0f} cm limit; nothing moved")
+        lowest, farthest = min(self.floor_z, z0, z1) - PATH_SLACK_M, max(self.max_reach_m, here.reach_m, end.reach_m) + PATH_SLACK_M
+        for q in path:
+            p = self.kin.pose(q)
+            if p.xyz[2] < lowest or p.reach_m > farthest:
+                where = f"{self._above(float(p.xyz[2]))} above the table" if p.xyz[2] < lowest else f"{p.reach_m * 100:.1f} cm from the base"
+                raise ArmdError(422, "out_of_bounds", f"on the way the jaws would pass {where}, out of bounds; nothing moved")
+
+    def _above(self, z: float) -> str:
+        return f"{(z - self.table_z) * 100:.1f} cm"
 
     def _engaged_goal(self) -> np.ndarray:
         """The goal armd last commanded; with the arm limp or armd just started, torque goes on where the arm is."""

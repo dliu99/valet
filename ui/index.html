@@ -40,8 +40,7 @@ main { padding: 20px 24px 80px; min-width: 0; }
 .track { position: relative; height: 24px; background: var(--code); border-radius: 6px; overflow: hidden; }
 .blk { position: absolute; top: 3px; bottom: 3px; min-width: 3px; border-radius: 3px; cursor: pointer; background: var(--accent); opacity: .85; font-size: 10px; color: #fff; overflow: hidden; white-space: nowrap; padding: 0 3px; line-height: 18px; }
 .blk:hover, .blk.on { opacity: 1; outline: 2px solid var(--ink); }
-.blk.wait { background: var(--unsure); } .blk.done { background: var(--yes); } .blk.stuck, .blk.err { background: var(--no); }
-.blk.stage { background: #7a6fbf; } .blk.planner { background: #3f8f8a; } .blk.ask { background: #8b8b8b; }
+.blk.done { background: var(--yes); } .blk.stuck, .blk.err { background: var(--no); } .blk.ask { background: #8b8b8b; }
 .axis { display: flex; justify-content: space-between; color: var(--muted); font: 11px var(--mono); margin-left: 70px; }
 .cols { display: grid; grid-template-columns: minmax(260px, 460px) 1fr; gap: 16px; }
 .frame { position: relative; margin-bottom: 8px; }
@@ -66,7 +65,6 @@ pre { background: var(--code); padding: 8px 10px; border-radius: 6px; overflow: 
 .diff { font: 12px/1.4 var(--mono); background: var(--code); border-radius: 6px; padding: 6px 0; overflow: auto; max-height: 420px; }
 .diff div { padding: 0 10px; white-space: pre-wrap; }
 .diff .add { background: rgba(44, 138, 75, .18); } .diff .del { background: rgba(194, 65, 45, .18); text-decoration: line-through; opacity: .8; }
-textarea { width: 100%; min-height: 220px; font: 12px/1.4 var(--mono); background: var(--code); color: var(--ink); border: 1px solid var(--line); border-radius: 6px; padding: 8px; }
 button, select { font: inherit; padding: 4px 12px; border-radius: 7px; border: 1px solid var(--line); background: var(--code); color: var(--ink); cursor: pointer; }
 button:hover { border-color: var(--accent); }
 .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 6px 0; }
@@ -326,8 +324,9 @@ async function refreshRun() {
   if (fresh) render();
 }
 
+// Entries of kinds this page does not know (the sim bench's valet.truth, say) are kept in d.entries and not drawn.
 function digest(d) {
-  const ticks = [], motions = {}, moves = [], llm = [], turns = [], steps = [];
+  const ticks = [], moves = [], steps = [];
   let arm = null, armFrom = null, frame = null, frameFrom = null;
   for (const e of d.entries) {
     if (e.kind === "valet.tick") {
@@ -337,19 +336,17 @@ function digest(d) {
       if (t.frames?.[0]) { frame = t.frames[0]; frameFrom = lookName(t); }
     } else if (e.kind === "valet.step") steps.push(e.data);
     else if (e.kind === "valet.motion") {
-      (motions[e.data.task + "#" + e.data.tick] ??= []).push(e.data);
       moves.push(e.data);
       if (e.data.result?.after) { arm = e.data.result.after; armFrom = `after a move in step ${stepOfTask(e.data.task) ?? e.data.task}`; }
     }
-    else if (e.kind === "valet.llm_request") llm.push({ entry: e.id, ...e.data });
-    else if (e.model) turns.push(e);
   }
-  return { ...d, ticks, motions, llm, turns, steps, goal: goalItems(d, ticks, moves), latest: { arm, armFrom, frame, frameFrom } };
+  return { ...d, ticks, steps, goal: goalItems(d, ticks, moves), latest: { arm, armFrom, frame, frameFrom } };
 }
 
 // "do.4" is the inside of step 4 of goal "do".
 const stepOfTask = (task) => /\.(\d+)(\.|$)/.exec(task ?? "")?.[1];
 const lookName = (t) => (t.role === "step" ? `step ${t.tick}` : t.role === "ask" ? `a look in step ${stepOfTask(t.task) ?? t.task}` : `${t.role} ${t.task}#${t.tick ?? "-"}`);
+const usageText = (u) => (u ? `${u.input} in · ${u.output} out${u.thoughts ? ` · ${u.thoughts} thinking` : ""}` : "–");
 const isStep = (x) => x.type === "step";
 
 /** The message brain/overseer.ts sends Claude at a checkpoint: JSON text naming the checkpoint, then the pictures. */
@@ -420,12 +417,12 @@ function render() {
     h("div", { class: "head" },
       h("h2", {}, run.goal || "(no goal)", " ", h("span", { class: "pill " + run.status }, run.status)),
       h("div", { class: "meta" },
-        h("span", {}, run.kind, " #", detail.id), h("span", {}, "planner ", h("code", {}, run.planner)), h("span", {}, "decider ", h("code", {}, run.decider)),
+        h("span", {}, run.kind, " #", detail.id), h("span", {}, "decider ", h("code", {}, run.decider)),
         h("span", {}, when(run.startedAt)), run.endedAt ? h("span", {}, Math.round((run.endedAt - run.startedAt) / 1000), " s") : null,
-        h("span", {}, detail.ticks.length, " decisions · ", detail.steps.length, " skill steps · ", (run.programs || []).length, " programs · ", detail.llm.length || detail.turns.filter((t) => t.kind === "pi.assistant").length, " planner turns")),
+        h("span", {}, detail.ticks.length, " decisions · ", detail.steps.length, " skill steps")),
       run.summary ? h("p", {}, run.summary) : null),
-    h("div", { class: "tabs" }, ["timeline", "steps & programs"].map((t) => h("button", { class: tab === t ? "on" : "", onclick: () => { tab = t; render(); } }, t))),
-    tab === "timeline" ? timeline() : tasksView(),
+    h("div", { class: "tabs" }, ["timeline", "steps"].map((t) => h("button", { class: tab === t ? "on" : "", onclick: () => { tab = t; render(); } }, t))),
+    tab === "timeline" ? timeline() : detail.steps.length ? h("div", {}, detail.steps.map(stepView)) : h("div", { class: "card empty" }, "No skill steps in this run."),
     h("div", { id: "focus" }, tab === "timeline" ? focusView() : null));
 }
 
@@ -582,12 +579,18 @@ const choiceOf = (s) => s.result?.skill ?? s.tick?.reading?.action ?? "?";
 const amountOf = (s) => (s.result ? (s.result.amount == null ? null : `${s.result.amount} ${s.result.unit === "deg" ? "°" : s.result.unit}`) : s.tick?.step);
 const choiceText = (s) => [choiceOf(s), amountOf(s)].filter(Boolean).join(" ");
 const pOf = (s) => s.result?.p ?? s.tick?.reading?.p;
+/** The gate this run acted at; runs from before it was recorded used the defaults. */
+const runGate = () => detail?.run?.gate ?? config;
 
 function outcome(s) {
   if (s.tick?.error) return { cls: "bad", word: "error", text: `the decision failed: ${s.tick.error}` };
   const r = s.result;
   if (!r) return detail.run.status === "running" ? { cls: "running", word: "running", text: `running ${choiceText(s)}…` } : { cls: "bad", word: "no result", text: "no result was recorded for this step" };
+<<<<<<< HEAD
+  if (UNSURE_WHY.test(r.why)) return { cls: "unsure", word: "unsure", text: `Jev was unsure (p ${fx(r.p)}: below ${runGate().sure}, or under ${runGate().margin} ahead of the next choice): nothing ran` };
+=======
   if (UNSURE_WHY.test(r.why)) return { cls: "unsure", word: "unsure", text: `Jev was unsure (p ${fx(r.p)}: below ${bar().sure}, or under ${bar().margin} ahead of the next choice): nothing ran` };
+>>>>>>> origin/main
   if (r.skill === "done") return { cls: "ok", word: "done", text: r.why };
   if (r.skill === "stuck") return { cls: "bad", word: "stuck", text: r.why };
   return r.ok ? { cls: "ok", word: "ok", text: r.why } : { cls: "bad", word: "failed", text: r.why };
@@ -665,10 +668,11 @@ function stepDetail(s, items) {
         factsView(t.state?.facts, prev?.tick.state?.facts),
         h("h4", {}, "Arm, as Jev was told"),
         t.state?.arm ? factsView(t.state.arm) : h("div", { class: "m" }, "–"),
-        h("div", { class: "kv", style: "margin-top:8px" }, h("b", {}, "held"), h("span", {}, String(t.state?.held ?? "–")), h("b", {}, "usage"), h("span", {}, t.usage ? `${t.usage.input} in · ${t.usage.output} out` : "–")),
+        h("div", { class: "kv", style: "margin-top:8px" }, h("b", {}, "held"), h("span", {}, String(t.state?.held ?? "–")), h("b", {}, "usage"), h("span", {}, usageText(t.usage))),
         fold("everything Jev was sent as state (recent_steps, camera, …)", t.state, `state:${detail.id}:${s.n}`),
         fold("wire request (images as frame hashes)", t.wire?.request, `wireq:${detail.id}:${s.n}`),
-        fold("wire response", t.wire?.response, `wirer:${detail.id}:${s.n}`)) : h("div", {})));
+        fold("wire response", t.wire?.response, `wirer:${detail.id}:${s.n}`),
+        reaskView(t)) : h("div", {})));
 }
 
 function checkDetail(c, items) {
@@ -754,10 +758,17 @@ function choiceView(t, chosen) {
       const est = aq && aa?.type === "score" ? levelAt(aq.criteria, aa.score) : null;
       return h("div", { class: `opt${row.name === chosen ? " chosen" : ""}${ENDS.has(row.name) ? " end" : ""}` },
         h("div", { class: "opt-top" }, h("code", {}, row.name), rewriteTag(rewriteOf(row.name, row.says)), est ? h("span", { class: "opt-amt", title: `amount score ${fx(aa.score)}` }, "about ", est) : null, h("span", { class: "opt-p" }, fx(row.p))),
+<<<<<<< HEAD
+        h("div", { class: "opt-bar" }, h("i", { style: `width:${row.p * 100}%` }), h("s", { style: `left:${runGate().sure * 100}%` })),
+        h("div", { class: "says" }, row.says));
+    })),
+    h("div", { class: "legend" }, a ? `confidence ${fx(a.confidence)} · ` : "no answer · ", "the", h("s"), `mark is ${runGate().sure}: below it, or under ${runGate().margin} ahead of the next choice, Jev is unsure and nothing runs`),
+=======
         h("div", { class: "opt-bar" }, h("i", { style: `width:${row.p * 100}%` }), h("s", { style: `left:${bar().sure * 100}%` })),
         h("div", { class: "says" }, row.says));
     })),
     h("div", { class: "legend" }, a ? `confidence ${fx(a.confidence)} · ` : "no answer · ", "the", h("s"), `mark is ${bar().sure}: below it, or under ${bar().margin} ahead of the next choice, Jev is unsure and nothing runs`),
+>>>>>>> origin/main
     notOffered.length ? h("p", { class: "not-offered" }, "Not offered at this step (precondition false): ", notOffered.flatMap((k, j) => [j ? ", " : "", h("code", { title: k.ready ?? "" }, k.name)])) : null);
 }
 
@@ -884,59 +895,32 @@ document.addEventListener("keydown", (e) => {
 
 document.addEventListener("visibilitychange", () => { if (!document.hidden) pollLive(); });
 
-// ---- Any run: the timeline of decisions, planner turns and programs ----
-
-function plannerMarks() {
-  if (detail.llm.length) return detail.llm.map((r, i) => ({ key: "llm:" + r.entry, t: r.t, label: "request " + (i + 1) }));
-  return detail.turns.filter((e) => e.kind === "pi.assistant").map((e) => {
-    const m = e.model[0]; const calls = (m.content || []).filter((c) => c.type === "toolCall").map((c) => c.name);
-    return { key: "turn:" + e.id, t: m.timestamp, label: calls.join(", ") || "answer" };
-  });
-}
-
-function taskSpans() {
-  const spans = [];
-  for (const t of detail.ticks.filter(isMain)) {
-    const last = spans.at(-1);
-    if (last && last.task === t.task) { last.t1 = t.t + (t.ms?.model || 0); last.n++; }
-    else spans.push({ task: t.task, t0: t.t, t1: t.t + (t.ms?.model || 0), n: 1 });
-  }
-  return spans;
-}
-
-// A tick (a raw move) or a step (a skill choice toward a goal); everything else is a look inside a program or skill.
-const isMain = (t) => t.role === "tick" || t.role === "step";
+// ---- Any run: the timeline of its decisions (skill choices, and the looks skills asked for) ----
 
 function timeline() {
-  const marks = plannerMarks(), spans = taskSpans(), ticks = detail.ticks;
-  const times = [...marks.map((m) => m.t), ...ticks.map((t) => t.t), ...ticks.map((t) => t.t + (t.ms?.model || 0))].filter(Boolean);
+  const ticks = detail.ticks;
+  const times = [...ticks.map((t) => t.t), ...ticks.map((t) => t.t + (t.ms?.model || 0))].filter(Boolean);
   if (!times.length) return h("div", { class: "card empty" }, "Nothing recorded yet.");
   const t0 = Math.min(...times), t1 = Math.max(...times) + 300;
   const x = (t) => ((t - t0) / (t1 - t0)) * 100 + "%";
   const w = (a, b) => Math.max(0.15, ((b - a) / (t1 - t0)) * 100) + "%";
   const on = (k) => (focus && focus.key === k ? " on" : "");
-  const pick = (kind, key) => () => { focus = { kind, key }; render(); };
+  const pick = (key) => () => { focus = { key }; render(); };
   return h("div", { class: "card" },
     h("div", { class: "lanes" },
-      h("div", { class: "lane" }, h("b", {}, "planner"), h("div", { class: "track" },
-        marks.map((m) => h("div", { class: "blk planner" + on(m.key), style: `left:${x(m.t)};width:${w(m.t, m.t + 400)}`, title: m.label, onclick: pick("planner", m.key) })))),
-      h("div", { class: "lane" }, h("b", {}, "goals"), h("div", { class: "track" },
-        spans.map((s) => h("div", { class: "blk stage" + on("task:" + s.task), style: `left:${x(s.t0)};width:${w(s.t0, s.t1)}`, title: `${taskById(s.task)?.goal ?? s.task}: ${s.n} ticks`, onclick: pick("task", "task:" + s.task) }, s.task)))),
-      h("div", { class: "lane" }, h("b", {}, "ticks"), h("div", { class: "track" },
+      h("div", { class: "lane" }, h("b", {}, "decisions"), h("div", { class: "track" },
         ticks.map((t) => {
           const action = t.reading?.action;
-          const cls = t.error ? "err" : !isMain(t) ? "ask" : action === "wait" ? "wait" : action === "done" ? "done" : action === "stuck" ? "stuck" : "";
+          const cls = t.error ? "err" : t.role === "ask" ? "ask" : action === "done" ? "done" : action === "stuck" ? "stuck" : "";
           return h("div", { class: "blk " + cls + on("tick:" + t.entry), style: `left:${x(t.t)};width:${w(t.t, t.t + (t.ms?.model || 50))}`,
-            title: `${t.role} ${t.task}#${t.tick ?? "-"}: ${t.error ?? action}`, onclick: pick("tick", "tick:" + t.entry) });
+            title: `${t.role} ${t.task}#${t.tick ?? "-"}: ${t.error ?? action ?? Object.keys(t.questions ?? {}).join(", ")}`, onclick: pick("tick:" + t.entry) });
         })))),
     h("div", { class: "axis" }, h("span", {}, "0 s"), h("span", {}, ((t1 - t0) / 1000).toFixed(1), " s")));
 }
 
 function focusView() {
-  if (!focus) return h("div", { class: "empty" }, "Click a tick, a goal or a planner turn.");
-  if (focus.kind === "tick") return tickView(detail.ticks.find((t) => "tick:" + t.entry === focus.key));
-  if (focus.kind === "task") return taskView(taskById(focus.key.slice(5)));
-  return plannerView(focus.key);
+  if (!focus) return h("div", { class: "empty" }, "Click a decision.");
+  return tickView(detail.ticks.find((t) => "tick:" + t.entry === focus.key));
 }
 
 function frameView(ref) {
@@ -968,10 +952,7 @@ function poseLine(s) {
 }
 
 function tickView(t) {
-  if (!t) return h("div", { class: "empty" }, "That tick is gone.");
-  const motions = detail.motions[t.task + "#" + t.tick] || [];
-  const moved = motions.find((m) => m.motion?.kind !== "remember");
-  const r = moved?.result;
+  if (!t) return h("div", { class: "empty" }, "That decision is gone.");
   return h("div", { class: "card" },
     h("h3", {}, `${t.role} ${t.task}#${t.tick ?? "-"}`, h("span", { class: "m" }, t.decider, " · ", when(t.t)),
       t.reading ? h("span", { class: "pill" }, `${t.reading.action}${t.step ? ` ${t.step}` : ""} · p ${fx(t.reading.p)}`) : null,
@@ -981,29 +962,48 @@ function tickView(t) {
       h("div", {},
         answersView(t.questions, t.answers),
         h("div", { class: "kv", style: "margin-top:10px" },
-          h("b", {}, "motion"), t.motion ? JSON.stringify(t.motion) : "none",
-          h("b", {}, "result"), moved ? (moved.error ? moved.error : r?.ok ? "moved" : r?.stopped ? "stopped: " + r.stopped : "refused: " + (r?.refused ?? "?")) : "–",
-          h("b", {}, "before"), poseLine(r?.before ?? t.arm),
-          h("b", {}, "reached"), poseLine(r?.after),
-          h("b", {}, "latency"), `frames ${t.ms?.frames ?? "–"} ms · model ${t.ms?.model} ms · motion ${moved ? moved.ms + " ms" : "–"}`,
-          h("b", {}, "usage"), t.usage ? `${t.usage.input} in · ${t.usage.output} out` : "–"),
-        motions.filter((m) => m.motion?.kind === "remember").map((m) => h("div", { class: "meta" }, `remembered pose ${m.motion.name}`)),
+          h("b", {}, "arm"), poseLine(t.arm),
+          h("b", {}, "latency"), `frames ${t.ms?.frames ?? "–"} ms · model ${t.ms?.model} ms`,
+          h("b", {}, "usage"), usageText(t.usage)),
         t.role === "step" ? detail.steps.filter((s) => s.task === t.task && s.step === t.tick).map(stepView) : null,
+<<<<<<< HEAD
+        fold("state as sent", t.state), fold("recent outcomes", t.recent), fold("wire request (images as frame hashes)", t.wire?.request), fold("wire response", t.wire?.response),
+        reaskView(t))));
+=======
         fold("state as sent", t.state), fold("recent outcomes", t.recent), fold("wire request (images as frame hashes)", t.wire?.request), fold("wire response", t.wire?.response))),
     reaskView(t));
 }
 
 function taskById(id) {
   return (detail.run.tasks || []).find((t) => t.id === id);
+>>>>>>> origin/main
 }
 
+/** Sends a recorded decision again, verbatim (the same state, questions and frames), to any decider; nothing moves. */
 function reaskView(t) {
+<<<<<<< HEAD
+  if (!t?.answers) return null;
+=======
   if (!t.answers) return null;
   const area = h("textarea", { spellcheck: "false", rows: 16 }, JSON.stringify({ state: t.state, questions: t.questions }, null, 2));
+>>>>>>> origin/main
   const pick = h("select", {}, config.deciders.map((d) => h("option", { value: d, selected: d === config.decider ? "" : null }, d)));
   const out = h("div");
   const go = async () => {
     out.replaceChildren(h("div", { class: "meta" }, "asking…"));
+<<<<<<< HEAD
+    const res = await fetch("/api/reask", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ run: detail.id, entry: t.entry, decider: pick.value }) }).then((r) => r.json()).catch((e) => ({ error: e.message }));
+    if (res.error) { out.replaceChildren(h("div", { class: "err" }, res.error)); return; }
+    const top = (a) => (a?.type === "choice" ? a.choice : null);
+    const was = top(t.answers.skill), now = top(res.answers.skill);
+    out.replaceChildren(
+      h("h4", {}, `Re-asked on ${res.decider}`, h("span", { class: "m" }, ` · ${res.ms} ms · ${usageText(res.usage)}`, was ? ` · was ${was}, now ${now}${was === now ? " (same)" : " (changed)"}` : "")),
+      answersView(t.questions, res.answers),
+      fold("wire request (images as frame hashes)", res.wire.request), fold("wire response", res.wire.response));
+  };
+  return h("details", { style: "margin-top:12px" }, h("summary", {}, "Re-ask this decision: the same pictures and words, any decider, no motion"),
+    h("div", { class: "row" }, "decider ", pick, " ", h("button", { onclick: go }, "Re-ask")), out);
+=======
     let edited;
     try { edited = JSON.parse(area.value); } catch (e) { out.replaceChildren(h("div", { class: "err" }, "not JSON: " + e.message)); return; }
     const res = await fetch("/api/reask", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ run: detail.id, entry: t.entry, state: edited.state, questions: edited.questions, decider: pick.value }) }).then((r) => r.json());
@@ -1038,6 +1038,7 @@ function plannerView(key) {
 function reply(t) {
   const next = detail.turns.find((e) => e.kind === "pi.assistant" && e.model[0].timestamp >= t);
   return next ? h("div", {}, h("div", { class: "meta" }, "its answer:"), message(next.model[0])) : null;
+>>>>>>> origin/main
 }
 
 function message(m) {
@@ -1067,12 +1068,15 @@ function findSha(v) {
   return null;
 }
 
+<<<<<<< HEAD
+=======
 function tasksView() {
   const programs = detail.run.programs || [];
   if (!(detail.run.tasks || []).length && !programs.length && !detail.steps.length) return h("div", { class: "card empty" }, "No skill steps, programs or goals in this run.");
   return h("div", {}, detail.steps.map(stepView), programs.map(programView), (detail.run.tasks || []).map(taskView));
 }
 
+>>>>>>> origin/main
 function stepView(s) {
   return h("div", { class: "card" },
     h("h3", {}, `step ${s.task}#${s.step}`, h("span", { class: "pill " + (s.ok ? "done" : "failed") }, `${s.skill}${s.amount == null ? "" : ` ${s.amount} ${s.unit}`}`),
@@ -1081,17 +1085,6 @@ function stepView(s) {
     s.log?.length ? h("pre", {}, s.log.join("\n")) : null,
     h("div", { class: "kv" }, h("b", {}, "held after"), s.held ? JSON.stringify(s.held) : "nothing"),
     s.result ? fold("skill result", s.result) : null);
-}
-
-function programView(p) {
-  return h("div", { class: "card" }, h("h3", {}, `program ${p.id}`, h("span", { class: "pill" }, p.ok ? "ran" : "error"), h("span", { class: "m" }, `${(p.ms / 1000).toFixed(1)} s`)),
-    h("pre", {}, p.code), p.error ? h("div", { class: "err" }, p.error) : null, h("pre", {}, (p.log || []).join("\n")),
-    p.frames?.wrist ? h("img", { src: `/frames/${p.frames.wrist}.jpg`, style: "max-width:100%" }) : null);
-}
-
-function taskView(task) {
-  if (!task) return h("div", { class: "empty" }, "That goal is gone.");
-  return h("div", { class: "card" }, h("h3", {}, `goal ${task.id}`, h("span", { class: "m" }, `${task.seconds} s`)), h("p", {}, task.goal), task.notes ? h("p", { class: "meta" }, task.notes) : null);
 }
 
 async function refreshLibrary() {

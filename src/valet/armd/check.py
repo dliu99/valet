@@ -10,7 +10,6 @@ from .kinematics import ARM, GRIPPER, ROLL
 VOLTAGE_RANGE_V = (6.0, 13.0)
 CALIBRATED_RANGE_MARGIN_DEG = 3.0
 READS_AGREE_DEG = 2.0
-PLACO_AGREES_M = 0.001
 NUDGE_DEG = 2.0
 NUDGE_SPEED_DPS = 5.0
 NUDGE_TRACKS_DEG = 1.0
@@ -41,9 +40,6 @@ def state_matches_calibration(app: Armd) -> str:
     if not -5.0 <= a.q[GRIPPER] <= 105.0:
         raise CheckFailed(f"gripper reads {a.q[GRIPPER]:.1f}, outside 0-100")
     tip = app.kin.tip(a.q)[:3, 3]
-    placo_fk = getattr(app.guard.servos, "fk", None)
-    if placo_fk is not None and np.linalg.norm(placo_fk(a.q)[:3, 3] - tip) > PLACO_AGREES_M:
-        raise CheckFailed("armd's kinematics and placo's disagree about the grasp point")
     return "joints " + " ".join(f"{v:.1f}" for v in a.q) + f", grasp point ({tip[0]:.3f}, {tip[1]:.3f}, {tip[2]:.3f}) m"
 
 

@@ -42,7 +42,7 @@ export function systemOne(opts: SystemOneOptions): DecisionModel {
 			}
 			const text = await res.text();
 			const body = parseJson(text);
-			const usage = readUsage(body);
+			const usage = readUsage(body, opts.model);
 			const exchange: Exchange = { request, response: res.ok ? body : { status: res.status, body: body ?? text }, usage };
 			ctx.exchange?.(exchange);
 			if (!res.ok) throw new DecisionError(`${opts.id} answered HTTP ${res.status}: ${text.slice(0, 400)}`);
@@ -104,10 +104,10 @@ function readAnswer(label: string, id: string, q: Question, a: any): Answer {
 	return { type: "score", score: num(a.score, "score"), confidence: num(a.confidence, "confidence") };
 }
 
-function readUsage(body: unknown): Exchange["usage"] {
+function readUsage(body: unknown, model: string): Exchange["usage"] {
 	const u = (body as { usage?: { input_tokens?: number; output_tokens?: number } } | null)?.usage;
 	if (!u) return null;
-	return { input: u.input_tokens ?? 0, output: u.output_tokens ?? 0 };
+	return { input: u.input_tokens ?? 0, output: u.output_tokens ?? 0, model };
 }
 
 function parseJson(text: string): unknown {

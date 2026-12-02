@@ -26,13 +26,16 @@ ROUTES: dict[tuple[str, str], Callable[[Armd, dict], dict]] = {
     ("POST", "/frames"): lambda app, body: app.frames(body.get("cams"), body.get("max_side")),
     ("POST", "/act"): lambda app, body: app.act(body.get("motion")),
     ("POST", "/hold"): lambda app, body: app.hold(),
+    ("POST", "/teleop"): lambda app, body: app.teleop(body),
     ("POST", "/relax"): lambda app, body: app.relax(),
     ("POST", "/locate"): lambda app, body: app.locate(body),
     ("POST", "/triangulate"): lambda app, body: app.triangulate(body),
     ("POST", "/segment"): lambda app, body: app.segment(body),
     ("POST", "/fake/reset"): lambda app, body: app.fake_reset(body.get("box")),
+    ("GET", "/sim/truth"): lambda app, body: app.sim_truth(),
+    ("POST", "/sim/reset"): lambda app, body: app.sim_reset(body),
 }
-LOGGED = {"/act", "/hold", "/relax", "/fake/reset"}
+LOGGED = {"/act", "/hold", "/relax", "/fake/reset", "/sim/reset"}
 
 
 def _plain(o: object) -> object:

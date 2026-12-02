@@ -42,10 +42,6 @@ class RealClock:
         time.sleep(max(0.0, seconds))
 
 
-class NotEngaged(RuntimeError):
-    pass
-
-
 @dataclass(frozen=True)
 class Reading:
     q: np.ndarray
@@ -105,9 +101,12 @@ class Guard:
     def interrupt(self, reason: str) -> None:
         self._interrupted = reason
 
-    def follow(self, path: Iterable[np.ndarray], stall: Callable[[Reading, np.ndarray], bool] | None = None) -> Followed:
+    def follow(self, path: Iterable[np.ndarray], stall: Callable[[Reading, np.ndarray], bool] | None = None,
+               stop_on_lag: bool = False) -> Followed:
+        """Writes each goal of `path` a tick apart, engaging the arm first if it is not. With `stop_on_lag`, a joint
+        falling LAG_STOP_DEG behind its goal (the arm pressing on something) stops it and holds it there."""
         if self.goal is None:
-            raise NotEngaged("armd has not engaged the arm: POST /hold first")
+            self.hold()
         last = self.read()
         peak = np.abs(last.amps)
         stopped, stalled = None, None
@@ -125,7 +124,7 @@ class Guard:
             self.clock.sleep(self.tick_s - (self.clock.now() - t0))
             last = self.read()
             peak = np.maximum(peak, np.abs(last.amps))
-            stopped = self._hold_if_lagging(last)
+            stopped = self._hold_if_lagging(last) if stop_on_lag else None
             if stopped:
                 break
             if stall and stall(last, goal):
@@ -135,7 +134,7 @@ class Guard:
             self.clock.sleep(self.settle_s)
             last = self.read()
             peak = np.maximum(peak, np.abs(last.amps))
-            stopped = self._hold_if_lagging(last)
+            stopped = self._hold_if_lagging(last) if stop_on_lag else None
         self.peak = peak
         return Followed(stopped, stalled, last)
 

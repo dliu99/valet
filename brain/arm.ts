@@ -34,8 +34,8 @@ export interface Frame {
 }
 
 export type Motion =
-	| { kind: "delta"; pan_deg?: number; reach_m?: number; height_m?: number; pitch_deg?: number; roll_deg?: number; speed_dps?: number }
-	| { kind: "to"; pan_deg?: number; reach_m?: number; height_m?: number; pitch_deg?: number; roll_deg?: number; speed_dps?: number }
+	| { kind: "delta"; pan_deg?: number; reach_m?: number; height_m?: number; pitch_deg?: number; roll_deg?: number; speed_dps?: number; stop_on_contact?: boolean }
+	| { kind: "to"; pan_deg?: number; reach_m?: number; height_m?: number; pitch_deg?: number; roll_deg?: number; speed_dps?: number; stop_on_contact?: boolean }
 	| { kind: "pose"; name: string }
 	| { kind: "grip"; to: "open" | "close"; pct?: number }
 	| { kind: "remember"; name: string };
@@ -94,12 +94,17 @@ export type Segment =
 			right: UV;
 			mask_png_b64?: string;
 	  };
+/** One whole object some prompt found, numbered as `outlined` draws it. */
+export type Candidate = Extract<Segment, { found: true }> & { n: number; prompt: string };
 export interface Segmentation {
 	frame: Omit<Frame, "data_b64"> & { data_b64?: string };
 	size: number;
 	ms: number;
 	load_ms?: number;
 	results: Record<string, Segment>;
+	/** With `candidates`: every whole object any prompt found, and the frame with each outlined and numbered. */
+	candidates?: Candidate[];
+	outlined?: Frame;
 }
 export interface SegmentOptions {
 	cam?: Cam;
@@ -107,6 +112,10 @@ export interface SegmentOptions {
 	maxSide?: number;
 	mask?: boolean;
 	frame?: boolean;
+	/** A recorded upright frame (base64 JPEG) to segment instead of the live one, and the wrist roll it was turned at. */
+	image?: string;
+	wrist_roll_deg?: number;
+	candidates?: boolean;
 }
 export const SEGMENT_TIMEOUT_MS = 60_000;
 
@@ -116,7 +125,21 @@ export interface ArmClient {
 	frames(cams: readonly Cam[], maxSide?: number): Promise<{ frames: Frames; missing: Partial<Record<Cam, string>> }>;
 	act(motion: Motion): Promise<MotionResult>;
 	hold(): Promise<ArmState>;
+<<<<<<< HEAD
 	locate(u: number, v: number, aspect: number, heightM: number): Promise<Located>;
+=======
+	/** Torque off: the arm goes limp. */
+	relax(): Promise<ArmState>;
+	/**
+	 * The arm's velocity for the next 0.3 s; keep sending to keep moving. The jaw tips in m/s (side toward the arm's
+	 * right, reach out, height up) and their tilt in °/s (pitch down, roll), or joints by name in °/s.
+	 */
+	teleop(v: Record<string, number>): Promise<{ running: boolean }>;
+	poses(): Promise<Poses>;
+	/** Where (u, v) of the upright wrist frame lies on a plane heightM above the table, at the live joints or the given ones. */
+	locate(u: number, v: number, aspect: number, heightM: number, joints?: Record<string, number>): Promise<Located>;
+	triangulate(a: Ray, b: Ray): Promise<Triangulated>;
+>>>>>>> origin/main
 	segment(prompts: string[], opts?: SegmentOptions): Promise<Segmentation>;
 }
 
@@ -152,7 +175,15 @@ export function armClient(url: string, timeoutMs = 15_000): ArmClient {
 		frames: (cams, maxSide) => call("POST", "/frames", maxSide ? { cams, max_side: maxSide } : { cams }),
 		act: (motion) => call("POST", "/act", { motion }),
 		hold: () => call("POST", "/hold"),
+<<<<<<< HEAD
 		locate: (u, v, aspect, heightM) => call("POST", "/locate", { u, v, aspect, height_m: heightM }),
+=======
+		relax: () => call("POST", "/relax"),
+		teleop: (v) => call("POST", "/teleop", v),
+		poses: () => call("GET", "/poses"),
+		locate: (u, v, aspect, heightM, joints) => call("POST", "/locate", { u, v, aspect, height_m: heightM, ...(joints ? { joints } : {}) }),
+		triangulate: (a, b) => call("POST", "/triangulate", { a, b }),
+>>>>>>> origin/main
 		segment: (prompts, opts = {}) => {
 			const { maxSide, ...rest } = opts;
 			return call("POST", "/segment", { prompts, ...rest, ...(maxSide ? { max_side: maxSide } : {}) }, Math.max(timeoutMs, SEGMENT_TIMEOUT_MS));

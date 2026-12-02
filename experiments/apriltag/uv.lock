@@ -14,7 +14,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "scipy", specifier = ">=1.14" },
-    { name = "valet-sim", extras = ["tag"], editable = "../../sim" },
+    { name = "valet-sim", extras = ["tag"], git = "https://github.com/dliu99/valet?subdirectory=sim&rev=681bdebaa6123f68718e8bbeb3ba6664dd7fd6b7" },
 ]
 
 [[package]]
@@ -384,7 +384,7 @@ wheels = [
 [[package]]
 name = "valet-sim"
 version = "0.1.0"
-source = { editable = "../../sim" }
+source = { git = "https://github.com/dliu99/valet?subdirectory=sim&rev=681bdebaa6123f68718e8bbeb3ba6664dd7fd6b7#681bdebaa6123f68718e8bbeb3ba6664dd7fd6b7" }
 dependencies = [
     { name = "mujoco" },
     { name = "numpy" },
@@ -395,15 +395,6 @@ dependencies = [
 tag = [
     { name = "opencv-python-headless" },
 ]
-
-[package.metadata]
-requires-dist = [
-    { name = "mujoco", specifier = ">=3.3" },
-    { name = "numpy", specifier = ">=2" },
-    { name = "opencv-python-headless", marker = "extra == 'tag'", specifier = ">=4.10" },
-    { name = "pillow", specifier = ">=11" },
-]
-provides-extras = ["tag"]
 
 [[package]]
 name = "websockets"

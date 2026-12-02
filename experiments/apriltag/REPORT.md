@@ -29,13 +29,14 @@ offsets, linear sag, a rigid mount. Real backlash and hysteresis will leave more
 cannot be seen by a camera on the wrist (1.6 deg left after the fit), since it trades exactly against a turn of the
 mount.
 
-Everything ran in simulation (valet-sim); nothing touched the arm. The geometry experiments used no model at all.
+Everything ran in simulation (valet-sim, pinned at commit 681bdeb: `main` has since replaced it with armd's
+`--sim`, which has no tag or error knobs yet); nothing touched the arm. The geometry experiments used no model at all.
 Team 6's program used the local H2O-Lightning-4B for `localize`, at $0. The only API spend was about 15 Jev calls,
 made while trying Jev as the policy's check (about $0.03); there was no Claude spend.
 
 ## 1. Setup
 
-**Opt-in sim support** (defaults unchanged: all 20 expert episodes reproduce `main` bit for bit, scores, final state
+**Opt-in sim support**, in that valet-sim (defaults unchanged: all 20 expert episodes reproduce `main` bit for bit, scores, final state
 and final wrist frame):
 
 - `SceneSpec.tag: TagSpec | None = None`: a 5 cm AprilTag 36h11 (black square edge; one white cell around it, as on
@@ -248,7 +249,7 @@ reaching), the calibrated grid is still 1.1 cm off: there, the fitted sag is les
 ## Reproducing
 
 ```bash
-cd experiments/apriltag && uv sync                                  # valet-sim with the tag extra, scipy
+cd experiments/apriltag && uv sync                                  # valet-sim at 681bdeb with the tag extra, scipy
 uv run python run_localize.py --seeds 0-19                          # localization and calibration (no model)
 uv run python run_servo.py --seeds 0-19                             # the closed-loop probe
 uv run python run_grid.py --seeds 0-19                              # the drawn grid

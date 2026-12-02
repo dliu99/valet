@@ -9,7 +9,8 @@ dependencies = [
 ]
 
 [tool.uv.sources]
-valet-sim = { path = "../../sim", editable = true }
+# valet_sim as these results were measured; main has since replaced it with armd's --sim
+valet-sim = { git = "https://github.com/dliu99/valet", rev = "681bdebaa6123f68718e8bbeb3ba6664dd7fd6b7", subdirectory = "sim" }
 
 [build-system]
 requires = ["hatchling"]

@@ -274,6 +274,20 @@ export const GRASP = {
 	set_down_dps: 12,
 	set_down_contact_deg: 3,
 	set_down_floor_cm: 0.5,
+	/**
+	 * Spoons on the jaws (not yet fitted; every number here is a guess to set once they are): the roll that opens them
+	 * up-down with level jaws, how far apart, how high the lower spoon skims, how far short of the edge it starts and
+	 * how far under it goes (as a fraction of the half-width), how slowly it slides, and a flat thing's default half-width.
+	 */
+	spoon_roll_deg: 0,
+	spoon_open_pct: 60,
+	spoon_skim_cm: 0.8,
+	spoon_gap_cm: 2,
+	spoon_under_frac: 0.6,
+	spoon_slide_dps: 15,
+	spoon_lift_cm: 3,
+	spoon_back_cm: 6,
+	flat_half_cm: 5,
 	roll_limit_deg: 175,
 	/** A side-gripped object turned at least this far is upside down. */
 	upside_down_deg: 150,
@@ -921,6 +935,56 @@ export const SKILLS: readonly Skill[] = [
 		run: async (r, a) => {
 			const m = await goBy(r, { height_cm: -(a.amount ?? 2) });
 			return { ok: true, why: `jaw tips at ${m.arm.height_cm} cm: ${m.result}` };
+		},
+	},
+	{
+		name: "slide_under",
+		says: "For a flat thing lying on the desk (a slice of bread or meat): spoons level and opened up-down, the lower spoon slides in just above the desk from the base side until it is under the thing, then the upper spoon closes gently on top and it lifts a little.",
+		ready: (f) => f.object_located && !f.object_held,
+		run: async (r, a, s) => {
+			await letGo(r, s);
+			const axis = s.target!;
+			const half = s.size?.radius_cm ?? GRASP.flat_half_cm;
+			const tried: string[] = [];
+			for (const pitch_deg of GRASP.side_pitches) {
+				// Lower spoon's tip: just short of the near edge, then in until it reaches past the middle.
+				const start = { pan_deg: axis.pan_deg, reach_cm: r1(axis.reach_cm - half - GRASP.spoon_gap_cm), height_cm: GRASP.spoon_skim_cm };
+				const under = { ...start, reach_cm: r1(axis.reach_cm + half * GRASP.spoon_under_frac) };
+				try {
+					await goTo(r, { height_cm: Math.max((await r.arm()).height_cm, GRASP.clear_cm) });
+					await r.moveTo({ ...start, height_cm: GRASP.clear_cm, pitch_deg, roll_deg: GRASP.spoon_roll_deg });
+					await r.grip("open", GRASP.spoon_open_pct);
+					await r.moveTo({ ...start, pitch_deg });
+					const slid = await r.moveTo({ ...under, pitch_deg }, { speed_dps: GRASP.spoon_slide_dps });
+					const g = await r.grip("close");
+					s.closed_at = spotOf(g.arm);
+					if (g.grip === "empty") return { ok: false, why: `slid under and closed on nothing (${slid.result}): the spoon missed it` };
+					await goBy(r, { height_cm: GRASP.spoon_lift_cm });
+					s.held = { what: a.what, grasp: spotOf(g.arm), roll_deg: g.arm.roll_deg, side: true };
+					s.pitch_deg = pitch_deg;
+					return { ok: true, why: `slid under at ${pitch_deg}° (${slid.result}), closed (${g.grip}) and lifted ${GRASP.spoon_lift_cm} cm` };
+				} catch (e) {
+					if (!String((e as Error).message).startsWith("refused")) throw e;
+					tried.push(`${pitch_deg}°`);
+				}
+			}
+			return { ok: false, why: `no level-enough tilt reaches the near edge (${tried.join(", ")}); it may be too close to the base` };
+		},
+	},
+	{
+		name: "place_on_stack",
+		says: "With a layer held over the stack (or the spot) the goal names: set it down until it touches, open, and rise clear.",
+		ready: (f) => f.object_held,
+		run: async (r, _a, s) => {
+			const from = await r.arm();
+			const m = await r.moveTo({ height_cm: GRASP.set_down_floor_cm }, { speed_dps: GRASP.set_down_dps, contact_deg: GRASP.set_down_contact_deg });
+			const touched = m.result !== "moved";
+			await r.grip("open", GRASP.spoon_open_pct);
+			s.held = undefined;
+			s.set_down = true;
+			await goBy(r, { reach_cm: -GRASP.spoon_back_cm });
+			await goTo(r, { height_cm: Math.max(from.height_cm, GRASP.clear_cm) });
+			return { ok: touched, why: touched ? `set down at ${m.arm.height_cm} cm (${m.result}), opened and backed off` : `went down to ${m.arm.height_cm} cm without touching, opened anyway` };
 		},
 	},
 	{

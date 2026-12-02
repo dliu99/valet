@@ -30,6 +30,7 @@ ROUTES: dict[tuple[str, str], Callable[[Armd, dict], dict]] = {
     ("POST", "/relax"): lambda app, body: app.relax(),
     ("POST", "/locate"): lambda app, body: app.locate(body),
     ("POST", "/triangulate"): lambda app, body: app.triangulate(body),
+    ("POST", "/jaws"): lambda app, body: app.jaws(body),
     ("POST", "/segment"): lambda app, body: app.segment(body),
     ("POST", "/fake/reset"): lambda app, body: app.fake_reset(body.get("box")),
     ("GET", "/sim/truth"): lambda app, body: app.sim_truth(),

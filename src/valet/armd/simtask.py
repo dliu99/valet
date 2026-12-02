@@ -5,6 +5,9 @@ models, words and skills are compared on the same scenes.
   precision       the same scenes from their own seeds, with a 4 cm target to land within 1.5 cm of
   language        a coloured box and two distractors of other colours; the goal names the box to move
 
+  sandwich        two slices of bread and a slice of ham lying flat, apart; the goal is a sandwich: one bread slice
+                  at the bottom, the ham on it, the other bread on top (the jaws wear spoons: serve --sim --spoons)
+
 Placed: the named box's centre within the target's tolerance, tilted under 15°, resting on the table, jaws off it.
 Lifted: held with its bottom at least 2 cm off the table at some point. Grasped: both jaws on it at some point.
 
@@ -20,9 +23,11 @@ from dataclasses import dataclass
 import numpy as np
 
 from .kinematics import Kinematics
-from .simscene import WHITE, BoxSpec
+from .simscene import PARKED_XY, WHITE, BoxSpec
 
-CATEGORIES = ("generalization", "precision", "language")
+PARKED_TARGET_XY = PARKED_XY
+
+CATEGORIES = ("generalization", "precision", "language", "sandwich")
 BOX_REACH_M = (0.20, 0.27)
 BEARING_DEG = 35.0
 TARGET_BEARING_DEG = 50.0
@@ -40,7 +45,17 @@ COLOURS = {
     "orange": (0.95, 0.5, 0.1, 1.0),
     "purple": (0.55, 0.25, 0.7, 1.0),
 }
-TARGET = {"generalization": (0.07, 0.03), "precision": (0.04, 0.015), "language": (0.07, 0.03)}
+TARGET = {"generalization": (0.07, 0.03), "precision": (0.04, 0.015), "language": (0.07, 0.03), "sandwich": (0.07, 0.03)}
+BREAD = (0.82, 0.66, 0.42, 1.0)
+HAM = (0.9, 0.5, 0.55, 1.0)
+# Sandwich layers: bread 7 cm square and 1.5 cm thick, ham 6 cm and 1.2 cm (thick-cut: the spoons' tilted corners skim 0.3 cm
+# up, so a thinner one slips under them), all light; laid out apart within reach.
+SLICE_REACH_M = (0.20, 0.27)
+SLICE_BEARING_DEG = 40.0
+SLICES_APART_M = 0.11
+# A layer counts as on the one below when its centre is within this of the lower one's in the table plane and its
+# bottom rests on the lower one's top.
+STACKED_WITHIN_M = 0.025
 
 
 @dataclass(frozen=True)
@@ -86,6 +101,8 @@ def episode(category: str, seed: int, polar: Polar) -> Episode:
     if category not in CATEGORIES:
         raise ValueError(f"category is one of {', '.join(CATEGORIES)}")
     rng = np.random.default_rng([CATEGORIES.index(category), int(seed)])
+    if category == "sandwich":
+        return _sandwich(rng, int(seed), polar)
     size, within = TARGET[category]
     for _ in range(200):
         pan, reach = float(rng.uniform(-BEARING_DEG, BEARING_DEG)), float(rng.uniform(*BOX_REACH_M))
@@ -112,6 +129,42 @@ def episode(category: str, seed: int, polar: Polar) -> Episode:
                 continue
         return Episode(category, int(seed), tuple(boxes), tuple(names), polar.xy(target_pan, reach), size, within, side, cm)
     raise RuntimeError(f"{category} seed {seed}: no layout found")
+
+
+def _sandwich(rng: np.random.Generator, seed: int, polar: Polar) -> Episode:
+    for _ in range(500):
+        spots = [polar.xy(float(rng.uniform(-SLICE_BEARING_DEG, SLICE_BEARING_DEG)), float(rng.uniform(*SLICE_REACH_M))) for _ in range(3)]
+        if all(math.dist(a, b) >= SLICES_APART_M for i, a in enumerate(spots) for b in spots[i + 1:]):
+            break
+    else:
+        raise RuntimeError(f"sandwich seed {seed}: no layout found")
+    yaw = lambda: float(rng.uniform(-30, 30))
+    bread = lambda xy: BoxSpec(x=xy[0], y=xy[1], w=0.07, d=0.07, h=0.015, yaw_deg=yaw(), rgba=BREAD, mass_kg=0.015, friction=1.0, food="bread")
+    ham = BoxSpec(x=spots[1][0], y=spots[1][1], w=0.06, d=0.06, h=0.012, yaw_deg=yaw(), rgba=HAM, mass_kg=0.012, friction=1.0, food="ham")
+    return Episode("sandwich", seed, (bread(spots[0]), ham, bread(spots[2])), ("slice of bread", "slice of ham", "slice of bread"),
+                   PARKED_TARGET_XY, 0.07, 0.03, "left", 0.0)
+
+
+def sandwich_score(objects: list[dict], table_z: float) -> dict:
+    """Bread on the table, the ham on it, the other bread on the ham, all flat and let go. `layers` counts how many of
+    the two placements hold (a slice on its proper lower layer), whichever bread is at the bottom."""
+    bread = [o for o in objects if o["name"] == "slice of bread"]
+    ham = next(o for o in objects if o["name"] == "slice of ham")
+    flat = all(o["tilt_deg"] <= UPRIGHT_WITHIN_DEG for o in objects)
+    released = not any(o["touching_jaws"] for o in objects)
+
+    def on(top: dict, low: dict) -> bool:
+        off = math.hypot(top["x"] - low["x"], top["y"] - low["y"])
+        return off <= STACKED_WITHIN_M and abs((top["z"] - top["h"] / 2) - (low["z"] + low["h"] / 2)) < RESTING_WITHIN_M
+
+    best = 0
+    for low, high in ((bread[0], bread[1]), (bread[1], bread[0])):
+        resting = abs(low["z"] - table_z - low["h"] / 2) < RESTING_WITHIN_M
+        layers = int(resting and on(ham, low)) + int(resting and on(ham, low) and on(high, ham))
+        best = max(best, layers)
+    return {"placed": bool(best == 2 and flat and released), "layers": best,
+            "lifted": any(o["lifted_m"] >= LIFTED_AT_LEAST_M for o in objects), "grasped": any(o["grasped"] for o in objects),
+            "flat": flat, "released": released}
 
 
 def _box(rng: np.random.Generator, xy: tuple[float, float], rgba) -> BoxSpec:

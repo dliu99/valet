@@ -5,11 +5,12 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from typing import Callable
 
 import numpy as np
 
 from .errors import ArmdError
-from .guard import ARM_JOINTS, Guard, NotEngaged, Reading
+from .guard import ARM_JOINTS, Guard, Reading
 from .kinematics import ARM, GRIPPER, PAN, ROLL, Kinematics, Unreachable
 from .poses import PoseBook
 
@@ -23,9 +24,15 @@ EMPTY_AT_OR_BELOW_PCT = 4.0
 JAMMED_IF_CLOSED_LESS_THAN_PCT = 5.0
 GRIP_MOVED_SINCE_PCT = 6.0
 DROPPED_IF_CLOSED_FURTHER_PCT = 1.5
-SHORT_OF_TARGET_M = 0.03
 LAST_GRASP_POSE = "last_grasp"
 DELTA_FIELDS = ("pan_deg", "reach_m", "height_m", "pitch_deg", "roll_deg")
+TELEOP_TIP_AXES = ("side", "reach", "height")
+TELEOP_TILT_AXES = ("pitch", "roll")
+TELEOP_ACCEL_M_S2 = 0.6
+TELEOP_ACCEL_DEG_S2 = 300.0
+TELEOP_IDLE_S = 1.0
+TELEOP_MAX_JOINT_STEP_DEG = 10.0
+TELEOP_PITCH_GIVE_DEG = (5, -5, 10, -10, 15, -15, 20, -20, 30, -30, 40, -40)
 
 
 @dataclass(frozen=True)
@@ -64,19 +71,16 @@ class Mover:
 
     def execute(self, motion: dict) -> Outcome:
         kind = motion.get("kind")
-        try:
-            if kind == "delta":
-                return self.delta(motion)
-            if kind == "to":
-                return self.to(motion)
-            if kind == "pose":
-                return self.goto(motion.get("name"))
-            if kind == "grip":
-                return self.grip(motion.get("to"), motion.get("pct"))
-            if kind == "remember":
-                return self.remember(motion.get("name"))
-        except NotEngaged as e:
-            return Outcome(False, refused=str(e))
+        if kind == "delta":
+            return self.delta(motion)
+        if kind == "to":
+            return self.to(motion)
+        if kind == "pose":
+            return self.goto(motion.get("name"))
+        if kind == "grip":
+            return self.grip(motion.get("to"), motion.get("pct"))
+        if kind == "remember":
+            return self.remember(motion.get("name"))
         raise ArmdError(400, "bad_request", f"unknown motion kind {kind!r}: delta, to, pose, grip or remember")
 
     def delta(self, motion: dict) -> Outcome:
@@ -94,7 +98,7 @@ class Mover:
                 target[:ARM_JOINTS] = self.kin.solve(target[PAN], reach, z, now.pitch_deg + d["pitch_deg"], target[ROLL], start, self.guard.limit)
             except Unreachable as e:
                 raise self._unreachable(e, target[PAN], reach, z, target[ROLL], start) from e
-        return self.move_joints(target, speed)
+        return self.move_joints(target, speed, bool(motion.get("stop_on_contact")))
 
     def to(self, motion: dict) -> Outcome:
         start = self._engaged_goal()
@@ -110,7 +114,69 @@ class Mover:
             target[:ARM_JOINTS] = self.kin.solve(target[PAN], reach, z, given.get("pitch_deg", now.pitch_deg), target[ROLL], start, self.guard.limit)
         except Unreachable as e:
             raise self._unreachable(e, target[PAN], reach, z, target[ROLL], start) from e
-        return self.move_joints(target, _number(motion, "speed_dps") or self.max_speed_dps)
+        return self.move_joints(target, _number(motion, "speed_dps") or self.max_speed_dps, bool(motion.get("stop_on_contact")))
+
+    def teleop(self, command: Callable[[], dict[str, float]]) -> Outcome:
+        """Drives the arm at the velocities `command()` gives each tick, as a game pad would. The jaw tips: `side` toward
+        the arm's right, `reach` away from the base and `height` up, in m/s; `pitch` (tilting the jaws down) and `roll`,
+        in °/s; tilt and roll are held while only the tips move, and where the held tilt cannot reach, up to 40° of it
+        gives. Or each joint directly, by its name (`shoulder_lift`...), in °/s. Velocities ease at TELEOP_ACCEL_*, so
+        any mix can be held and swapped freely. An empty command (the person let go, or stopped sending) slows to a
+        stop, and after TELEOP_IDLE_S stopped, it ends. Joints stay inside their limits; a /hold ends it at once."""
+        start = self._engaged_goal()
+        axes = (*TELEOP_TIP_AXES, *TELEOP_TILT_AXES, *ARM)
+
+        def solve(pan: float, reach: float, z: float, pitch: float, roll: float, seed: np.ndarray) -> np.ndarray:
+            for give in (0, *TELEOP_PITCH_GIVE_DEG):
+                try:
+                    return self.kin.solve(pan, reach, z, pitch + give, roll, seed, self.guard.limit)
+                except Unreachable:
+                    pass
+            raise Unreachable("out of reach at any tilt near the held one")
+
+        def path():
+            q, dt = start.copy(), self.guard.tick_s
+            tip = None  # pan, reach, z, pitch, roll the tip moves hold; re-read from the joints after a joint move
+            cur = dict.fromkeys(axes, 0.0)
+            idle = 0.0
+            while True:
+                want = command()
+                for k in axes:
+                    step = (TELEOP_ACCEL_M_S2 if k in TELEOP_TIP_AXES else TELEOP_ACCEL_DEG_S2) * dt
+                    cur[k] += float(np.clip(want.get(k, 0.0) - cur[k], -step, step))
+                moving = any(cur.values())
+                idle = 0.0 if moving or any(want.values()) else idle + dt
+                if idle >= TELEOP_IDLE_S:
+                    return
+                if any(cur[j] for j in ARM):
+                    q = self._clamped(q + np.array([cur[j] for j in ARM] + [0.0]) * dt)
+                    tip = None
+                elif moving:
+                    if tip is None:
+                        p = self.kin.pose(q)
+                        tip = [float(q[PAN]), p.reach_m, float(p.xyz[2]), p.pitch_deg, float(q[ROLL])]
+                    pan, reach, z, pitch, roll = tip
+                    reach += cur["reach"] * dt
+                    z += cur["height"] * dt
+                    pan += math.degrees(cur["side"] * dt / max(reach, 0.05))
+                    pitch += cur["pitch"] * dt
+                    roll += cur["roll"] * dt
+                    nxt = q.copy()
+                    nxt[PAN], nxt[ROLL] = pan, roll
+                    try:
+                        if np.any(self._clamped(nxt)[[PAN, ROLL]] != nxt[[PAN, ROLL]]):
+                            raise Unreachable("pan or roll limit")
+                        nxt[:ARM_JOINTS] = solve(pan, reach, z, pitch, roll, q)
+                        if float(np.max(np.abs(nxt - q)[:ARM_JOINTS])) > TELEOP_MAX_JOINT_STEP_DEG:
+                            raise Unreachable("a joint would swing too far in one tick")
+                        q, tip = nxt, [pan, reach, z, pitch, roll]
+                    except Unreachable:
+                        for k in (*TELEOP_TIP_AXES, *TELEOP_TILT_AXES):
+                            cur[k] = 0.0
+                yield q
+
+        followed = self.guard.follow(path())
+        return Outcome(followed.stopped is None, stopped=followed.stopped)
 
     def _unreachable(self, e: Unreachable, pan: float, reach: float, z: float, roll: float, seed: np.ndarray) -> ArmdError:
         ok = self.kin.pitches(pan, reach, z, roll, seed, self.guard.limit)
@@ -133,19 +199,17 @@ class Mover:
             raise ArmdError(400, "bad_request", str(e)) from e
         return Outcome(True)
 
-    def move_joints(self, target: np.ndarray, speed_dps: float) -> Outcome:
+    def move_joints(self, target: np.ndarray, speed_dps: float, stop_on_contact: bool = False) -> Outcome:
+        """Eases every joint to `target` (kept inside the joint limits) at up to `speed_dps`. With `stop_on_contact`
+        (the skills ask for it), a joint falling behind its goal, as when the arm presses on something, stops it."""
         start = self._engaged_goal()
         speed = min(abs(speed_dps), self.max_speed_dps) or self.max_speed_dps
-        wanted = np.asarray(target, float)
-        target = self._clamped(wanted)
+        target = self._clamped(np.asarray(target, float))
         biggest = float(np.max(np.abs(target - start)[:ARM_JOINTS]))
         n = max(1, math.ceil(EASED_PEAK_OVER_MEAN_SPEED * biggest / speed / self.guard.tick_s))
-        followed = self.guard.follow(start + (target - start) * _smoothstep(k / n) for k in range(1, n + 1))
-        clamped = "clamped at the joint limits" if np.max(np.abs(target - wanted)) > 0.01 else None
-        short = float(np.linalg.norm(self.kin.pose(followed.final.q).xyz - self.kin.pose(target).xyz))
-        blocked = f"ended {short * 100:.1f} cm from the target (blocked)" if short > SHORT_OF_TARGET_M else None
-        stopped = followed.stopped or clamped or blocked
-        return Outcome(stopped is None, stopped=stopped)
+        path = [start + (target - start) * _smoothstep(k / n) for k in range(1, n + 1)]
+        followed = self.guard.follow(path, stop_on_lag=stop_on_contact)
+        return Outcome(followed.stopped is None, stopped=followed.stopped)
 
     def grip(self, to: object, pct: object = None) -> Outcome:
         if to not in ("open", "close"):
@@ -195,8 +259,9 @@ class Mover:
         self._grip = None
 
     def _engaged_goal(self) -> np.ndarray:
+        """The goal armd last commanded; with the arm limp or armd just started, torque goes on where the arm is."""
         if self.guard.goal is None:
-            raise NotEngaged("the arm is not engaged (torque off, or armd just started): POST /hold first")
+            self.guard.hold()
         return self.guard.goal.copy()
 
     def _clamped(self, q: np.ndarray) -> np.ndarray:

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { parseArgs } from "node:util";
 import { createRegistry, type ConversationId } from "@earendil-works/pi-durable";
+import { runAgent } from "./agent.ts";
 import { armClient, type ArmClient } from "./arm.ts";
 import { DECIDER_KINDS, loadConfig, loadEnv, type Config, type DeciderKind } from "./config.ts";
 import { makeDecider } from "./decision.ts";
@@ -20,6 +21,10 @@ const HELP = `valet: Jev picks every step of the SO-101 from code skills, Claude
                             --to names the spot to set the object on, found by sight (e.g. "blue square")
   valet skill <name> --what "<object>" [--to "<spot>"] [--amount N]
                             run one skill on the arm (find_object, approach, descend, close, lift, ...)
+  valet agent "<command>" [--model <p/m>]
+                            a vision-language model drives the arm directly: it sees the wrist picture after every
+                            action and acts through general tools (move, tilt, roll, grip, locate); default
+                            anthropic/claude-opus-5-5
   valet ui                  the debug UI: every run in runs/valet.sqlite, the live arm, and buttons for torque, the
                             jaws, small moves, stopping a run and recording moves made by hand
 
@@ -53,11 +58,12 @@ async function main(): Promise<number> {
 			amount: { type: "string" },
 			ui: { type: "boolean" },
 			"no-claude": { type: "boolean" },
+			model: { type: "string" },
 			help: { type: "boolean", short: "h" },
 		},
 	});
 	const [cmd, arg] = positionals;
-	if (values.help || !cmd || !["do", "skill", "ui"].includes(cmd)) {
+	if (values.help || !cmd || !["do", "skill", "ui", "agent"].includes(cmd)) {
 		process.stdout.write(HELP);
 		return cmd && !values.help ? 2 : 0;
 	}
@@ -81,6 +87,7 @@ async function main(): Promise<number> {
 
 	const arm = armClient(config.armdUrl);
 	const chat = chatModels(config);
+	if (cmd === "agent") return agentCommand(arg, values.model ?? "anthropic/claude-opus-5-5", config, arm, chat, Boolean(values.ui));
 	if (cmd === "do") return doGoal(arg, values.what, values.to, values.steps, config, arm, chat, Boolean(values.ui), values["no-claude"] ? null : (values.overseer ?? config.overseer));
 	return oneSkill(arg, values.what, values.to, values.amount, config, arm, chat);
 }
@@ -112,6 +119,32 @@ async function doGoal(text: string | undefined, what: string | undefined, to: st
 		await updateRun(store, id, (r) => Object.assign(r, { status: RUN_STATUS[report.exit], endedAt: Date.now(), summary: `${report.exit}: ${report.reason}` }));
 		console.log(`run #${id}: ${report.exit}: ${report.reason}`);
 		return report.exit === "done" ? 0 : 1;
+	} finally {
+		await store.close();
+	}
+}
+
+async function agentCommand(command: string | undefined, modelSpec: string, config: Config, arm: ArmClient, chat: ChatModels, withUI: boolean): Promise<number> {
+	if (!command) throw new Error('valet agent "<command>" [--model <provider/model>]');
+	chat.resolve(modelSpec);
+	const decider = await makeDecider(config.decider.kind, { config, chat });
+	const store = await openStore(config.runsDir, { models: chat.models });
+	try {
+		await stopUnfinishedRuns(store);
+		await arm.hold();
+		const id = await startRun(store, { pid: process.pid, kind: "do", goal: command, planner: modelSpec, decider: `agent:${modelSpec}` });
+		if (withUI) {
+			const served = await serveUI({ store, config, chat, port: config.uiPort }).catch((e: NodeJS.ErrnoException) => (e.code === "EADDRINUSE" ? null : Promise.reject(e)));
+			console.log(served ? `debug UI on http://127.0.0.1:${config.uiPort}` : `debug UI already serving on http://127.0.0.1:${config.uiPort}`);
+		}
+		console.log(`run #${id}: ${command}
+agent ${modelSpec}, armd ${arm.url}`);
+		const recorder = new Recorder(store.framesDir, conversationSink(store, id));
+		const deps: ProgramDeps = { arm, model: recorded(decider, recorder), recorder, view: config.viewpoints.wrist };
+		const report = await runAgent({ command, model: modelSpec, chat, deps, recorder, signal: stopOnCtrlC(), say: (l) => console.log(l) }).catch((e: Error) => ({ done: false, success: false, summary: `failed: ${e.message}`, turns: 0 }));
+		await updateRun(store, id, (r) => Object.assign(r, { status: report.success ? "done" : report.summary.startsWith("stopped") ? "stopped" : "failed", endedAt: Date.now(), summary: report.summary }));
+		console.log(`run #${id}: ${report.success ? "done" : "not done"} after ${report.turns} turns: ${report.summary}`);
+		return report.success ? 0 : 1;
 	} finally {
 		await store.close();
 	}

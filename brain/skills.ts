@@ -30,12 +30,14 @@ export interface Scratch {
 	 * The object rides in the jaws (checked by sight after lifting), where it was picked up, and where its axis sits
 	 * from the grasp point: `side_cm` toward the arm's right, `out_cm` away from the base.
 	 */
-	held?: { what: string; grasp: Spot; offset?: { side_cm: number; out_cm: number } };
+	held?: { what: string; grasp: Spot; offset?: { side_cm: number; out_cm: number }; roll_deg?: number; side?: boolean };
 	/** Where the held object is to be set down. */
 	place?: Spot;
 	set_down?: boolean;
 	/** The tilt approach found reachable above the object. */
 	pitch_deg?: number;
+	/** approach_side brought the jaws in level from the side, rather than down from above. */
+	side?: boolean;
 	/** Lift found the jaws hold something other than the object. */
 	bad_grip?: boolean;
 	last?: { skill: string; ok: boolean; why: string };
@@ -53,6 +55,12 @@ export interface Facts {
 	object_set_down: boolean;
 	/** Lift checked the grip by sight and the object was not in it. */
 	grip_failed_check: boolean;
+	/** The open jaws came in level from the side (approach_side): they close where they are, no descend. */
+	jaws_from_side: boolean;
+	/** How far the wrist has turned since the held object was gripped, -180..180°. */
+	held_turned_deg: number;
+	/** Gripped from the side and turned about half a turn since: the held object is upside down. */
+	held_upside_down: boolean;
 	/** Only when the goal names a spot to set the object on: that spot was found by sight. */
 	target_located?: boolean;
 	/** Only when the goal names a spot: the held object's axis is over it. */
@@ -87,11 +95,11 @@ async function goTo(r: Robot, pose: Parameters<Robot["moveTo"]>[0]) {
 }
 
 /** move, with goTo's fallback to a tilt the arm can hold at the end point. */
-async function goBy(r: Robot, d: { pan_deg?: number; reach_cm?: number; height_cm?: number }) {
+async function goBy(r: Robot, d: { pan_deg?: number; reach_cm?: number; height_cm?: number; pitch_deg?: number; roll_deg?: number }) {
 	try {
 		return await r.move(d);
 	} catch (e) {
-		if (!String((e as Error).message).startsWith("refused")) throw e;
+		if (!String((e as Error).message).startsWith("refused") || d.pitch_deg || d.roll_deg) throw e;
 		const now = await r.arm();
 		return goTo(r, { pan_deg: now.pan_deg + (d.pan_deg ?? 0), reach_cm: now.reach_cm + (d.reach_cm ?? 0), height_cm: now.height_cm + (d.height_cm ?? 0) });
 	}
@@ -117,7 +125,8 @@ async function letGo(r: Robot, s: Scratch): Promise<string> {
 const setDownAt = (s: Scratch) => s.held!.grasp.height_cm + (s.onto ? (s.onto_top_cm ?? 0) : 0);
 
 /** `to`: the goal's spot to set the object on, when it names one; its facts are left out when it does not. */
-export function factsOf(arm: { pan_deg: number; reach_m: number; height_m: number; grip: string }, s: Scratch, to?: string): Facts {
+export function factsOf(arm: { pan_deg: number; reach_m: number; height_m: number; grip: string; roll_deg?: number }, s: Scratch, to?: string): Facts {
+	const turned = s.held?.roll_deg !== undefined && arm.roll_deg !== undefined ? r1(((arm.roll_deg - s.held.roll_deg + 540) % 360) - 180) : 0;
 	const here = { pan_deg: arm.pan_deg, reach_cm: arm.reach_m * 100, height_cm: arm.height_m * 100 };
 	const beside = s.target ? besideFixedJaw(s.target, here.height_cm, { pitch_deg: s.pitch_deg ?? GRASP.pitch_deg, ...(s.size ? { radius_cm: s.size.radius_cm } : {}) }) : null;
 	const over = Boolean(s.held && s.place && apart(here, s.place) < NEAR_CM);
@@ -132,6 +141,9 @@ export function factsOf(arm: { pan_deg: number; reach_m: number; height_m: numbe
 		at_set_down_height: Boolean(s.held && here.height_cm < setDownAt(s) + 1.5),
 		object_set_down: Boolean(s.set_down),
 		grip_failed_check: Boolean(s.bad_grip),
+		jaws_from_side: Boolean(s.side && !s.held),
+		held_turned_deg: turned,
+		held_upside_down: Boolean(s.held?.side && Math.abs(turned) >= GRASP.upside_down_deg),
 		...target,
 	};
 }
@@ -252,6 +264,15 @@ export const GRASP = {
 	 * arm, 2026-12-01), and every taller object this arm picks is between the jaws there too.
 	 */
 	unmeasured_grip_cm: 1.5,
+	/** approach_side's tilts, level first: only level jaws turn a held object upside down with a half turn of the wrist. */
+	side_pitches: [0, 10, 20, 30],
+	/** How far short of the object's near side approach_side's jaw tips stop before sliding in. */
+	side_gap_cm: 4,
+	/** roll_wrist lifts a held object at least this high first, so it clears the desk as it turns. */
+	roll_clear_cm: 15,
+	roll_limit_deg: 175,
+	/** A side-gripped object turned at least this far is upside down. */
+	upside_down_deg: 150,
 	/** In-out moves of the open jaws run no lower than this. */
 	slide_min_cm: 3,
 	/**
@@ -541,6 +562,20 @@ function shiftHeld(name: string, says: string, dir: { side?: 1 | -1; out?: 1 | -
 }
 
 
+/** Changes the held object's tilt by the amount, the jaw tips staying put (`dir` 1: steeper down). */
+function tilt(name: string, says: string, dir: 1 | -1): Skill {
+	return {
+		name,
+		says,
+		amount: { says: "How many degrees?", unit: "deg", levels: [10, 20, 45] },
+		ready: (f) => f.object_held,
+		run: async (r, a) => {
+			const m = await goBy(r, { pitch_deg: dir * (a.amount ?? 20) });
+			return { ok: m.result === "moved", why: `jaws tilted ${m.arm.pitch_deg}° down: ${m.result}` };
+		},
+	};
+}
+
 /**
  * Jev's eye for the last centimetres: move the open jaws, and take the object to be where the move says it is.
  * Sideways only from above: at the object's height a jaw would shove it. In and out are fine at any height.
@@ -652,6 +687,7 @@ export const SKILLS: readonly Skill[] = [
 					try {
 						await r.moveTo({ ...besideFixedJaw(s.target!, hover, { pitch_deg, ...(s.size ? { radius_cm: s.size.radius_cm } : {}) }), pitch_deg });
 						s.pitch_deg = pitch_deg;
+						s.side = false;
 						return { ok: true, why: `jaws open ${hover} cm up, above and left of the object at ${JSON.stringify(s.target)}, tilted ${pitch_deg}°` };
 					} catch (e) {
 						if (!String((e as Error).message).startsWith("refused")) throw e;
@@ -669,7 +705,7 @@ export const SKILLS: readonly Skill[] = [
 		name: "descend",
 		says: "Lower the open jaws straight down around the object, when the object is just right of the fixed jaw with room in between.",
 		amount: { says: "How high above the desk should the jaw tips stop? Above the object's middle keeps it upright when lifted.", unit: "cm", levels: [1.5, 3, 4.5, 6, 8] },
-		ready: (f) => f.jaws_beside_object && !f.object_held,
+		ready: (f) => f.jaws_beside_object && !f.object_held && !f.jaws_from_side,
 		run: async (r, a, s) => {
 			if ((await r.arm()).grip !== "open") await letGo(r, s);
 			for (const thing of GRASP.keep_off) {
@@ -749,7 +785,7 @@ export const SKILLS: readonly Skill[] = [
 			}
 			if (held) {
 				const grasp = s.closed_at ?? spotOf(before);
-				s.held = { what: a.what, grasp, offset: heldOffset(s, grasp) };
+				s.held = { what: a.what, grasp, offset: heldOffset(s, grasp), roll_deg: before.roll_deg, side: Boolean(s.side) };
 			} else s.bad_grip = true;
 			return { ok: held, why: held ? `the object rides in the jaws (${why})` : `the jaws hold something, but not the object (${why})`, ...(claude ? { claude_checked: true } : {}) };
 		},
@@ -808,6 +844,79 @@ export const SKILLS: readonly Skill[] = [
 				return { ok: true, why: `let go of the object ${s.onto ? "on the target" : "on the desk"}` };
 			}
 			return { ok: true, why: await letGo(r, s) };
+		},
+	},
+	{
+		name: "approach_side",
+		says: "Open the jaws and bring them in level with the object's middle from the base side, the object between them, ready to close: a grip from the side, which a half turn of the wrist turns upside down.",
+		ready: (f) => f.object_located && !f.object_held,
+		run: async (r, a, s) => {
+			await letGo(r, s);
+			const radius = s.size?.radius_cm ?? GRASP.radius_cm;
+			const height_cm = r1(Math.max(GRASP.unmeasured_grip_cm + 1, (s.size?.height_cm ?? 2 * GRASP.mid_height_cm) / 2));
+			const axis = s.target!;
+			const tried: string[] = [];
+			for (const pitch_deg of GRASP.side_pitches) {
+				const at = besideFixedJaw(axis, height_cm, { pitch_deg, radius_cm: radius });
+				// Short of the object on the base side, the same distance to the fixed jaw's side, then straight in.
+				const short_reach = r1(axis.reach_cm - radius - GRASP.side_gap_cm);
+				const side = radius + GRASP.clearance_cm;
+				const short = { pan_deg: r1(axis.pan_deg + GRASP.fixed_jaw * Math.asin(Math.min(1, side / short_reach)) * DEG), reach_cm: short_reach };
+				try {
+					await goTo(r, { height_cm: Math.max((await r.arm()).height_cm, GRASP.clear_cm) });
+					await r.moveTo({ ...short, height_cm: GRASP.clear_cm, pitch_deg });
+					await r.moveTo({ ...short, height_cm, pitch_deg });
+					const inn = await r.moveTo({ ...at, pitch_deg });
+					s.pitch_deg = pitch_deg;
+					s.side = true;
+					return { ok: inn.result === "moved", why: `jaws open and level ${height_cm} cm up, tilted ${pitch_deg}°, slid in around the object at ${JSON.stringify(axis)} from the base side: ${inn.result}` };
+				} catch (e) {
+					if (!String((e as Error).message).startsWith("refused")) throw e;
+					tried.push(`${pitch_deg}°`);
+				}
+			}
+			return { ok: false, why: `the arm cannot come in level beside the object at any tilt tried (${tried.join(", ")})` };
+		},
+	},
+	{
+		name: "roll_wrist",
+		says: "Turn the wrist about the jaws' own axis. With the jaws level, half a turn (180°) turns a held object upside down; with something held, it first rises clear of the desk.",
+		amount: { says: "How far should the wrist turn?", unit: "deg", levels: [90, 180] },
+		// For turning a held object; once it is upside down, another turn only undoes it.
+		ready: (f) => f.object_held && !f.held_upside_down,
+		run: async (r, a, s) => {
+			const now = await r.arm();
+			if (s.held && now.height_cm < GRASP.roll_clear_cm) await goTo(r, { height_cm: GRASP.roll_clear_cm });
+			// A quarter or a half turn, never in between (the decider's amount reads between levels: it turned 138° for a flip).
+			const quarter = (a.amount ?? 180) < 135;
+			// A half turn goes whichever way the wrist has room for; past its stop the cable winds tight (it stalled, and the bus browned out).
+			const deg = quarter ? 90 : Math.abs(now.roll_deg + 180) <= GRASP.roll_limit_deg ? 180 : -180;
+			if (Math.abs(now.roll_deg + deg) > GRASP.roll_limit_deg) return { ok: false, why: `the wrist is at ${now.roll_deg}°: turning ${deg}° more would pass its stop at ±${GRASP.roll_limit_deg}°` };
+			const m = await goBy(r, { roll_deg: deg });
+			return { ok: m.result === "moved", why: `wrist turned ${deg}° to ${m.arm.roll_deg}°: ${m.result}` };
+		},
+	},
+	tilt("tilt_down", "Tilt the jaws to point further down, keeping the jaw tips where they are.", 1),
+	tilt("tilt_up", "Tilt the jaws to point less steeply down (toward level), keeping the jaw tips where they are.", -1),
+	{
+		name: "move_up",
+		says: "Move the held object straight up.",
+		amount: { says: "How far up?", unit: "cm", levels: [1, 2, 5, 10] },
+		// Primitives for a held object: with nothing held, a small decision model reached for them aimlessly (7 move_downs in a row).
+		ready: (f) => f.object_held,
+		run: async (r, a) => {
+			const m = await goBy(r, { height_cm: a.amount ?? 2 });
+			return { ok: m.result === "moved", why: `jaw tips at ${m.arm.height_cm} cm: ${m.result}` };
+		},
+	},
+	{
+		name: "move_down",
+		says: "Move the held object straight down; it stops if it presses on something.",
+		amount: { says: "How far down?", unit: "cm", levels: [1, 2, 5, 10] },
+		ready: (f) => f.object_held && f.jaw_tip_height_cm > 1,
+		run: async (r, a) => {
+			const m = await goBy(r, { height_cm: -(a.amount ?? 2) });
+			return { ok: true, why: `jaw tips at ${m.arm.height_cm} cm: ${m.result}` };
 		},
 	},
 	{

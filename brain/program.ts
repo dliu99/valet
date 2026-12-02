@@ -1,6 +1,6 @@
 import { createContext, Script } from "node:vm";
 import { ArmError, CAMS, type ArmClient, type ArmState, type Frame, type Frames, type Located, type Motion, type Ray, type Segment } from "./arm.ts";
-import { yesProbability, type DecisionRequest } from "./decision.ts";
+import { topChoice, yesProbability, type DecisionRequest } from "./decision.ts";
 import type { RecordedModel, Recorder } from "./record.ts";
 import { bindSkills, type Scratch } from "./skills.ts";
 import { WRIST_CONVENTION } from "./words.ts";
@@ -163,6 +163,13 @@ export function makeRobot(id: string, deps: ProgramDeps, stop: AbortSignal, log:
 			live();
 			const { answers } = await ask({ check: { type: "bool", instructions: question, criteria: { true: "Yes.", false: "No, or the image does not show it." } } });
 			return Math.round((yesProbability(answers.check) ?? 0) * 100) / 100;
+		},
+		/** The decider's pick among `options` (id -> what it means) about the live wrist frame, and how sure it is. */
+		choose: async (question: string, options: Record<string, string>) => {
+			live();
+			const { answers } = await ask({ which: { type: "choice", instructions: question, criteria: options } });
+			const top = topChoice(answers.which);
+			return { choice: top?.choice ?? "", p: Math.round((top?.p ?? 0) * 100) / 100 };
 		},
 		/**
 		 * SAM 3's mask of `what` in the wrist frame: its stats in u, v of the upright frame, and where its centroid and its

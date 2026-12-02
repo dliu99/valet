@@ -64,6 +64,11 @@ uv run --no-sync valet-armd serve
 npm run valet -- do "pick up the bottle and move it 10 cm to the left" --what "bottle" --ui
 ```
 
+`valet agent "<command>"` lets a vision-language model (Claude Opus by default, `--model <provider/model>`) drive the
+arm directly: after every action it sees the wrist picture and the arm's state, and it acts through a few general
+tools (move or move_to the jaw tips, tilt, roll, grip, locate things with SAM 3). No skill menu: it plans, looks and
+corrects. Runs record into the same store, so `valet ui` shows them.
+
 `valet ui` shows every step: the frame, the decider's answers, the skill and its result, and the exact wire
 request and response; any decision can be re-asked with edited state or questions, or on another decider. Its console
 stays at the top whatever run is shown: the live wrist camera and arm, who is acting in the running run (the decider

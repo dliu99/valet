@@ -84,7 +84,12 @@ export const MotionEntry = defineEntry<MotionData>("valet.motion");
 export const StepEntry = defineEntry<StepData>("valet.step");
 export const LlmRequestEntry = defineEntry<LlmRequestData>("valet.llm_request");
 
+<<<<<<< HEAD
 export type RunKind = "do" | "skill" | "replay";
+=======
+/** "run", "ask" and "replay" are kinds of older runs, kept so their records still read. */
+export type RunKind = "do" | "skill" | "run" | "ask" | "replay";
+>>>>>>> origin/main
 export type RunStatus = "running" | "done" | "stopped" | "failed";
 
 export interface RunState {
@@ -99,8 +104,13 @@ export interface RunState {
 	decider: string;
 	/** Claude's verdicts at the checkpoints of a `do` run. */
 	checkpoints: Json[];
+<<<<<<< HEAD
 	/** How sure a `do` choice had to be to run; null on runs from before it was recorded (they used 0.25 and 0.05). */
 	gate: { sure: number; margin: number } | null;
+=======
+	/** The process running it, which the debug UI's Stop sends SIGINT (as Ctrl-C). */
+	pid: number | null;
+>>>>>>> origin/main
 }
 
 export const RunDoc = defineDoc<RunState>({
@@ -109,7 +119,11 @@ export const RunDoc = defineDoc<RunState>({
 	scope: "conversation",
 	history: "latest",
 	fork: "initial",
+<<<<<<< HEAD
 	initial: () => ({ kind: "do", goal: "", startedAt: 0, endedAt: null, status: "running", summary: null, planner: "", decider: "", checkpoints: [], gate: null }),
+=======
+	initial: () => ({ kind: "do", goal: "", startedAt: 0, endedAt: null, status: "running", summary: null, planner: "", decider: "", checkpoints: [], pid: null }),
+>>>>>>> origin/main
 	checkpointWhen: () => true,
 });
 
@@ -148,11 +162,15 @@ export async function openStore(runsDir: string, opts: { readOnly?: boolean; mod
 	return { harness, runsDir, framesDir, readOnly: Boolean(opts.readOnly), close: () => harness.close(ctx) };
 }
 
+<<<<<<< HEAD
 export async function startRun(store: Store, init: Pick<RunState, "kind" | "goal" | "planner" | "decider"> & Partial<Pick<RunState, "gate">>): Promise<ConversationId> {
+=======
+export async function startRun(store: Store, init: Pick<RunState, "kind" | "goal" | "planner" | "decider"> & { pid?: number }): Promise<ConversationId> {
+>>>>>>> origin/main
 	const conv = await store.harness.createConversation({ ownership: { kind: "ownerless" } }, ctx);
 	const startedAt = Date.now();
 	await conv.commit(async (tx) => {
-		Object.assign(await tx.doc(RunDoc, conv.id), { ...init, startedAt, status: "running" });
+		Object.assign(await tx.doc(RunDoc, conv.id), { ...init, pid: init.pid ?? null, startedAt, status: "running" });
 	}, ctx);
 	const root = await store.harness.root(ctx);
 	await root.commit(async (tx) => {
@@ -180,6 +198,7 @@ export async function runEntries(store: Store, id: ConversationId): Promise<Entr
 	return entries;
 }
 
+<<<<<<< HEAD
 /** A run's answered decisions, each with its entry id. */
 export async function recordedDecisions(store: Store, id: ConversationId): Promise<(TickData & { entry: string })[]> {
 	return (await runEntries(store, id)).flatMap((e) => (e.kind === TickEntry.kind && (e.data as TickData).answers ? [{ ...(e.data as TickData), entry: String(e.id) }] : []));
@@ -194,6 +213,19 @@ export function requestOf(t: TickData, recorder: Recorder): DecisionRequest {
 		images[f.cam] = frame;
 	}
 	return { state: t.state as JsonObject, images, questions: t.questions as unknown as DecisionRequest["questions"] };
+=======
+/** The runs in the store's index, oldest first. */
+export async function listRuns(store: Store): Promise<RunIndexState["runs"]> {
+	const root = await store.harness.root(ctx);
+	return (await store.harness.snapshot(RunIndex, root.id, ctx))?.runs ?? [];
+}
+
+/** One run's state and every entry it recorded, in order, by the id the run index gives it. */
+export async function readRun(store: Store, runId: number): Promise<{ run: RunState; entries: EntryRecord[] }> {
+	const id = runId as unknown as ConversationId;
+	const run = (await store.harness.snapshot(RunDoc, id, ctx)) as RunState;
+	return { run, entries: await runEntries(store, id) };
+>>>>>>> origin/main
 }
 
 export interface Sink {

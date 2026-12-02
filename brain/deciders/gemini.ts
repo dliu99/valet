@@ -30,6 +30,22 @@ interface Call {
 	usage(body: any): Usage | null;
 }
 
+/** Thinking adds tens of seconds and does not help these answers; "low" is the least Gemini 3 models accept. */
+export const thinkingLow = (model: string): JsonObject => (/^gemini-3/.test(model) ? { thinkingConfig: { thinkingLevel: "low" } } : {});
+
+/** A generateContent reply's answer text, without its thoughts. */
+export function generatedText(model: string, body: any): string {
+	const parts = (body?.candidates?.[0]?.content?.parts ?? []) as { text?: string; thought?: boolean }[];
+	const text = parts.flatMap((p) => (p.text && !p.thought ? [p.text] : [])).join("");
+	if (!text) throw new DecisionError(`${model} gave no answer${body?.promptFeedback?.blockReason ? ` (blocked: ${body.promptFeedback.blockReason})` : ""}`);
+	return text;
+}
+
+export function generatedUsage(model: string, body: any): Usage | null {
+	const u = body?.usageMetadata;
+	return u ? { input: u.promptTokenCount ?? 0, output: u.candidatesTokenCount ?? 0, thoughts: u.thoughtsTokenCount ?? 0, model: body.modelVersion ?? model } : null;
+}
+
 /**
  * Gemini as the decider. The Decisions API answers in System One's shape, so its probabilities come from the model, not
  * from numbers it writes. Box questions go to a chat model with a response schema; their confidence is its found flag.
@@ -99,12 +115,9 @@ function boxCall(url: URL, model: string, req: DecisionRequest): Call {
 	return {
 		model,
 		url,
-		// Thinking adds tens of seconds and does not help detection; "low" is the least Gemini 3 flash models accept.
-		request: { contents: [{ role: "user", parts }], generationConfig: { responseMimeType: "application/json", responseSchema: schema, temperature: 0, thinkingConfig: { thinkingLevel: "low" } } },
+		request: { contents: [{ role: "user", parts }], generationConfig: { responseMimeType: "application/json", responseSchema: schema, temperature: 0, ...thinkingLow(model) } },
 		read: (body) => {
-			const parts = (body?.candidates?.[0]?.content?.parts ?? []) as { text?: string; thought?: boolean }[];
-			const text = parts.flatMap((p) => (p.text && !p.thought ? [p.text] : [])).join("");
-			if (!text) throw new DecisionError(`${model} gave no answer${body?.promptFeedback?.blockReason ? ` (blocked: ${body.promptFeedback.blockReason})` : ""}`);
+			const text = generatedText(model, body);
 			let raw: Record<string, { found?: boolean; box_2d?: unknown }>;
 			try {
 				raw = JSON.parse(text);
@@ -113,10 +126,7 @@ function boxCall(url: URL, model: string, req: DecisionRequest): Call {
 			}
 			return Object.fromEntries(ids.map((id, i) => [id, readBox(raw[key(i)])]));
 		},
-		usage: (body) => {
-			const u = body?.usageMetadata;
-			return u ? { input: u.promptTokenCount ?? 0, output: u.candidatesTokenCount ?? 0, thoughts: u.thoughtsTokenCount ?? 0, model: body.modelVersion ?? model } : null;
-		},
+		usage: (body) => generatedUsage(model, body),
 	};
 }
 
@@ -127,7 +137,7 @@ function readBox(a: { found?: boolean; box_2d?: unknown } | undefined): Answers[
 	return { type: "box", box: { left: Math.min(x0, x1), top: Math.min(y0, y1), right: Math.max(x0, x1), bottom: Math.max(y0, y1) }, confidence: 1 };
 }
 
-interface Reply {
+export interface Reply {
 	ok: boolean;
 	status: number;
 	body: any;
@@ -137,7 +147,7 @@ interface Reply {
 }
 
 /** POSTs, waiting out per-minute rate limits and brief overloads; a daily quota, or a wait past MAX_RATE_WAIT_MS, ends it. */
-async function post(call: Call, apiKey: string, timeoutMs: number): Promise<Reply> {
+export async function post(call: { model: string; url: URL; request: object }, apiKey: string, timeoutMs: number): Promise<Reply> {
 	let waitedMs = 0;
 	for (let tries = 1; ; tries++) {
 		const res = await fetch(call.url, { method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey }, body: JSON.stringify(call.request), signal: AbortSignal.timeout(timeoutMs) });
@@ -147,7 +157,7 @@ async function post(call: Call, apiKey: string, timeoutMs: number): Promise<Repl
 		const quotas = quotaIds(body);
 		const message = String((body as any)?.error?.message ?? "");
 		const daily = quotas.some((q) => /PerDay/i.test(q)) || /per day|daily/i.test(message);
-		const delay = retryDelayMs(body) ?? Math.min(30_000, 1000 * 2 ** tries) * (0.75 + Math.random() / 2);
+		const delay = retryDelayMs(body, message) ?? Math.min(30_000, 1000 * 2 ** tries) * (0.75 + Math.random() / 2);
 		if (daily || waitedMs + delay > MAX_RATE_WAIT_MS) return { ok: false, status: res.status, body, text, limited: { quotas, daily, waitedMs, tries } };
 		console.error(`${call.model}: HTTP ${res.status}${quotas.length ? ` (${quotas.join(", ")})` : ""} ${message.slice(0, 120)}; trying again in ${(delay / 1000).toFixed(1)} s`);
 		await sleep(delay);
@@ -155,7 +165,7 @@ async function post(call: Call, apiKey: string, timeoutMs: number): Promise<Repl
 	}
 }
 
-function failure(model: string, r: Reply): string {
+export function failure(model: string, r: Reply): string {
 	const message = String(r.body?.error?.message ?? r.text).slice(0, 300);
 	const l = r.limited;
 	if (l?.daily) return `${model}: the daily quota is used up (${l.quotas.join(", ")}); it resets at midnight Pacific time`;
@@ -171,10 +181,11 @@ function quotaIds(body: any): string[] {
 	return details(body, "QuotaFailure").flatMap((d) => (d.violations ?? []).map((v: { quotaId?: string; quotaMetric?: string }) => v.quotaId ?? v.quotaMetric ?? "?"));
 }
 
-function retryDelayMs(body: any): number | undefined {
+/** RetryInfo's delay, else the message's "Please retry in 58s" (the Decisions API's 429s carry only that), plus up to 1 s so sharers of the key spread out. */
+function retryDelayMs(body: any, message: string): number | undefined {
 	const s = details(body, "RetryInfo")[0]?.retryDelay;
-	const m = typeof s === "string" ? /^([\d.]+)s$/.exec(s) : null;
-	return m ? Math.ceil(Number(m[1]) * 1000) : undefined;
+	const m = (typeof s === "string" ? /^([\d.]+)s$/.exec(s) : null) ?? /retry in ([\d.]+)\s*s\b/i.exec(message);
+	return m ? Math.ceil(Number(m[1]) * 1000 + Math.random() * 1000) : undefined;
 }
 
 function parseJson(text: string): unknown {

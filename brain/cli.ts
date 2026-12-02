@@ -1,33 +1,32 @@
 #!/usr/bin/env node
 import { parseArgs } from "node:util";
-import type { MutableModels } from "@earendil-works/pi-ai/models";
-import { builtinModels } from "@earendil-works/pi-ai/providers/all";
-import { createRegistry, type ConversationId } from "@earendil-works/pi-durable";
 import { armClient, type ArmClient, type ArmState } from "./arm.ts";
 import { DECIDER_KINDS, loadConfig, loadEnv, probability, type Config, type DeciderKind } from "./config.ts";
 import { makeDecider, topChoice, type Answers } from "./decision.ts";
 import { CHOICE_ID, GATE, runGoal, runSkill, type Exit } from "./director.ts";
-import { overseerExtension, startOverseer } from "./overseer.ts";
+import { makeJudge } from "./judge.ts";
+import { makeOverseer } from "./overseer.ts";
 import type { ProgramDeps } from "./program.ts";
 import { readPrompts } from "./prompts.ts";
-import { conversationSink, ctx, openStore, recorded, recordedDecisions, Recorder, requestOf, startRun, StepEntry, TickEntry, updateRun, type RunStatus, type StepData, type Store, type TickData } from "./record.ts";
+import { JudgeEntry, openStore, recorded, recordedDecisions, Recorder, requestOf, runSink, startRun, StepEntry, TickEntry, updateRun, type JudgeData, type RunId, type RunStatus, type Sink, type StepData, type Store, type TickData } from "./record.ts";
 import { skillNamed, SKILLS, type Scratch } from "./skills.ts";
 import { serveUI } from "./ui.ts";
 
 const HELP = `valet: a decision model picks every step of the SO-101 from code skills; armd owns the hardware.
 
-  valet do "<goal>" --what "<object>" [--steps N] [--sure P] [--margin P] [--no-claude]
+  valet do "<goal>" --what "<object>" [--steps N] [--sure P] [--margin P] [--no-judge]
                             the decider picks skills (and how far) toward a goal on the arm, at most N steps (default 24);
                             a choice runs only when at least P sure and P ahead of the next (default from [decider],
-                            0.25 and 0.05; --sure 0 --margin 0 acts on the top choice)
+                            0.25 and 0.05; --sure 0 --margin 0 acts on the top choice); the judge checks key states
   valet skill <name> --what "<object>" [--amount N]
                             run one skill on the arm (find_object, approach, descend, close, lift, ...)
   valet replay --run <id>   re-ask a run's recorded skill choices (same pictures, same words) with --decider;
                             report how often the top choice is the same
-  valet ui                  the debug UI over runs/valet.sqlite, read-only
+  valet ui                  the debug UI over runs/valet.db; it never moves the arm
 
-  --decider <kind>          jev | h2o | chat | gemini (default from [decider], jev)
-  --planner <p/m>           the pi-ai chat model that checks do's checkpoints, e.g. anthropic/claude-opus-5-5
+  --decider <kind>          jev | h2o | gemini (default from [decider], else jev; gemini without TYPESAFE_API_KEY)
+  --judge <model>           the model that checks do's checkpoints (default from [judge], claude-haiku-5-5;
+                            without ANTHROPIC_API_KEY, [judge] fallback, a Gemini model)
   --armd <url>              armd's URL (default from [armd], http://127.0.0.1:8750)
   --config <file>           valet.toml (default: ./valet.toml if present)
   --runs <dir>              where runs are kept (default runs)
@@ -42,7 +41,7 @@ async function main(): Promise<number> {
 		allowPositionals: true,
 		options: {
 			decider: { type: "string" },
-			planner: { type: "string" },
+			judge: { type: "string" },
 			armd: { type: "string" },
 			config: { type: "string" },
 			runs: { type: "string" },
@@ -54,7 +53,7 @@ async function main(): Promise<number> {
 			margin: { type: "string" },
 			amount: { type: "string" },
 			ui: { type: "boolean" },
-			"no-claude": { type: "boolean" },
+			"no-judge": { type: "boolean" },
 			help: { type: "boolean", short: "h" },
 		},
 	});
@@ -71,92 +70,85 @@ async function main(): Promise<number> {
 		if (!DECIDER_KINDS.includes(values.decider as DeciderKind)) throw new Error(`--decider must be one of ${DECIDER_KINDS.join(", ")}`);
 		config.decider.kind = values.decider as DeciderKind;
 	}
+	if (values.judge) config.judge.model = values.judge;
 	if (values.armd) config.armdUrl = values.armd;
 	for (const k of ["sure", "margin"] as const) if (values[k] !== undefined) config.decider.gate[k] = probability(`--${k}`, values[k]);
 
-	const models = builtinModels();
 	if (cmd === "ui") {
-		const store = await openStore(config.runsDir, { readOnly: true });
-		await serveUI({ store, config, models, port: config.uiPort });
-		console.log(`debug UI (read-only) on http://127.0.0.1:${config.uiPort}`);
+		const store = await openStore(config.runsDir);
+		await serveUI({ store, config, port: config.uiPort });
+		console.log(`debug UI on http://127.0.0.1:${config.uiPort}`);
 		return new Promise(() => {});
 	}
-	if (cmd === "replay") return replay(values.run, config, models);
+	if (cmd === "replay") return replay(values.run, config);
 	const arm = armClient(config.armdUrl);
-	if (cmd === "do") return doGoal(arg, values.what, values.steps, config, arm, models, Boolean(values.ui), values["no-claude"] ? null : splitModel(values.planner ?? `${config.planner.provider}/${config.planner.model}`));
-	return oneSkill(arg, values.what, values.amount, config, arm, models);
+	if (cmd === "do") return doGoal(arg, values.what, values.steps, config, arm, Boolean(values.ui), !values["no-judge"]);
+	return oneSkill(arg, values.what, values.amount, config, arm);
 }
 
-async function doGoal(text: string | undefined, what: string | undefined, stepsArg: string | undefined, config: Config, arm: ArmClient, models: MutableModels, withUI: boolean, claude: { provider: string; modelId: string } | null): Promise<number> {
+async function doGoal(text: string | undefined, what: string | undefined, stepsArg: string | undefined, config: Config, arm: ArmClient, withUI: boolean, judged: boolean): Promise<number> {
 	if (!text || !what) throw new Error('valet do "<goal>" --what "<object>" [--steps N]');
 	const steps = stepsArg === undefined ? undefined : Number(stepsArg);
 	if (steps !== undefined && !(Number.isInteger(steps) && steps > 0)) throw new Error("--steps is a whole number above 0");
-	if (claude && !models.getModel(claude.provider, claude.modelId)) throw new Error(`no pi-ai chat model ${claude.provider}/${claude.modelId}`);
-	const decider = await makeDecider(config.decider.kind, { config, models });
-	const registry = createRegistry();
-	const store = await openStore(config.runsDir, { models, registry });
-	registry.install(overseerExtension({ store, skills: SKILLS }));
-	try {
-		await stopUnfinishedRuns(store);
-		const gate = { ...GATE, ...config.decider.gate };
-		const id = await startRun(store, { kind: "do", goal: `${text} (${what})`, planner: claude ? `${claude.provider}/${claude.modelId}` : "none", decider: decider.id, gate });
+	const decider = await makeDecider(config.decider.kind, { config });
+	const judge = judged ? makeJudge(config.judge) : null;
+	const words = readPrompts(config.runsDir);
+	const store = await openStore(config.runsDir);
+	const gate = { ...GATE, ...config.decider.gate };
+	const id = await startRun(store, { kind: "do", goal: `${text} (${what})`, overseer: judge?.id ?? "none", decider: decider.id, gate });
+	return finish(store, id, async () => {
 		if (withUI) {
-			await serveUI({ store, config, models, port: config.uiPort });
+			await serveUI({ store, config, port: config.uiPort });
 			console.log(`debug UI on http://127.0.0.1:${config.uiPort}`);
 		}
-		console.log(`run #${id}: ${text}\nobject ${what}, decider ${decider.id} (acts at p ${gate.sure}, ${gate.margin} ahead), armd ${arm.url}`);
-		void follow(store, id);
-		const recorder = new Recorder(store.framesDir, conversationSink(store, id));
-		const overseer = claude ? await startOverseer(store, id, claude, recorder) : undefined;
-		const helpers = { prompts: () => readPrompts(config.runsDir), gate, ...(overseer ? { overseer } : {}) };
+		console.log(`run #${id}: ${text}\nobject ${what}, decider ${decider.id} (acts at p ${gate.sure}, ${gate.margin} ahead), judge ${judge?.id ?? "none"}, armd ${arm.url}`);
+		const recorder = new Recorder(store.framesDir, printing(runSink(store, id)));
+		const overseer = judge ? makeOverseer({ store, run: id, recorder, judge }) : undefined;
+		const helpers = { prompts: () => words, gate, ...(overseer ? { overseer } : {}) };
 		const report = await runGoal({ text, what, ...(steps ? { steps } : {}) }, { arm, model: recorded(decider, recorder), recorder, view: config.viewpoints.wrist }, stopOnCtrlC(), SKILLS, {}, helpers);
-		await updateRun(store, id, (r) => Object.assign(r, { status: RUN_STATUS[report.exit], endedAt: Date.now(), summary: `${report.exit}: ${report.reason}` }));
 		console.log(`run #${id}: ${report.exit}: ${report.reason}`);
-		return report.exit === "done" ? 0 : 1;
-	} finally {
-		await store.close();
-	}
+		return { status: RUN_STATUS[report.exit], summary: `${report.exit}: ${report.reason}`, code: report.exit === "done" ? 0 : 1 };
+	});
 }
 
 const RUN_STATUS: Record<Exit, RunStatus> = { done: "done", stuck: "stopped", unsure: "stopped", budget: "stopped", interrupted: "stopped", failed: "failed" };
 
-async function oneSkill(name: string | undefined, what: string | undefined, amountArg: string | undefined, config: Config, arm: ArmClient, models: MutableModels): Promise<number> {
+async function oneSkill(name: string | undefined, what: string | undefined, amountArg: string | undefined, config: Config, arm: ArmClient): Promise<number> {
 	if (!name || !what) throw new Error('valet skill <name> --what "<object>" [--amount N]');
 	const skill = skillNamed(name);
 	const amount = amountArg === undefined ? undefined : Number(amountArg);
 	if (amount !== undefined && (!skill.amount || !Number.isFinite(amount))) throw new Error(skill.amount ? "--amount is a number" : `${name} takes no amount`);
-	const decider = await makeDecider(config.decider.kind, { config, models });
-	const store = await openStore(config.runsDir, { models });
-	try {
-		await stopUnfinishedRuns(store);
+	const decider = await makeDecider(config.decider.kind, { config });
+	const store = await openStore(config.runsDir);
+	const label = `${name}${skill.amount && amount !== undefined ? ` ${amount} ${skill.amount.unit}` : ""}: ${what}`;
+	const id = await startRun(store, { kind: "skill", goal: label, decider: decider.id });
+	return finish(store, id, async () => {
 		await arm.hold();
-		const label = `${name}${skill.amount && amount !== undefined ? ` ${amount} ${skill.amount.unit}` : ""}: ${what}`;
-		const id = await startRun(store, { kind: "skill", goal: label, planner: "none", decider: decider.id });
-		const recorder = new Recorder(store.framesDir, conversationSink(store, id));
+		const recorder = new Recorder(store.framesDir, printing(runSink(store, id)));
 		const deps: ProgramDeps = { arm, model: recorded(decider, recorder), recorder, view: config.viewpoints.wrist };
 		const scratch: Scratch = {};
 		const args = { what, ...(amount !== undefined ? { amount } : {}) };
 		const run = await runSkill(skill, args, scratch, deps, stopOnCtrlC(), "skill");
 		const step: StepData = { task: "skill", step: 1, goal: label, what, skill: name, amount: amount ?? null, unit: (amount !== undefined && skill.amount?.unit) || null, p: null, ok: run.result.ok, why: run.result.why, result: recorder.redact(run.result), log: run.log, held: recorder.redact(scratch.held ?? null), ms: run.ms };
 		await recorder.step(step);
-		await updateRun(store, id, (r) => Object.assign(r, { status: run.result.ok ? "done" : "failed", endedAt: Date.now(), summary: run.result.why }));
 		console.log(JSON.stringify({ run: id, ...run }, null, 2));
-		return run.result.ok ? 0 : 1;
-	} finally {
-		await store.close();
-	}
+		return { status: run.result.ok ? "done" : "failed", summary: run.result.why, code: run.result.ok ? 0 : 1 };
+	});
 }
 
 /** Re-asks every skill choice a run recorded, verbatim, and counts how often the top choice is the same. */
-async function replay(runId: string | undefined, config: Config, models: MutableModels): Promise<number> {
+async function replay(runId: string | undefined, config: Config): Promise<number> {
 	if (!runId) throw new Error("valet replay --run <id> [--decider <kind>]");
-	const decider = await makeDecider(config.decider.kind, { config, models });
-	const store = await openStore(config.runsDir, { models });
-	try {
-		const asked = (await recordedDecisions(store, Number(runId) as ConversationId)).filter((t) => t.role === "step");
-		if (!asked.length) throw new Error(`run ${runId} has no recorded skill choices`);
-		const id = await startRun(store, { kind: "replay", goal: `replay of run #${runId}`, planner: "none", decider: decider.id });
-		const recorder = new Recorder(store.framesDir, conversationSink(store, id));
+	const decider = await makeDecider(config.decider.kind, { config });
+	const store = await openStore(config.runsDir);
+	const asked = (await recordedDecisions(store, Number(runId))).filter((t) => t.role === "step");
+	if (!asked.length) {
+		await store.close();
+		throw new Error(`run ${runId} has no recorded skill choices`);
+	}
+	const id = await startRun(store, { kind: "replay", goal: `replay of run #${runId}`, decider: decider.id });
+	return finish(store, id, async () => {
+		const recorder = new Recorder(store.framesDir, runSink(store, id));
 		const model = recorded(decider, recorder);
 		let same = 0;
 		for (const t of asked) {
@@ -176,12 +168,26 @@ async function replay(runId: string | undefined, config: Config, models: Mutable
 			console.log(`${t.task}#${t.tick}: recorded ${then?.choice} (p ${then?.p.toFixed(2)}) -> now ${now?.choice} (p ${now?.p.toFixed(2)})`);
 		}
 		const summary = `same top choice as recorded on ${same}/${asked.length} steps`;
-		await updateRun(store, id, (r) => Object.assign(r, { status: "done", endedAt: Date.now(), summary }));
 		console.log(`run #${id}: ${summary}`);
-		return 0;
+		return { status: "done", summary, code: 0 };
+	});
+}
+
+/** Runs a run's body and records how it ended; a body that throws marks the run failed with the error. */
+async function finish(store: Store, id: RunId, body: () => Promise<{ status: RunStatus; summary: string; code: number }>): Promise<number> {
+	let end: { status: RunStatus; summary: string; code: number };
+	try {
+		end = await body();
+	} catch (e) {
+		end = { status: "failed", summary: (e as Error).message, code: 1 };
+		console.error(`valet: ${end.summary}`);
+	}
+	try {
+		await updateRun(store, id, (r) => Object.assign(r, { status: end.status, endedAt: Date.now(), summary: end.summary }));
 	} finally {
 		await store.close();
 	}
+	return end.code;
 }
 
 /** The first Ctrl-C stops the goal or skill at its next arm call and holds the arm; a second one quits at once. */
@@ -195,62 +201,27 @@ function stopOnCtrlC(): AbortSignal {
 	return stop.signal;
 }
 
-/**
- * Runs an earlier process left unfinished would resume as soon as this process schedules work, and could move the arm
- * for a goal nobody is watching; they are stopped instead, and their records kept.
- */
-async function stopUnfinishedRuns(store: Store): Promise<void> {
-	const inspection = await store.harness.inspect(ctx);
-	const ids = new Set(inspection.tasks.map((t) => t.record.conversationId as ConversationId));
-	for (const id of ids) {
-		const conv = await store.harness.conversation(id, ctx);
-		if (!conv) continue;
-		console.log(`stopping run #${id}, left unfinished by an earlier process`);
-		await conv.abort(ctx);
-		await updateRun(store, id, (r) => {
-			if (r.status === "running") Object.assign(r, { status: "stopped", summary: "left unfinished by an earlier process; stopped when a new run started", endedAt: Date.now() });
-		}).catch(() => undefined);
-	}
-}
-
-async function follow(store: Store, id: ConversationId): Promise<void> {
-	const conv = await store.harness.conversation(id, ctx);
-	if (!conv) return;
-	const watch = await conv.watch(ctx);
-	const seen = new Set<string>();
-	const show = (entries: readonly { id: unknown; kind: string; data?: unknown; model?: readonly unknown[] }[]) => {
-		for (const e of entries) {
-			const key = String(e.id);
-			if (seen.has(key)) continue;
-			seen.add(key);
-			if (e.kind === TickEntry.kind) {
-				const t = e.data as TickData;
+/** Records to `sink`, and prints a line for each decision, step and judge verdict as it is recorded. */
+function printing(sink: Sink): Sink {
+	return {
+		async append(kind, data) {
+			await sink.append(kind, data);
+			if (kind === TickEntry.kind) {
+				const t = data as TickData;
 				const r = t.reading as { action?: string; p?: number } | null;
 				const what = r?.action ?? Object.keys((t.questions as object | null) ?? {}).join(", ");
 				const line = t.error ? `error: ${t.error}` : `${what}${t.step ? ` ${t.step}` : ""}${r?.p == null ? "" : ` (p ${r.p.toFixed(2)})`}`;
 				console.log(`  ${t.role} ${t.task}#${t.tick ?? "-"} ${line}  [${t.ms.model} ms]`);
-			} else if (e.kind === StepEntry.kind) {
-				const s = e.data as StepData;
+			} else if (kind === StepEntry.kind) {
+				const s = data as StepData;
 				console.log(`  -> ${s.skill}${s.amount == null ? "" : ` ${s.amount} ${s.unit}`}: ${s.ok ? "ok" : "not ok"}: ${s.why}  [${(s.ms / 1000).toFixed(1)} s]`);
-			} else if (e.kind === "pi.assistant") {
-				const msg = e.model?.[0] as { content?: { type: string; name?: string; text?: string }[] } | undefined;
-				for (const c of msg?.content ?? []) {
-					if (c.type === "toolCall") console.log(`claude: ${c.name}`);
-					else if (c.type === "text" && c.text?.trim()) console.log(`claude: ${c.text.trim().slice(0, 400)}`);
-				}
+			} else if (kind === JudgeEntry.kind) {
+				const j = data as JudgeData;
+				const v = j.verdict as { agree?: boolean; why?: string } | null;
+				console.log(`  judge ${j.checkpoint}: ${v ? `${v.agree ? "agrees" : "disagrees"}: ${v.why}` : `error: ${j.error}`}  [${j.ms} ms]`);
 			}
-		}
+		},
 	};
-	show(watch.value.entries as never);
-	watch.start(async (call) => {
-		if (call.kind === "value") show(call.value.entries as never);
-	});
-}
-
-function splitModel(spec: string): { provider: string; modelId: string } {
-	const i = spec.indexOf("/");
-	if (i < 1) throw new Error(`expected provider/model, got ${JSON.stringify(spec)}`);
-	return { provider: spec.slice(0, i), modelId: spec.slice(i + 1) };
 }
 
 main().then(

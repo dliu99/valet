@@ -1,15 +1,9 @@
 import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import type { Models } from "@earendil-works/pi-ai/models";
-import { createModels } from "@earendil-works/pi-ai/models";
-import { createRegistry, defineDoc, defineEntry, Harness, type ConversationId, type EntryRecord, type Registry } from "@earendil-works/pi-durable";
-import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
+import { DatabaseSync } from "node:sqlite";
 import type { ArmState, Frame, Motion } from "./arm.ts";
 import type { Answers, DecideCtx, DecisionModel, DecisionRequest, Exchange, ImageName, Json, JsonObject } from "./decision.ts";
-
-export const ctx = BACKGROUND_CONTEXT;
 
 export interface FrameRef {
 	[key: string]: Json;
@@ -51,7 +45,7 @@ export interface MotionData {
 	ms: number;
 }
 
-/** One step toward a goal (brain/director.ts): the skill Jev chose, or done, stuck or unsure, and what came of it. */
+/** One step toward a goal (brain/director.ts): the skill the decider chose, or done, stuck or unsure, and what came of it. */
 export interface StepData {
 	[key: string]: Json;
 	task: string;
@@ -61,7 +55,7 @@ export interface StepData {
 	skill: string;
 	amount: number | null;
 	unit: string | null;
-	/** Jev's probability for the choice; null when a person ran the skill directly. */
+	/** The decider's probability for the choice; null when a person ran the skill directly. */
 	p: number | null;
 	ok: boolean;
 	why: string;
@@ -71,19 +65,27 @@ export interface StepData {
 	ms: number;
 }
 
-export interface LlmRequestData {
+/** One checkpoint put to the judge (brain/overseer.ts): what it was sent, its exact exchange, and its verdict. */
+export interface JudgeData {
 	[key: string]: Json;
+	checkpoint: string;
+	n: number;
 	model: string;
-	api: string;
-	body: Json;
-	t: number;
+	sent: JsonObject;
+	frames: string[];
+	wire: { request: Json; response: Json };
+	usage: Json;
+	verdict: Json;
+	ms: number;
+	error: string | null;
 }
 
-export const TickEntry = defineEntry<TickData>("valet.tick");
-export const MotionEntry = defineEntry<MotionData>("valet.motion");
-export const StepEntry = defineEntry<StepData>("valet.step");
-export const LlmRequestEntry = defineEntry<LlmRequestData>("valet.llm_request");
+export const TickEntry = { kind: "valet.tick" } as const;
+export const MotionEntry = { kind: "valet.motion" } as const;
+export const StepEntry = { kind: "valet.step" } as const;
+export const JudgeEntry = { kind: "valet.judge" } as const;
 
+export type RunId = number;
 export type RunKind = "do" | "skill" | "replay";
 export type RunStatus = "running" | "done" | "stopped" | "failed";
 
@@ -95,93 +97,126 @@ export interface RunState {
 	endedAt: number | null;
 	status: RunStatus;
 	summary: string | null;
-	planner: string;
+	/** The judge asked at a `do` run's checkpoints, or "none". */
+	overseer: string;
 	decider: string;
-	/** Claude's verdicts at the checkpoints of a `do` run. */
+	/** The judge's verdicts at the checkpoints of a `do` run. */
 	checkpoints: Json[];
 	/** How sure a `do` choice had to be to run; null on runs from before it was recorded (they used 0.25 and 0.05). */
 	gate: { sure: number; margin: number } | null;
 }
 
-export const RunDoc = defineDoc<RunState>({
-	kind: "valet.run",
-	version: 1,
-	scope: "conversation",
-	history: "latest",
-	fork: "initial",
-	initial: () => ({ kind: "do", goal: "", startedAt: 0, endedAt: null, status: "running", summary: null, planner: "", decider: "", checkpoints: [], gate: null }),
-	checkpointWhen: () => true,
-});
-
-export interface RunIndexState {
-	[key: string]: Json;
-	runs: { conversationId: number; kind: RunKind; goal: string; startedAt: number }[];
+export interface Entry {
+	id: number;
+	kind: string;
+	t: number;
+	data: JsonObject;
 }
 
-export const RunIndex = defineDoc<RunIndexState>({
-	kind: "valet.runs",
-	version: 1,
-	scope: "conversation",
-	history: "latest",
-	fork: "initial",
-	initial: () => ({ runs: [] }),
-	checkpointWhen: () => true,
-});
-
+/** runs/valet.db: a row per run (its RunState as JSON) and a row per entry (a tick, step, motion, judge call, ...). */
 export interface Store {
-	harness: Harness;
+	db: DatabaseSync;
 	runsDir: string;
 	framesDir: string;
-	readOnly: boolean;
 	close(): Promise<void>;
 }
 
-export async function openStore(runsDir: string, opts: { readOnly?: boolean; models?: Models; registry?: Registry } = {}): Promise<Store> {
+const DB_FILE = "valet.db";
+/** The store before runs/valet.db, kept by pi-durable; imported once, then left alone. */
+const LEGACY_FILE = "valet.sqlite";
+/** pi-durable keeps document kinds as JSON strings. */
+const LEGACY_RUN_KIND = JSON.stringify("valet.run");
+
+export async function openStore(runsDir: string): Promise<Store> {
 	const framesDir = join(runsDir, "frames");
 	mkdirSync(framesDir, { recursive: true });
-	const storage = await openNodeSqliteStorage(join(runsDir, "valet.sqlite"));
-	const harness = await Harness.open(
-		storage,
-		{ models: opts.models ?? createModels(), registry: opts.registry ?? createRegistry(), readOnly: opts.readOnly },
-		ctx,
-	);
-	return { harness, runsDir, framesDir, readOnly: Boolean(opts.readOnly), close: () => harness.close(ctx) };
+	const file = join(runsDir, DB_FILE);
+	const fresh = !existsSync(file);
+	const db = new DatabaseSync(file);
+	db.exec(`PRAGMA journal_mode = WAL;
+		PRAGMA busy_timeout = 5000;
+		CREATE TABLE IF NOT EXISTS runs (id INTEGER PRIMARY KEY AUTOINCREMENT, started_at INTEGER NOT NULL, doc TEXT NOT NULL);
+		CREATE TABLE IF NOT EXISTS entries (id INTEGER PRIMARY KEY AUTOINCREMENT, run INTEGER NOT NULL, kind TEXT NOT NULL, t INTEGER NOT NULL, data TEXT NOT NULL);
+		CREATE INDEX IF NOT EXISTS entries_by_run ON entries (run, id);`);
+	const legacy = join(runsDir, LEGACY_FILE);
+	if (fresh && existsSync(legacy)) console.error(`imported ${importLegacy(db, legacy)} runs from ${legacy} into ${file}`);
+	return { db, runsDir, framesDir, close: async () => db.close() };
 }
 
-export async function startRun(store: Store, init: Pick<RunState, "kind" | "goal" | "planner" | "decider"> & Partial<Pick<RunState, "gate">>): Promise<ConversationId> {
-	const conv = await store.harness.createConversation({ ownership: { kind: "ownerless" } }, ctx);
+/**
+ * Copies each run's RunDoc and its entries, keeping run ids; overseer conversation turns keep their pi.* kinds. A RunDoc
+ * kept only its latest revision, always a whole document (history "latest", a checkpoint on every change).
+ */
+function importLegacy(db: DatabaseSync, file: string): number {
+	const old = new DatabaseSync(file, { readOnly: true });
+	try {
+		const runs = old
+			.prepare(
+				`SELECT d.owner_id AS id, r.content AS doc FROM documents d JOIN document_revisions r ON r.document_id = d.id
+				WHERE d.kind = ? AND r.kind = 'base' AND r.seq = (SELECT max(seq) FROM document_revisions WHERE document_id = d.id) ORDER BY d.owner_id`,
+			)
+			.all(LEGACY_RUN_KIND) as { id: number; doc: string }[];
+		const entries = old.prepare("SELECT record FROM entries WHERE conversation_id = ? ORDER BY id");
+		const addRun = db.prepare("INSERT INTO runs (id, started_at, doc) VALUES (?, ?, ?)");
+		const addEntry = db.prepare("INSERT INTO entries (run, kind, t, data) VALUES (?, ?, ?, ?)");
+		db.exec("BEGIN");
+		for (const r of runs) {
+			const { planner, tasks: _tasks, programs: _programs, ...doc } = JSON.parse(r.doc);
+			addRun.run(r.id, doc.startedAt ?? 0, JSON.stringify({ ...doc, overseer: planner ?? "none", checkpoints: doc.checkpoints ?? [], gate: doc.gate ?? null }));
+			let t = doc.startedAt ?? 0;
+			for (const e of entries.all(r.id) as { record: string }[]) {
+				const rec = JSON.parse(e.record) as { kind: string; data?: JsonObject; model?: Json };
+				t = typeof rec.data?.t === "number" ? rec.data.t : t;
+				addEntry.run(r.id, rec.kind, t, JSON.stringify(rec.data ?? { model: rec.model ?? null }));
+			}
+		}
+		db.exec("COMMIT");
+		return runs.length;
+	} catch (e) {
+		if (db.isTransaction) db.exec("ROLLBACK");
+		throw e;
+	} finally {
+		old.close();
+	}
+}
+
+export async function startRun(store: Store, init: Pick<RunState, "kind" | "goal" | "decider"> & Partial<Pick<RunState, "overseer" | "gate">>): Promise<RunId> {
 	const startedAt = Date.now();
-	await conv.commit(async (tx) => {
-		Object.assign(await tx.doc(RunDoc, conv.id), { ...init, startedAt, status: "running" });
-	}, ctx);
-	const root = await store.harness.root(ctx);
-	await root.commit(async (tx) => {
-		(await tx.doc(RunIndex, root.id)).runs.push({ conversationId: conv.id, kind: init.kind, goal: init.goal, startedAt });
-	}, ctx);
-	return conv.id;
+	const doc: RunState = { kind: init.kind, goal: init.goal, startedAt, endedAt: null, status: "running", summary: null, overseer: init.overseer ?? "none", decider: init.decider, checkpoints: [], gate: init.gate ?? null };
+	return Number(store.db.prepare("INSERT INTO runs (started_at, doc) VALUES (?, ?)").run(startedAt, JSON.stringify(doc)).lastInsertRowid);
 }
 
-export async function updateRun(store: Store, id: ConversationId, change: (run: RunState) => void): Promise<void> {
-	const conv = await store.harness.conversation(id, ctx);
-	if (!conv) throw new Error(`no run ${id}`);
-	await conv.commit(async (tx) => change((await tx.doc(RunDoc, id)) as RunState), ctx);
+export function getRun(store: Store, id: RunId): RunState | undefined {
+	const row = store.db.prepare("SELECT doc FROM runs WHERE id = ?").get(id) as { doc: string } | undefined;
+	return row ? (JSON.parse(row.doc) as RunState) : undefined;
 }
 
-export async function runEntries(store: Store, id: ConversationId): Promise<EntryRecord[]> {
-	const conv = await store.harness.conversation(id, ctx);
-	if (!conv) throw new Error(`no run ${id}`);
-	const entries: EntryRecord[] = [];
-	let cursor;
-	do {
-		const page = await conv.entries({ order: "ascending" }, 500, cursor, ctx);
-		entries.push(...page.items);
-		cursor = page.next;
-	} while (cursor);
-	return entries;
+/** Every run, newest first. */
+export function listRuns(store: Store): (RunState & { id: RunId })[] {
+	return (store.db.prepare("SELECT id, doc FROM runs ORDER BY id DESC").all() as { id: number; doc: string }[]).map((r) => ({ ...(JSON.parse(r.doc) as RunState), id: r.id }));
+}
+
+export async function updateRun(store: Store, id: RunId, change: (run: RunState) => void): Promise<void> {
+	store.db.exec("BEGIN IMMEDIATE");
+	try {
+		const run = getRun(store, id);
+		if (!run) throw new Error(`no run ${id}`);
+		change(run);
+		store.db.prepare("UPDATE runs SET doc = ? WHERE id = ?").run(JSON.stringify(run), id);
+		store.db.exec("COMMIT");
+	} catch (e) {
+		store.db.exec("ROLLBACK");
+		throw e;
+	}
+}
+
+export async function runEntries(store: Store, id: RunId): Promise<Entry[]> {
+	const rows = store.db.prepare("SELECT id, kind, t, data FROM entries WHERE run = ? ORDER BY id").all(id) as { id: number; kind: string; t: number; data: string }[];
+	return rows.map((r) => ({ id: r.id, kind: r.kind, t: r.t, data: JSON.parse(r.data) as JsonObject }));
 }
 
 /** A run's answered decisions, each with its entry id. */
-export async function recordedDecisions(store: Store, id: ConversationId): Promise<(TickData & { entry: string })[]> {
+export async function recordedDecisions(store: Store, id: RunId): Promise<(TickData & { entry: string })[]> {
 	return (await runEntries(store, id)).flatMap((e) => (e.kind === TickEntry.kind && (e.data as TickData).answers ? [{ ...(e.data as TickData), entry: String(e.id) }] : []));
 }
 
@@ -200,14 +235,11 @@ export interface Sink {
 	append(kind: string, data: JsonObject): Promise<void>;
 }
 
-export function conversationSink(store: Store, id: ConversationId): Sink {
+export function runSink(store: Store, run: RunId): Sink {
+	const insert = store.db.prepare("INSERT INTO entries (run, kind, t, data) VALUES (?, ?, ?, ?)");
 	return {
 		async append(kind, data) {
-			const conv = await store.harness.conversation(id, ctx);
-			if (!conv) throw new Error(`no conversation ${id}`);
-			await conv.commit(async (tx) => {
-				await tx.appendEntry(id, { kind, data });
-			}, ctx);
+			insert.run(run, kind, Date.now(), JSON.stringify(data));
 		},
 	};
 }
@@ -223,7 +255,8 @@ export function fileSink(path: string): Sink {
 
 /** What the caller made of the answers, kept with the decision. */
 export interface DecisionPlan {
-	reading: { action: string; p: number };
+	/** p is after prompts.json's weights when `weighted` (the weighted probabilities) is there; the raw ones are the answers'. */
+	reading: { action: string; p: number; weighted?: Record<string, number> };
 	motion: Motion | null;
 	step: string | null;
 }
@@ -289,8 +322,8 @@ export class Recorder {
 		return this.sink.append(StepEntry.kind, data);
 	}
 
-	llmRequest(model: { provider: string; id: string; api: string }, body: unknown): Promise<void> {
-		return this.sink.append(LlmRequestEntry.kind, { model: `${model.provider}/${model.id}`, api: model.api, body: this.redact(body), t: Date.now() });
+	judge(data: JudgeData): Promise<void> {
+		return this.sink.append(JudgeEntry.kind, data);
 	}
 }
 
@@ -362,4 +395,3 @@ function imageBytes(s: string): Buffer | undefined {
 	const png = bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47;
 	return jpeg || png ? bytes : undefined;
 }
-

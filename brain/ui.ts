@@ -1,12 +1,10 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import { join } from "node:path";
-import type { MutableModels } from "@earendil-works/pi-ai/models";
-import type { ConversationId } from "@earendil-works/pi-durable";
 import { armClient, type ArmState } from "./arm.ts";
 import { DECIDER_KINDS, type Config, type DeciderKind } from "./config.ts";
 import { makeDecider, type DecisionModel, type Exchange } from "./decision.ts";
-import { ctx, fileSink, recorded, recordedDecisions, Recorder, requestOf, RunDoc, RunIndex, runEntries, type Store } from "./record.ts";
+import { fileSink, getRun, listRuns, recorded, recordedDecisions, Recorder, requestOf, runEntries, type RunId, type Store } from "./record.ts";
 import { GATE } from "./director.ts";
 import { CLAIMS, ON_DISAGREE } from "./overseer.ts";
 import { LOCATE_MIN_CONFIDENCE } from "./program.ts";
@@ -22,7 +20,6 @@ const LIVE_MAX_SIDE = 960;
 export interface UIOptions {
 	store: Store;
 	config: Config;
-	models: MutableModels;
 	port: number;
 }
 
@@ -33,7 +30,7 @@ export async function serveUI(opts: UIOptions): Promise<Server> {
 	const library = skillLibrary();
 	const deciders = new Map<DeciderKind, Promise<DecisionModel>>();
 	const decider = (kind: DeciderKind) => {
-		if (!deciders.has(kind)) deciders.set(kind, makeDecider(kind, { config, models: opts.models }));
+		if (!deciders.has(kind)) deciders.set(kind, makeDecider(kind, { config }));
 		return deciders.get(kind)!;
 	};
 
@@ -64,13 +61,13 @@ export async function serveUI(opts: UIOptions): Promise<Server> {
 				const frame = await live.wrist().catch((e: Error) => e);
 				return frame instanceof Error ? send(502, { error: frame.message }) : send(200, frame, "image/jpeg");
 			}
-			if (req.method === "GET" && url.pathname === "/api/runs") return send(200, await listRuns(store));
-			if (req.method === "GET" && parts[0] === "api" && parts[1] === "runs" && parts[2]) return send(200, await runDetail(store, frames, Number(parts[2]) as ConversationId));
+			if (req.method === "GET" && url.pathname === "/api/runs") return send(200, { runs: listRuns(store).map(({ checkpoints: _, ...r }) => r) });
+			if (req.method === "GET" && parts[0] === "api" && parts[1] === "runs" && parts[2]) return send(200, await runDetail(store, Number(parts[2])));
 			if (req.method === "POST" && url.pathname === "/api/reask") {
 				const body = JSON.parse(await readBody(req)) as { run: number; entry: string; decider: DeciderKind };
 				if (!DECIDER_KINDS.includes(body.decider)) return send(400, { error: `decider: one of ${DECIDER_KINDS.join(", ")}` });
 				const model = await decider(body.decider);
-				const t = (await recordedDecisions(store, body.run as ConversationId)).find((x) => x.entry === String(body.entry));
+				const t = (await recordedDecisions(store, body.run)).find((x) => x.entry === String(body.entry));
 				if (!t) return send(404, { error: "no such decision" });
 				const box = { exchange: undefined as Exchange | undefined };
 				const t0 = performance.now();
@@ -145,7 +142,7 @@ function precondition(ready: NonNullable<Skill["ready"]>): string {
 	return arrow ? arrow[2]!.replace(new RegExp(`\\b${arrow[1]}\\.`, "g"), "").trim() : src;
 }
 
-/** Claude's rewrites of the words Jev reads (brain/prompts.ts), or why they could not be read. */
+/** The words the decider reads, as runs/prompts.json overrides them, or why it could not be read. */
 function promptsNow(runsDir: string) {
 	const file = join(runsDir, "prompts.json");
 	try {
@@ -155,21 +152,10 @@ function promptsNow(runsDir: string) {
 	}
 }
 
-async function listRuns(store: Store) {
-	const root = await store.harness.root(ctx).catch(() => undefined);
-	const index = root ? await store.harness.snapshot(RunIndex, root.id, ctx) : undefined;
-	const runs = [];
-	for (const r of [...(index?.runs ?? [])].reverse()) {
-		const run = await store.harness.snapshot(RunDoc, r.conversationId as ConversationId, ctx);
-		if (run) runs.push({ id: r.conversationId, kind: run.kind, goal: run.goal, status: run.status, startedAt: run.startedAt, endedAt: run.endedAt, planner: run.planner, decider: run.decider, summary: run.summary });
-	}
-	return { runs };
-}
-
-async function runDetail(store: Store, frames: Recorder, id: ConversationId) {
-	const run = await store.harness.snapshot(RunDoc, id, ctx);
+async function runDetail(store: Store, id: RunId) {
+	const run = getRun(store, id);
 	if (!run) return { error: "no such run" };
-	const entries = (await runEntries(store, id)).map((e) => ({ id: String(e.id), kind: e.kind, data: e.data, model: e.model ? frames.redact(e.model) : undefined }));
+	const entries = (await runEntries(store, id)).map((e) => ({ ...e, id: String(e.id) }));
 	return { id, run, entries };
 }
 

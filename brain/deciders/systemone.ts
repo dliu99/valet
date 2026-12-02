@@ -1,7 +1,6 @@
-import { TYPESAFE_CLASSIFIER_MODELS } from "@earendil-works/pi-ai/providers/typesafe.models";
 import { DecisionError, type Answer, type Answers, type DecisionModel, type DecisionRequest, type Exchange, type JsonObject, type Question } from "../decision.ts";
 
-export const JEV_BASE_URL = Object.values(TYPESAFE_CLASSIFIER_MODELS).find((m) => m.id === "jev-latest")?.baseUrl ?? "https://api.typesafe.ai/v1/";
+export const JEV_BASE_URL = "https://api.typesafe.ai/v1/";
 export const H2O_BASE_URL = "http://127.0.0.1:8741/v1";
 
 const IMAGE_OPT_IN = { "TypeSafe-Danger-Zone-Images": "true" };

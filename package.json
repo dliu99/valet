@@ -2,7 +2,7 @@
   "name": "valet",
   "version": "0.3.0",
   "private": true,
-  "description": "The brain of valet: Jev picks every move of an SO-101 arm, Claude writes Jev's cards, armd owns the hardware.",
+  "description": "The brain of valet: Jev or Gemini picks every step of an SO-101 arm from code skills, Claude Haiku judges key states, armd owns the hardware.",
   "type": "module",
   "engines": {
     "node": ">=22.19"
@@ -16,10 +16,6 @@
     "check": "tsc --noEmit"
   },
   "dependencies": {
-    "@earendil-works/chord": "1.5.2",
-    "@earendil-works/pi-ai": "1.5.2",
-    "@earendil-works/pi-durable": "1.5.2",
-    "@earendil-works/pi-schema": "1.5.2",
     "smol-toml": "^1.4.2"
   },
   "devDependencies": {

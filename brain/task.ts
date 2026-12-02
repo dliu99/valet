@@ -27,7 +27,7 @@ const GRIP_MEANING: Record<ArmState["grip"], string> = {
 	unknown: "unknown",
 };
 
-/** The arm's pose and what its gripper sensed, as Jev reads them in `state`. */
+/** The arm's pose and what its gripper sensed, as the decider reads them in `state`. */
 export function armFacts(arm: ArmState): JsonObject {
 	return {
 		arm: {

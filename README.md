@@ -20,7 +20,8 @@ npm install
 SAM 3 masks (`POST /segment`, `segment()` in skills) need mlx-vlm; the `sam` extra in `pyproject.toml`
 says what to install without disturbing LeRobot. The model (1.7 GB) loads on the first request.
 
-Keys come from `.env`: `TYPESAFE_API_KEY` for Jev, `GEMINI_API_KEY` for Gemini, `ANTHROPIC_API_KEY` for Claude.
+Keys come from `.env`: `TYPESAFE_API_KEY` for Jev, `GEMINI_API_KEY` for Gemini, `ANTHROPIC_API_KEY` for the judge
+(Claude Haiku; without it a Gemini model judges, and `--no-judge` runs without one).
 
 ## Run
 
@@ -30,12 +31,14 @@ uv run --no-sync valet-armd serve
 npm run valet -- do "Pick up the white box and set it down 10 cm to the left." --what "white box" --ui
 ```
 
-Without the arm, serve `--fake --allow-motion` (or `--sim --allow-motion`) and pick a decider you have a key for,
-e.g. `--decider gemini`.
+Without the arm, serve `--fake --allow-motion` (or `--sim --allow-motion`). Without `TYPESAFE_API_KEY` the decider
+is Gemini (`--decider` picks another).
 
 `valet ui` shows every step: the frame, the decider's answers, what the skill did, the checkpoints, and the exact
 wire request and response; any decision can be re-asked with another decider. `valet replay --run <id>` re-asks a
-whole run's skill choices. Runs are kept in `runs/valet.sqlite`, frames under `runs/frames/<sha256>.jpg`.
+whole run's skill choices. Runs are kept in `runs/valet.db` (runs from an older `runs/valet.sqlite` are copied in
+when it is first opened), frames under `runs/frames/<sha256>.jpg`. The decider reads `runs/prompts.json`'s wording,
+fixed for each run; the judge's proposed rewordings are appended to `runs/proposals.jsonl` for the offline optimizer.
 
 ## Checks
 

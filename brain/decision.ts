@@ -7,23 +7,9 @@ export type JsonObject = { [key: string]: Json };
 
 export type ImageName = Cam;
 
-export interface BoxQuestion {
-	type: "box";
-	instructions: string;
-}
-export interface Box {
-	left: number;
-	top: number;
-	right: number;
-	bottom: number;
-}
-export interface BoxAnswer {
-	type: "box";
-	box: Box;
-	confidence: number;
-}
-export type Question = ClassifierQuestion | BoxQuestion;
-export type Answer = ClassifierAnswer | BoxAnswer;
+/** Decision models answer yes/no, choice and score questions only; locating an object is SAM 3's job (armd /segment). */
+export type Question = ClassifierQuestion;
+export type Answer = ClassifierAnswer;
 export type Answers = Record<string, Answer>;
 
 export interface DecisionRequest {
@@ -48,7 +34,11 @@ export interface Exchange {
 }
 
 export interface DecideCtx {
+<<<<<<< HEAD
 	/** step: a skill choice toward a goal (brain/director.ts); ask: a look inside a skill; replay: a re-ask of a recorded decision. */
+=======
+	/** step: a skill choice toward a goal (brain/director.ts); ask: a look inside a skill; replay: a re-ask or an eval. */
+>>>>>>> origin/main
 	role: "step" | "ask" | "replay";
 	task?: string;
 	tick?: number;
@@ -57,11 +47,16 @@ export interface DecideCtx {
 
 export interface Caps {
 	maxSide: number;
+	/** For a decider that reads each question in its own pass (h2o): ask the skill choice alone, then only the chosen
+	 * skill's amount, instead of every offered skill's amount with the choice. */
+	askAmountAfterChoice?: boolean;
 }
 
 export interface DecisionModel {
 	id: string;
 	caps: Caps;
+	/** The exact request it would send for `req`, when that is fixed by `req` alone; the eval caches answers by it. */
+	wire?(req: DecisionRequest): unknown;
 	decide(req: DecisionRequest, ctx: DecideCtx): Promise<Answers>;
 }
 
@@ -82,7 +77,8 @@ export function yesProbability(a: Answer | undefined): number | undefined {
 
 export interface DeciderDeps {
 	config: Config;
-	models?: import("@earendil-works/pi-ai/models").Models;
+	/** Needed by the chat decider only. */
+	chat?: import("./models.ts").ChatModels;
 }
 
 export async function makeDecider(kind: DeciderKind, deps: DeciderDeps): Promise<DecisionModel> {
@@ -95,16 +91,24 @@ export async function makeDecider(kind: DeciderKind, deps: DeciderDeps): Promise
 			baseUrl: config.decider.baseUrl || (jev ? JEV_BASE_URL : H2O_BASE_URL),
 			model: config.decider.model || (jev ? "jev-latest" : "h2o-lightning-4b"),
 			apiKey: jev ? requireKey("TYPESAFE_API_KEY", "--decider jev") : undefined,
+			// h2o runs on this Mac: seconds per question, longer while its weights load.
+			timeoutMs: jev ? 20_000 : 120_000,
+			// h2o re-reads the whole prompt for every question: a smaller frame and fewer questions are what make it fast
+			...(jev ? {} : { attentionMode: config.decider.attentionMode || undefined, maxSide: 320, askAmountAfterChoice: true }),
 		});
 	}
 	if (kind === "gemini") {
+<<<<<<< HEAD
 		const { gemini, GEMINI_DECISION_MODEL } = await import("./deciders/gemini.ts");
 		return gemini({ apiKey: requireKey("GEMINI_API_KEY", "--decider gemini"), model: config.decider.model || GEMINI_DECISION_MODEL, boxModel: config.decider.boxModel, baseUrl: config.decider.baseUrl });
+=======
+		const { geminiDecider } = await import("./deciders/gemini.ts");
+		return geminiDecider({ apiKey: requireKey("GEMINI_API_KEY", "--decider gemini"), model: config.decider.model || "gemini-decision-1", resolution: config.decider.resolution, url: config.decider.baseUrl });
+>>>>>>> origin/main
 	}
 	const { chatDecider } = await import("./deciders/chat.ts");
-	if (!deps.models) throw new Error("the chat decider needs a pi-ai Models collection");
-	const [provider, ...rest] = config.decider.chat.split("/");
-	return chatDecider(deps.models, provider!, rest.join("/"));
+	if (!deps.chat) throw new Error("the chat decider needs pi-ai chat models");
+	return chatDecider(deps.chat.models, deps.chat.resolve(config.decider.chat));
 }
 
 function requireKey(name: string, why: string): string {

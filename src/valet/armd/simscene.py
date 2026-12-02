@@ -1,5 +1,6 @@
-"""The simulated SO-101 on a table with the white box, built with MjSpec so every quantity a sim-to-real
-fit may change lives in one dataclass."""
+"""The simulated SO-101 (MuJoCo Menagerie's model) on a table with up to three boxes and a target square, built
+with MjSpec so every quantity a sim-to-real fit may change lives in one dataclass. The boxes, their sizes and
+colours and the square are set per episode (simtask.py) without rebuilding the model."""
 
 from __future__ import annotations
 
@@ -8,16 +9,24 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
-os.environ.setdefault("MUJOCO_GL", "cgl")
+os.environ.setdefault("MUJOCO_GL", "cgl" if os.uname().sysname == "Darwin" else "egl")
 
 import mujoco
 
 ROOT = Path(__file__).resolve().parents[3]
-ARM_XML = ROOT / "sim" / "src" / "valet_sim" / "model" / "so101.xml"
+ARM_XML = ROOT / "sim" / "model" / "so101.xml"
 DESK_TEXTURE = ROOT / "SO101" / "textures" / "desk.png"
 WRIST_CAMERA = "wrist_cam"
 SIDE_CAMERA = "side_cam"
 CAMERA_PARTS = ("wrist_camera_lens", "wrist_camera_pcb")
+BOXES = 3
+NEAR_CLIP_M = 0.004
+PARKED_XY = (2.0, 2.0)
+WHITE = (0.96, 0.96, 0.97, 1.0)
+
+
+def box_name(i: int) -> str:
+    return f"box{i}"
 
 
 @dataclass(frozen=True)
@@ -28,6 +37,7 @@ class BoxSpec:
     d: float = 0.06
     h: float = 0.09
     yaw_deg: float = 0.0
+    rgba: tuple[float, float, float, float] = WHITE
     mass_kg: float = 0.03
     friction: float = 0.8
 
@@ -35,13 +45,13 @@ class BoxSpec:
 @dataclass(frozen=True)
 class Look:
     """Everything about how the scene renders that a sim-to-real fit may adjust. The wrist camera is
-    `python -m valet.armd.simfit`'s fit to the real fixed jaw's outline, held level at roll -90° and looking
-    along the jaws; Menagerie's mount looks 33° below them."""
+    `python -m valet.armd.simfit`'s fit to the real fixed jaw's outline (jaw IoU 0.16 -> 0.64 over Menagerie's
+    mount), held level at roll -90° and looking along the jaws; Menagerie's mount looks 33° below them."""
 
     arm_rgba: tuple[float, float, float, float] = (0.93, 0.93, 0.91, 1.0)
     arm_glow: float = 0.3
-    box_rgba: tuple[float, float, float, float] = (0.96, 0.96, 0.97, 1.0)
     desk_rgba: tuple[float, float, float, float] = (1.0, 1.0, 1.0, 1.0)
+    target_rgba: tuple[float, float, float, float] = (0.15, 0.35, 0.85, 1.0)
     wrist_fovy_deg: float = 83.6
     wrist_pos: tuple[float, float, float] = (0.00831, 0.05303, -0.03891)
     wrist_quat: tuple[float, float, float, float] = (0.977626, -0.203913, -0.044585, -0.026063)
@@ -52,7 +62,12 @@ class Look:
 
 @dataclass(frozen=True)
 class SceneSpec:
-    box: BoxSpec = field(default_factory=BoxSpec)
+    """The boxes the model is built with; an episode resizes, recolours and moves them. Boxes past the episode's
+    count are parked off the table, out of view. The largest box an episode uses must fit the built size."""
+
+    boxes: tuple[BoxSpec, ...] = (BoxSpec(),)
+    target_xy: tuple[float, float] | None = None
+    target_size_m: float = 0.07
     look: Look = field(default_factory=Look)
     table_z: float = 0.0
 
@@ -78,23 +93,33 @@ def build(scene: SceneSpec = SceneSpec()) -> mujoco.MjModel:
     spec.visual.quality.shadowsize = 2048
 
     world = spec.worldbody
+    tz = scene.table_z
     if DESK_TEXTURE.is_file():
         spec.add_texture(name="desk", type=mujoco.mjtTexture.mjTEXTURE_2D, file=str(DESK_TEXTURE))
         desk = spec.add_material(name="desk", rgba=list(look.desk_rgba), texrepeat=[6, 6], texuniform=True)
         desk.textures[mujoco.mjtTextureRole.mjTEXROLE_RGB] = "desk"
-        world.add_geom(name="table", type=mujoco.mjtGeom.mjGEOM_PLANE, size=[1.5, 1.5, 0.05], pos=[0, 0, scene.table_z], material="desk")
+        world.add_geom(name="table", type=mujoco.mjtGeom.mjGEOM_PLANE, size=[1.5, 1.5, 0.05], pos=[0, 0, tz], material="desk")
     else:
-        world.add_geom(name="table", type=mujoco.mjtGeom.mjGEOM_PLANE, size=[1.5, 1.5, 0.05], pos=[0, 0, scene.table_z], rgba=[0.59, 0.58, 0.54, 1])
-
+        world.add_geom(name="table", type=mujoco.mjtGeom.mjGEOM_PLANE, size=[1.5, 1.5, 0.05], pos=[0, 0, tz], rgba=[0.59, 0.58, 0.54, 1])
+    world.add_geom(name="wall", type=mujoco.mjtGeom.mjGEOM_BOX, size=[0.01, 1.5, 0.6], pos=[0.9, 0, tz + 0.6],
+                   rgba=[0.75, 0.75, 0.73, 1], contype=0, conaffinity=0)
     world.add_light(name="ceiling", pos=[0.3, 0.1, 1.2], dir=[0, 0, -1], diffuse=[look.ceiling_light] * 3, castshadow=True)
     world.add_light(name="window", pos=[-0.4, 0.6, 0.8], dir=[0.5, -0.6, -0.6], diffuse=[look.ceiling_light * 0.5] * 3, castshadow=False)
 
-    b = scene.box
-    yaw = math.radians(b.yaw_deg)
-    body = world.add_body(name="box", pos=[b.x, b.y, scene.table_z + b.h / 2], quat=[math.cos(yaw / 2), 0, 0, math.sin(yaw / 2)])
-    body.add_freejoint(name="box")
-    body.add_geom(name="box", type=mujoco.mjtGeom.mjGEOM_BOX, size=[b.w / 2, b.d / 2, b.h / 2], mass=b.mass_kg,
-                  rgba=list(look.box_rgba), friction=[b.friction, 0.01, 0.001], condim=4, solref=[0.01, 1])
+    s = scene.target_size_m / 2
+    target_xy = scene.target_xy or PARKED_XY
+    world.add_geom(name="target", type=mujoco.mjtGeom.mjGEOM_BOX, size=[s, s, 0.0005], pos=[*target_xy, tz + 0.0005],
+                   rgba=list(look.target_rgba), contype=0, conaffinity=0)
 
-    world.add_camera(name=SIDE_CAMERA, pos=[0.28, -0.55, 0.18], xyaxes=[1, 0, 0, 0, 0.3, 1], fovy=55)
-    return spec.compile()
+    for i in range(BOXES):
+        b = scene.boxes[i] if i < len(scene.boxes) else BoxSpec(x=PARKED_XY[0] + 0.2 * i, y=PARKED_XY[1])
+        yaw = math.radians(b.yaw_deg)
+        body = world.add_body(name=box_name(i), pos=[b.x, b.y, tz + b.h / 2], quat=[math.cos(yaw / 2), 0, 0, math.sin(yaw / 2)])
+        body.add_freejoint(name=box_name(i))
+        body.add_geom(name=box_name(i), type=mujoco.mjtGeom.mjGEOM_BOX, size=[b.w / 2, b.d / 2, b.h / 2], mass=b.mass_kg,
+                      rgba=list(b.rgba), friction=[b.friction, 0.01, 0.001], condim=4, solref=[0.01, 1])
+
+    world.add_camera(name=SIDE_CAMERA, pos=[0.28, -0.55, tz + 0.18], xyaxes=[1, 0, 0, 0, 0.3, 1], fovy=55)
+    model = spec.compile()
+    model.vis.map.znear = NEAR_CLIP_M / model.stat.extent
+    return model

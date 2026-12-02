@@ -173,6 +173,51 @@ def describe(found: list[Instance], band: np.ndarray, with_mask: bool = False) -
     return out
 
 
+OUTLINE_COLOURS = ((255, 40, 40), (40, 120, 255), (255, 220, 0), (255, 0, 255), (0, 230, 230), (255, 140, 0), (120, 255, 60), (255, 255, 255))
+MAX_CANDIDATES = len(OUTLINE_COLOURS)
+
+
+def candidates(found: dict[str, list[Instance]], band: np.ndarray) -> list[tuple[str, Instance]]:
+    """Every whole instance any prompt found, best first, one per object (masks that overlap by SAME_OBJECT_IOU are
+    one object): what a decision model chooses among. An instance cut off by the frame's edge cannot be placed."""
+    pool = sorted(((p, i) for p, found_p in found.items() for i in found_p if i.score >= FOUND_SCORE), key=lambda pi: -pi[1].score)
+    out: list[tuple[str, Instance]] = []
+    for p, i in pool:
+        if not (i.mask & band).any() and not any(_iou(i.mask, j.mask) > SAME_OBJECT_IOU for _, j in out):
+            out.append((p, i))
+    return out[:MAX_CANDIDATES]
+
+
+def outlined(image: Image.Image, masks: list[np.ndarray]) -> Image.Image:
+    """The frame with each mask's outline drawn thick in its own colour and its number (1, 2, ...) beside it."""
+    from PIL import ImageDraw, ImageFont
+
+    out = image.convert("RGB").copy()
+    px = np.asarray(out).copy()
+    w, h = out.size
+    thick = max(3, round(0.006 * max(w, h)))
+    for k, mask in enumerate(masks):
+        m = Image.fromarray(mask.astype(np.uint8) * 255)
+        edge = (np.asarray(m.filter(ImageFilter.MaxFilter(2 * thick + 1))) > 0) & ~(np.asarray(m.filter(ImageFilter.MinFilter(3))) > 0)
+        px[edge] = OUTLINE_COLOURS[k % len(OUTLINE_COLOURS)]
+    out = Image.fromarray(px)
+    draw = ImageDraw.Draw(out)
+    font = ImageFont.load_default(size=max(18, round(0.045 * max(w, h))))
+    for k, mask in enumerate(masks):
+        ys, xs = np.nonzero(mask)
+        x = int(xs.min())
+        y = int(ys[xs == x].mean())
+        label = str(k + 1)
+        l, t, r, b = draw.textbbox((0, 0), label, font=font)
+        pad = round(0.3 * (b - t))
+        # Just left of the outline's leftmost point, or inside it when that is the frame's edge.
+        bx = x - (r - l) - 2 * pad - thick if x - (r - l) - 2 * pad - thick >= 0 else x + thick
+        by = min(max(0, y - (b - t) // 2 - pad), h - (b - t) - 2 * pad)
+        draw.rectangle((bx, by, bx + (r - l) + 2 * pad, by + (b - t) + 2 * pad), fill=OUTLINE_COLOURS[k % len(OUTLINE_COLOURS)])
+        draw.text((bx + pad - l, by + pad - t), label, fill=(0, 0, 0), font=font)
+    return out
+
+
 def _iou(a: np.ndarray, b: np.ndarray) -> float:
     u = np.logical_or(a, b).sum()
     return float(np.logical_and(a, b).sum() / u) if u else 0.0

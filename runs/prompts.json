@@ -513,6 +513,48 @@
    "checkpoint": "handback",
    "at": 1795228132447,
    "was": "Target height for the jaw tips above the desk, well below where they are now. Any jar, bottle or pill container: 1.5, never more. Flat box: 1. Anything else: a little under half its height."
+  },
+  {
+   "target": "find_object",
+   "text": "Re-locate the object. Use when unlocated (even if visible), toppled or pushed off its spot, or approach keeps refusing; not if it stands just past the jaw tip.",
+   "reason": "offline eval: acted right 200.0->224.5, acted wrong 170.5->141.5, top-1 53.8%->61.0% on 378.0 labelled steps (split val), mean of 2 passes",
+   "decider": "chat:anthropic/claude-haiku-5-5",
+   "at": 1796014319474,
+   "was": "Look for the object and work out where it stands on the desk. Run this first when the object hasn't been located yet, even if it is clearly in the picture."
+  },
+  {
+   "target": "nudge_left",
+   "text": "Shifts jaws toward image left. Use only when the object is left of the fixed jaw's tip or under it, never when the object is anywhere right of the jaw.",
+   "reason": "offline eval: acted right 200.0->224.5, acted wrong 170.5->141.5, top-1 53.8%->61.0% on 378.0 labelled steps (split val), mean of 2 passes",
+   "decider": "chat:anthropic/claude-haiku-5-5",
+   "at": 1796014319474,
+   "was": "Move the jaws toward image left. Use this when the object is left of the fixed jaw or under it; it carries the fixed jaw past the object so the object ends up in the opening to the jaw's right."
+  },
+  {
+   "target": "descend.amount",
+   "text": "How high should jaw tips stop? About half the object's height, sized from its top's width; flat or squat items lowest.",
+   "reason": "offline eval: acted right 200.0->224.5, acted wrong 170.5->141.5, top-1 53.8%->61.0% on 378.0 labelled steps (split val), mean of 2 passes",
+   "decider": "chat:anthropic/claude-haiku-5-5",
+   "at": 1796014319474,
+   "was": "How high above the desk should the jaw tips stop? Flat box: about 1.5 cm. Bottle or can lying on its side: about half its thickness. Upright object: about half its height, judged against its top's width; a squat jar may be only 5 cm tall, so stop lower after a close on nothing at that height."
+  },
+  {
+   "target": "line_up",
+   "text": "Shifts open jaws sideways/out, never down. Pick when the object's top centre is above the fixed jaw's tip or desk shows between jaw and object.",
+   "reason": "offline eval: acted right 200.0->224.5, acted wrong 170.5->141.5, top-1 53.8%->61.0% on 378.0 labelled steps (split val), mean of 2 passes",
+   "decider": "chat:anthropic/claude-haiku-5-5",
+   "at": 1796014319474,
+   "was": "Ask Claude to move the open jaws sideways or out a little until the object sits in the opening right of the fixed jaw. It never lowers the jaws: once the object touches or nearly touches the fixed jaw's right side with its middle level with the tip, use descend instead."
   }
- ]
+ ],
+ "deciders": {
+  "chat:anthropic/claude-haiku-5-5": {
+   "texts": {
+    "find_object": "Re-locate the object. Use when unlocated (even if visible), toppled or pushed off its spot, or approach keeps refusing; not if it stands just past the jaw tip.",
+    "nudge_left": "Shifts jaws toward image left. Use only when the object is left of the fixed jaw's tip or under it, never when the object is anywhere right of the jaw.",
+    "descend.amount": "How high should jaw tips stop? About half the object's height, sized from its top's width; flat or squat items lowest.",
+    "line_up": "Shifts open jaws sideways/out, never down. Pick when the object's top centre is above the fixed jaw's tip or desk shows between jaw and object."
+   }
+  }
+ }
 }

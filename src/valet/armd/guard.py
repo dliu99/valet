@@ -102,12 +102,15 @@ class Guard:
         self._interrupted = reason
 
     def follow(self, path: Iterable[np.ndarray], stall: Callable[[Reading, np.ndarray], bool] | None = None,
-               stop_on_lag: bool = False) -> Followed:
+               stop_on_lag: bool = False, lag_deg: float | None = None) -> Followed:
         """Writes each goal of `path` a tick apart, engaging the arm first if it is not. With `stop_on_lag`, a joint
-        falling LAG_STOP_DEG behind its goal (the arm pressing on something) stops it and holds it there."""
+        falling LAG_STOP_DEG behind its goal (the arm pressing on something) stops it and holds it there. With
+        `lag_deg`, a gentler touch: a joint falling `lag_deg` further behind than it did at the start (when it already
+        sagged under the load) stops it."""
         if self.goal is None:
             self.hold()
         last = self.read()
+        baseline = np.abs(last.q - self.goal)[:ARM_JOINTS] if lag_deg is not None else None
         peak = np.abs(last.amps)
         stopped, stalled = None, None
         for goal in path:
@@ -124,7 +127,7 @@ class Guard:
             self.clock.sleep(self.tick_s - (self.clock.now() - t0))
             last = self.read()
             peak = np.maximum(peak, np.abs(last.amps))
-            stopped = self._hold_if_lagging(last) if stop_on_lag else None
+            stopped = self._hold_if_lagging(last, lag_deg, baseline) if stop_on_lag or lag_deg is not None else None
             if stopped:
                 break
             if stall and stall(last, goal):
@@ -134,16 +137,18 @@ class Guard:
             self.clock.sleep(self.settle_s)
             last = self.read()
             peak = np.maximum(peak, np.abs(last.amps))
-            stopped = self._hold_if_lagging(last) if stop_on_lag else None
+            stopped = self._hold_if_lagging(last, lag_deg, baseline) if stop_on_lag or lag_deg is not None else None
         self.peak = peak
         return Followed(stopped, stalled, last)
 
-    def _hold_if_lagging(self, r: Reading) -> str | None:
+    def _hold_if_lagging(self, r: Reading, lag_deg: float | None = None, baseline: np.ndarray | None = None) -> str | None:
         with self._bus:
             if self.goal is None:
                 return self._interrupted or "relaxed"
             lag = np.abs(r.q - self.goal)[:ARM_JOINTS]
-            if np.max(lag) <= LAG_STOP_DEG:
+            if baseline is not None:
+                lag = lag - baseline
+            if np.max(lag) <= (lag_deg if lag_deg is not None else LAG_STOP_DEG):
                 return None
             i = int(np.argmax(lag))
             hold_here = self.goal.copy()

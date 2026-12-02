@@ -61,9 +61,11 @@ def _number(motion: dict, key: str) -> float:
 
 
 class Mover:
-    def __init__(self, guard: Guard, kin: Kinematics, poses: PoseBook, max_speed_dps: float, table_z: float = 0.0):
+    def __init__(self, guard: Guard, kin: Kinematics, poses: PoseBook, max_speed_dps: float, table_z: float = 0.0, clearance=None):
         self.guard = guard
         self.table_z = table_z
+        # How low the gripper, jaws and wrist camera come for a joint reading (clearance.Clearance); None skips the check.
+        self.clearance = clearance
         self.kin = kin
         self.poses = poses
         self.max_speed_dps = max_speed_dps
@@ -98,7 +100,7 @@ class Mover:
                 target[:ARM_JOINTS] = self.kin.solve(target[PAN], reach, z, now.pitch_deg + d["pitch_deg"], target[ROLL], start, self.guard.limit)
             except Unreachable as e:
                 raise self._unreachable(e, target[PAN], reach, z, target[ROLL], start) from e
-        return self.move_joints(target, speed, bool(motion.get("stop_on_contact")))
+        return self.move_joints(target, speed, bool(motion.get("stop_on_contact")), motion.get("contact_deg"))
 
     def to(self, motion: dict) -> Outcome:
         start = self._engaged_goal()
@@ -114,7 +116,7 @@ class Mover:
             target[:ARM_JOINTS] = self.kin.solve(target[PAN], reach, z, given.get("pitch_deg", now.pitch_deg), target[ROLL], start, self.guard.limit)
         except Unreachable as e:
             raise self._unreachable(e, target[PAN], reach, z, target[ROLL], start) from e
-        return self.move_joints(target, _number(motion, "speed_dps") or self.max_speed_dps, bool(motion.get("stop_on_contact")))
+        return self.move_joints(target, _number(motion, "speed_dps") or self.max_speed_dps, bool(motion.get("stop_on_contact")), motion.get("contact_deg"))
 
     def teleop(self, command: Callable[[], dict[str, float]]) -> Outcome:
         """Drives the arm at the velocities `command()` gives each tick, as a game pad would. The jaw tips: `side` toward
@@ -149,7 +151,12 @@ class Mover:
                 if idle >= TELEOP_IDLE_S:
                     return
                 if any(cur[j] for j in ARM):
-                    q = self._clamped(q + np.array([cur[j] for j in ARM] + [0.0]) * dt)
+                    nxt = self._clamped(q + np.array([cur[j] for j in ARM] + [0.0]) * dt)
+                    if self._into_desk(q, [nxt]):
+                        for j in ARM:
+                            cur[j] = 0.0
+                    else:
+                        q = nxt
                     tip = None
                 elif moving:
                     if tip is None:
@@ -169,6 +176,8 @@ class Mover:
                         nxt[:ARM_JOINTS] = solve(pan, reach, z, pitch, roll, q)
                         if float(np.max(np.abs(nxt - q)[:ARM_JOINTS])) > TELEOP_MAX_JOINT_STEP_DEG:
                             raise Unreachable("a joint would swing too far in one tick")
+                        if self._into_desk(q, [nxt]):
+                            raise Unreachable("into the desk")
                         q, tip = nxt, [pan, reach, z, pitch, roll]
                     except Unreachable:
                         for k in (*TELEOP_TIP_AXES, *TELEOP_TILT_AXES):
@@ -199,7 +208,7 @@ class Mover:
             raise ArmdError(400, "bad_request", str(e)) from e
         return Outcome(True)
 
-    def move_joints(self, target: np.ndarray, speed_dps: float, stop_on_contact: bool = False) -> Outcome:
+    def move_joints(self, target: np.ndarray, speed_dps: float, stop_on_contact: bool = False, contact_deg=None) -> Outcome:
         """Eases every joint to `target` (kept inside the joint limits) at up to `speed_dps`. With `stop_on_contact`
         (the skills ask for it), a joint falling behind its goal, as when the arm presses on something, stops it."""
         start = self._engaged_goal()
@@ -208,8 +217,28 @@ class Mover:
         biggest = float(np.max(np.abs(target - start)[:ARM_JOINTS]))
         n = max(1, math.ceil(EASED_PEAK_OVER_MEAN_SPEED * biggest / speed / self.guard.tick_s))
         path = [start + (target - start) * _smoothstep(k / n) for k in range(1, n + 1)]
-        followed = self.guard.follow(path, stop_on_lag=stop_on_contact)
+        hit = self._into_desk(start, path)
+        if hit:
+            return Outcome(False, refused=hit)
+        if contact_deg is not None and (isinstance(contact_deg, bool) or not isinstance(contact_deg, (int, float)) or contact_deg <= 0):
+            raise ArmdError(400, "bad_request", "contact_deg is how many degrees of extra lag count as touching, above 0")
+        followed = self.guard.follow(path, stop_on_lag=stop_on_contact, lag_deg=None if contact_deg is None else float(contact_deg))
         return Outcome(followed.stopped is None, stopped=followed.stopped)
+
+    def _into_desk(self, start: np.ndarray, path: list[np.ndarray]) -> str | None:
+        """Why the path would drive part of the gripper or the camera into the desk, or None. A path that starts that
+        low may go no lower."""
+        if self.clearance is None:
+            return None
+        from .clearance import FLOOR_M
+
+        start_z, _ = self.clearance.lowest(start)
+        floor = min(FLOOR_M, start_z - 0.001)
+        for q in path[::2] + [path[-1]]:
+            z, part = self.clearance.lowest(q)
+            if z < floor:
+                return f"{part} would come down to {z * 100:.1f} cm from the desk (it may not go below {FLOOR_M * 100:.1f} cm)"
+        return None
 
     def grip(self, to: object, pct: object = None) -> Outcome:
         if to not in ("open", "close"):

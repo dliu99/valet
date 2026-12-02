@@ -151,8 +151,8 @@ export function makeRobot(id: string, deps: ProgramDeps, stop: AbortSignal, log:
 		},
 		arm: async () => (live(), armSummary(await deps.arm.state())),
 		// Skills' moves stop where the arm presses on something (lower finds a target's top that way); the debug UI's do not.
-		moveTo: async (p: Pose) => (live(), motion({ kind: "to", ...metres(p), stop_on_contact: true })),
-		move: async (p: Pose) => (live(), motion({ kind: "delta", ...metres(p), stop_on_contact: true })),
+		moveTo: async (p: Pose, o: { speed_dps?: number; contact_deg?: number } = {}) => (live(), motion({ kind: "to", ...metres(p), stop_on_contact: true, ...o })),
+		move: async (p: Pose, o: { speed_dps?: number; contact_deg?: number } = {}) => (live(), motion({ kind: "delta", ...metres(p), stop_on_contact: true, ...o })),
 		pose: async (name: string) => (live(), motion({ kind: "pose", name })),
 		grip: async (to: "open" | "close", pct?: number) => {
 			live();

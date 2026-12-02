@@ -64,7 +64,7 @@ export interface Overseer {
 	/** Claude's verdict on a checkpoint; null when it gave none (the check did not run, which is not agreement). */
 	look(l: Look): Promise<Verdict | null>;
 	/** One call before the goal starts: the grasp and the optional skills, from the first picture and the arm manual. */
-	plan(p: { goal: string; what: string; to?: string; frame: Frame; skills: { name: string; says: string; planned: boolean }[] }): Promise<Plan | null>;
+	plan(p: { goal: string; what: string; to?: string; frame: Frame; scene: unknown; skills: { name: string; says: string; planned: boolean }[] }): Promise<Plan | null>;
 }
 
 export interface OverseerServices {
@@ -184,7 +184,8 @@ export async function startOverseer(store: Store, id: ConversationId, model: { p
 					goal: p.goal,
 					object: p.what,
 					...(p.to ? { target: p.to } : {}),
-					how_to_answer: "Call plan once. Choose how to grip from the picture and the arm manual (where the object is, how far out, its shape), name the special-purpose skills (planned: true) the goal needs, and give the steps in order in a sentence or two. The fast decision model then picks every step from the skills, reading your steps.",
+					measured: p.scene,
+					how_to_answer: "Call plan once. Choose how to grip from the picture, the measured scene (where the object stands, how far out, its size, what else is on the desk) and the arm manual, name the special-purpose skills (planned: true) the goal needs, and give the steps in order in a sentence or two. The fast decision model then picks every step from the skills, reading your steps.",
 					skills: p.skills,
 					camera: WRIST_CONVENTION,
 					arm_manual: ARM_MANUAL,

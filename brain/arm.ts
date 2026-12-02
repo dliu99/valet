@@ -126,6 +126,7 @@ export interface SegmentOptions {
 	candidates?: boolean;
 }
 export const SEGMENT_TIMEOUT_MS = 60_000;
+export const ACT_TIMEOUT_MS = 90_000;
 
 export type Triangulated = { ok: true; xyz_m: number[]; pan_deg: number; reach_m: number; height_m: number; gap_m: number; angle_deg: number } | { ok: false; why: string; angle_deg: number };
 
@@ -192,7 +193,8 @@ export function armClient(url: string, timeoutMs = 15_000): ArmClient {
 		url,
 		state: () => call("GET", "/state"),
 		frames: (cams, maxSide) => call("POST", "/frames", maxSide ? { cams, max_side: maxSide } : { cams }),
-		act: (motion) => call("POST", "/act", { motion }),
+		// A slow move (a held slice re-tilted at 12°/s) outlasts the default wait.
+		act: (motion) => call("POST", "/act", { motion }, Math.max(timeoutMs, ACT_TIMEOUT_MS)),
 		hold: () => call("POST", "/hold"),
 		relax: () => call("POST", "/relax"),
 		teleop: (v) => call("POST", "/teleop", v),

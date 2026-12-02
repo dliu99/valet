@@ -125,7 +125,7 @@ export function makeRobot(id: string, deps: ProgramDeps, stop: AbortSignal, log:
 		try {
 			const r = await deps.arm.act(m).finally(() => void (movedAt = performance.now()));
 			await deps.recorder.motion({ task: id, tick: calls, motion: m, result: r as never, error: null, ms: Math.round(performance.now() - t0) });
-			if (!r.ok && !r.stopped) throw new Error(`refused: ${r.refused}`);
+			if (!r.ok && !r.stopped) throw Object.assign(new Error(`refused: ${r.refused}`), r.floor ? { floor: r.floor } : {});
 			return { result: r.ok ? "moved" : `stopped: ${r.stopped}`, arm: armSummary(r.after) };
 		} catch (e) {
 			const error = e instanceof ArmError ? `${e.kind}: ${e.message}` : (e as Error).message;

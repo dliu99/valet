@@ -2,7 +2,11 @@ import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
 import { defineExtension, defineTool, GenerationTask, hook, section, type ConversationId, type Extension } from "@earendil-works/pi-durable";
 import type { Frame } from "./arm.ts";
 import { conversationSink, ctx, Recorder, RunDoc, updateRun, type RunState, type Store } from "./record.ts";
+import { readFileSync } from "node:fs";
 import { WRIST_CONVENTION } from "./words.ts";
+
+/** What the planner needs to know about the arm's body (also the agent's): reach by tilt, the jaws, the camera, grips. */
+const ARM_MANUAL = readFileSync(new URL("./arm-manual.md", import.meta.url), "utf8");
 
 /** States where code stops and asks Claude, whatever Jev chose: the claims a wrong step would build on. */
 export type CheckpointKind = "found" | "aligned" | "gripped" | "done" | "handback";
@@ -47,8 +51,20 @@ export interface Verdict {
 	move?: { right_cm: number; out_cm: number };
 }
 
+export interface Plan {
+	/** How to grip: from above, from the side, or a flat thing slid under. */
+	grasp: "top" | "side" | "flat" | "none";
+	/** The special-purpose skills the goal needs (they are offered to the decider only when named here). */
+	skills: string[];
+	/** The steps in order, in a sentence or two, for the decider to read. */
+	steps: string;
+}
+
 export interface Overseer {
-	look(l: Look): Promise<Verdict>;
+	/** Claude's verdict on a checkpoint; null when it gave none (the check did not run, which is not agreement). */
+	look(l: Look): Promise<Verdict | null>;
+	/** One call before the goal starts: the grasp and the optional skills, from the first picture and the arm manual. */
+	plan(p: { goal: string; what: string; to?: string; frame: Frame; skills: { name: string; says: string; planned: boolean }[] }): Promise<Plan | null>;
 }
 
 export interface OverseerServices {
@@ -71,6 +87,25 @@ export function overseerExtension(svc: OverseerServices): Extension {
 			}),
 		],
 		tools: [
+			defineTool({
+				name: "plan",
+				description: "Your plan for the goal, before it starts. Call it once, when asked for a plan.",
+				parameters: {
+					type: "object",
+					properties: {
+						grasp: { type: "string", enum: ["top", "side", "flat", "none"], description: "how to grip: from above, from the side with level jaws, a flat thing slid under, or no grip" },
+						skills: { type: "array", items: { type: "string" }, description: "the special-purpose skills (planned: true) the goal needs; the others are always offered" },
+						steps: { type: "string", description: "the steps in order, in a sentence or two" },
+					},
+					required: ["grasp", "skills", "steps"],
+					additionalProperties: false,
+				},
+				execute: async (args, api) => {
+					const plan = args as { grasp: string; skills: string[]; steps: string };
+					await updateRun(svc.store, api.conversationId, (run) => Object.assign(run, { plan }));
+					return { output: [{ type: "text", text: "Recorded." } as TextContent], control: { terminate: true } };
+				},
+			}),
 			defineTool({
 				name: "verdict",
 				description: "Your judgement of this checkpoint's claim. Call it once per checkpoint.",
@@ -140,7 +175,28 @@ export async function startOverseer(store: Store, id: ConversationId, model: { p
 			const run = (await store.harness.snapshot(RunDoc, id, ctx)) as RunState;
 			const mine = ((run.checkpoints ?? []) as { n: number; agree: boolean; why: string; next?: { skill: string; amount?: number }; move?: { right_cm: number; out_cm: number } }[]).filter((c) => c.n === n).at(-1);
 			pending.delete(id);
-			return mine ? { agree: mine.agree, why: mine.why, ...(mine.next ? { next: mine.next } : {}), ...(mine.move ? { move: mine.move } : {}) } : { agree: true, why: "Claude gave no verdict; going on as Jev said" };
+			return mine ? { agree: mine.agree, why: mine.why, ...(mine.next ? { next: mine.next } : {}), ...(mine.move ? { move: mine.move } : {}) } : null;
+		},
+		async plan(p) {
+			const text = JSON.stringify(
+				{
+					request: "plan",
+					goal: p.goal,
+					object: p.what,
+					...(p.to ? { target: p.to } : {}),
+					how_to_answer: "Call plan once. Choose how to grip from the picture and the arm manual (where the object is, how far out, its shape), name the special-purpose skills (planned: true) the goal needs, and give the steps in order in a sentence or two. The fast decision model then picks every step from the skills, reading your steps.",
+					skills: p.skills,
+					camera: WRIST_CONVENTION,
+					arm_manual: ARM_MANUAL,
+				},
+				null,
+				1,
+			);
+			recorder.saveFrame(p.frame);
+			const sub = await conv.submit({ type: "input", content: [{ type: "text", text }, { type: "image", data: p.frame.data_b64, mimeType: p.frame.mime }], requestId: "plan" }, ctx);
+			await sub.wait(ctx);
+			const run = (await store.harness.snapshot(RunDoc, id, ctx)) as RunState;
+			return (run.plan as unknown as Plan | undefined) ?? null;
 		},
 	};
 }
@@ -150,4 +206,5 @@ model, picks each step from a fixed set of code skills by reading short texts an
 step out. At checkpoints code stops and shows you pictures and a claim; judge the claim from the pictures and call \
 verdict once. Disagree only when the pictures show the claim is wrong: code acts on your answer as the checkpoint says. \
 At a handback, when one of skills_ready_now would get the goal moving again, name it in next_skill (with next_amount \
-for a skill with an amount): code runs it and Jev carries on from there.`;
+for a skill with an amount): code runs it and Jev carries on from there. Before a goal starts, code asks you for a \
+plan: call plan once, from the picture and the arm manual.`;

@@ -23,6 +23,22 @@ So: **level jaws only work from about 26 cm out; straight down only works within
 shrinks: far out and high is out of reach. A move to a pose out of reach is refused with the tilts that would work
 there; nothing moves.
 
+How low the jaw tips can go (every part of the gripper and camera kept off the desk, roll -90):
+
+| reach | level (0) | 10 | 20 | 30-90 |
+|---|---|---|---|---|
+| 22 cm | 11 cm | 7 cm | 1.2 cm | 1 cm |
+| 24 cm | 9 cm | 4 cm | 1 cm | 1 cm |
+| 26 cm | 7 cm | 1.8 cm | 1 cm | 1 cm |
+| 28 cm | 3.5 cm | 1.8 cm | 1 cm | 1 cm |
+| 30-36 cm | 3.2 cm | 1.8 cm | 1 cm | 1 cm |
+
+Close in, level jaws cannot come low: the forearm slopes down toward the jaws and the wrist bends back only about
+100°. Far out, level jaws still stop about 3 cm up, because the gripper's body hangs below the tips; tilting them
+10-20° down lets the tips reach 1-2 cm. A move that would put a part into the desk is refused, nothing moves, and
+the refusal lists how low the tips may come there at each tilt. Moves run in a straight line when the usual swing
+would dip into the desk on the way.
+
 ## The gripper
 
 The jaw tips open to about 10 cm apart at 85%. One jaw is fixed (wrapped in a grey knitted sleeve); the other swings
@@ -69,3 +85,11 @@ The picture lags the arm by about 0.7 s (the tools wait for it).
   move. Open only once it has touched (check the picture), then rise before moving sideways. A tall object on a narrow
   end (a bottle on its cap) tips if let go above the desk.
 - After closing, check the grip reads `holding`; after lifting, check the object rides with the jaws.
+
+## Flat things and the spoons (sandwich layers)
+
+With spoons fitted to the jaws, flat things (a slice of bread or meat) are picked by `slide_under`: level spoons,
+opened up-down, the lower one skims in just above the desk from the base side, then they close gently and lift.
+It needs the slice about 28 cm or more out (level jaws). To stack: `find_target` the stack, `carry_to_target`, then
+`place_on_stack` (down to a light touch, open, back off). Stack in the order asked (bread, meat, bread), and check the
+picture after each layer that it landed on the stack.

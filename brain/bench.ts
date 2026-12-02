@@ -117,7 +117,7 @@ function counting(arm: ArmClient, decider: DecisionModel, overseer: Overseer | u
 		n,
 		arm: { ...arm, segment: (...a: Parameters<ArmClient["segment"]>) => arm.segment(...a).then((s) => (n.fast++, s)) } as ArmClient,
 		decider: { ...decider, decide: (...a: Parameters<DecisionModel["decide"]>) => (n.fast++, decider.decide(...a)) } as DecisionModel,
-		overseer: overseer && ({ look: (l) => (n.slow++, overseer.look(l)) } satisfies Overseer),
+		overseer: overseer && ({ look: (l) => (n.slow++, overseer.look(l)), plan: (p) => (n.slow++, overseer.plan(p)) } satisfies Overseer),
 	};
 }
 

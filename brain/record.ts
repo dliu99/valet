@@ -100,6 +100,8 @@ export interface RunState {
 	decider: string;
 	/** Claude's verdicts at the checkpoints of a `do` run. */
 	checkpoints: Json[];
+	/** The planner's plan for a `do` run; null when it gave none. */
+	plan: Json;
 	/** The process running it, which the debug UI's Stop sends SIGINT (as Ctrl-C). */
 	pid: number | null;
 }
@@ -110,7 +112,7 @@ export const RunDoc = defineDoc<RunState>({
 	scope: "conversation",
 	history: "latest",
 	fork: "initial",
-	initial: () => ({ kind: "do", goal: "", startedAt: 0, endedAt: null, status: "running", summary: null, planner: "", decider: "", checkpoints: [], pid: null }),
+	initial: () => ({ kind: "do", goal: "", startedAt: 0, endedAt: null, status: "running", summary: null, planner: "", decider: "", checkpoints: [], pid: null, plan: null }),
 	checkpointWhen: () => true,
 });
 

@@ -13,7 +13,7 @@ class Settings:
     robot_id: str = "valet_follower"
     allow_motion: bool = False
     table_z: float = 0.0
-    speed_dps: float = 25.0
+    speed_dps: float = 60.0
     min_jaw_height_m: float = 0.01
     max_reach_m: float = 0.42
     cameras: dict[str, Path] = field(default_factory=lambda: {"wrist": Path("runs/live/wrist.jpg"), "side": Path("runs/live/side.jpg")})

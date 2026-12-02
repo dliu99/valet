@@ -19,6 +19,8 @@ def main(argv: list[str] | None = None) -> int:
         s.add_argument("--fake", action="store_true", help="a kinematic fake arm and box: no LeRobot, no serial port")
         s.add_argument("--config", type=Path, help="default: ./valet.toml when it exists")
         s.add_argument("--sim", action="store_true", help="MuJoCo physics and rendered cameras: no LeRobot, no serial port")
+        s.add_argument("--category", default="generalization", help="with --sim: the first episode's category (POST /sim/reset changes it)")
+        s.add_argument("--seed", type=int, default=0, help="with --sim: the first episode's seed")
         s.add_argument("--allow-motion", action="store_true", help="with --fake or --sim only: let motions run without editing valet.toml")
     a = p.parse_args(argv)
     config = a.config or (Path("valet.toml") if Path("valet.toml").is_file() else None)
@@ -30,7 +32,7 @@ def main(argv: list[str] | None = None) -> int:
 
     def open_app():
         if a.sim:
-            return open_sim(settings)
+            return open_sim(settings, category=a.category, seed=a.seed)
         return open_fake(settings) if a.fake else open_so101(settings)
 
     if a.cmd == "check":

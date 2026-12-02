@@ -15,6 +15,7 @@ import { DECIDER_KINDS, loadConfig, loadEnv, type DeciderKind } from "./config.t
 import type { DecisionModel } from "./decision.ts";
 import { makeDecider } from "./decision.ts";
 import { runGoal, thresholdsFor } from "./director.ts";
+import { runTask, type Planner } from "./planner.ts";
 import { overseerExtension, startOverseer, type Overseer } from "./overseer.ts";
 import { readPrompts } from "./prompts.ts";
 import { conversationSink, openStore, recorded, Recorder, startRun, updateRun, type Store } from "./record.ts";
@@ -31,6 +32,9 @@ const HELP = `npm run bench -- [options]: valet do on armd's MuJoCo scenes, scor
   --place-at           the goal names the blue square instead of the oracle side and distance (find_target)
   --no-claude          no overseer: Jev alone (the scalable configuration)
   --overseer <p/m>     the overseer model (default from [overseer])
+  --runner <name>      director (valet do: Jev picks each small step) | planner (a chat model picks pick/place
+                       actions from a numbered overview; code does the geometry); sandwich only (default director)
+  --planner <p/m>      with --runner planner: its chat model (default from [overseer])
   --armd <url>         a sim armd (default from [armd])
   --config <file>      valet.toml (default: ./valet.toml if present)
   --out <file>         episode lines (default runs/bench/episodes.jsonl)
@@ -137,7 +141,7 @@ function counting(arm: ArmClient, decider: DecisionModel, overseer: Overseer | u
 /** The scene's target, as a goal that names it (see simscene.py: a blue square on the table). */
 const TARGET_NAME = "blue square";
 
-async function episode(o: { url: string; store: Store; category: string; seed: number; label: string; placeAt: boolean; steps: number; minutes: number; decider: DecisionModel; claude: { provider: string; modelId: string } | null; view: string; wordsDir: string; stop: AbortSignal }): Promise<EpisodeLine> {
+async function episode(o: { planner: Planner | null; url: string; store: Store; category: string; seed: number; label: string; placeAt: boolean; steps: number; minutes: number; decider: DecisionModel; claude: { provider: string; modelId: string } | null; view: string; wordsDir: string; stop: AbortSignal }): Promise<EpisodeLine> {
 	const start = await sim<Truth>(o.url, "POST", "/sim/reset", { category: o.category, seed: o.seed });
 	const what = start.what;
 	const goal = o.category === "sandwich" ? SANDWICH_GOAL : o.placeAt ? `Pick up the ${what} and set it down on the ${TARGET_NAME}.` : `Pick up the ${what} and set it down ${start.oracle.cm} cm to the arm's ${start.oracle.side} of where it was picked up.`;
@@ -162,7 +166,10 @@ async function episode(o: { url: string; store: Store; category: string; seed: n
 	const deps = { arm: c.arm, model: recorded(c.decider, recorder), recorder, view: o.view };
 	const helpers = { prompts: () => readPrompts(o.wordsDir, o.decider.id), thresholds: thresholdsFor(o.wordsDir, o.decider.id), ...(c.overseer ? { overseer: c.overseer } : {}) };
 	try {
-		if (o.category === "sandwich") {
+		if (o.category === "sandwich" && o.planner) {
+			const t = await runTask({ goal: SANDWICH_GOAL, nouns: ["slice of bread", "slice of ham"], actions: 10, id: `bench.sandwich.${o.seed}` }, deps, limit, o.planner);
+			report = { exit: t.exit, reason: t.reason, steps: t.steps.map((s) => ({ skill: s.n ? `${s.action} ${s.n}` : s.action, amount: undefined, p: 1, ok: s.ok, why: s.why, ms: s.ms })) };
+		} else if (o.category === "sandwich") {
 			const steps = [];
 			for (const [k, g] of SANDWICH_STEPS.entries()) {
 				report = await runGoal({ ...g, steps: o.steps, id: `bench.sandwich.${o.seed}.${k + 1}` }, deps, limit, SKILLS, {}, helpers);
@@ -251,6 +258,8 @@ async function main(): Promise<number> {
 			minutes: { type: "string" },
 			"no-claude": { type: "boolean" },
 			"place-at": { type: "boolean" },
+			runner: { type: "string" },
+			planner: { type: "string" },
 			overseer: { type: "string" },
 			armd: { type: "string" },
 			config: { type: "string" },
@@ -295,6 +304,8 @@ async function main(): Promise<number> {
 	const models = chat.models;
 	const decider = await makeDecider(config.decider.kind, { config, chat });
 	const placeAt = Boolean(values["place-at"]);
+	const plannerSpec = values.runner === "planner" ? (values.planner ?? config.overseer) : null;
+	const planner: Planner | null = plannerSpec ? { models: chat.models, model: chat.resolve(plannerSpec) } : null;
 	const label = values.label ?? `${decider.id}${claude ? "+claude" : ""}${placeAt ? "+place_at" : ""}`;
 	const registry = createRegistry();
 	const store = await openStore(runsDir, { models, registry });
@@ -312,7 +323,7 @@ async function main(): Promise<number> {
 			for (const seed of seeds) {
 				if (stop.signal.aborted) break;
 				console.log(`${label} ${category} seed ${seed} ...`);
-				const line = await episode({ url, store, category, seed, label, placeAt, steps, minutes, decider, claude, view: config.viewpoints.wrist, wordsDir: config.runsDir, stop: stop.signal });
+				const line = await episode({ planner, url, store, category, seed, label, placeAt, steps, minutes, decider, claude, view: config.viewpoints.wrist, wordsDir: config.runsDir, stop: stop.signal });
 				appendFileSync(out, JSON.stringify(line) + "\n");
 				done.push(line);
 				console.log(`  placed ${line.placed} lifted ${line.lifted} grasped ${line.grasped} located ${line.located} progress ${line.progress} | ${line.seconds} s, ${line.fast_calls} fast, ${line.slow_calls} slow | run #${line.run} ${line.exit}: ${line.reason}`);

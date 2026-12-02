@@ -33,6 +33,16 @@ TELEOP_MAX_M_S = 0.2
 TELEOP_MAX_DEG_S = 90.0
 
 
+def _clearance(table_z: float):
+    """The gripper and camera's clearance above the desk, from the arm's MuJoCo model; None without MuJoCo."""
+    try:
+        from .clearance import Clearance
+
+        return Clearance(table_z)
+    except ImportError:
+        return None
+
+
 class Armd:
     def __init__(self, settings: Settings, servos: Servos, cameras: Cameras, kind: str, poses_path: Path,
                  clock: Clock | None = None, fake: FakeArm | None = None, sim=None):
@@ -41,7 +51,7 @@ class Armd:
         self.kin = Kinematics()
         self.guard = Guard(servos, clock)
         self.poses = PoseBook(poses_path)
-        self.mover = Mover(self.guard, self.kin, self.poses, settings.speed_dps, settings.table_z)
+        self.mover = Mover(self.guard, self.kin, self.poses, settings.speed_dps, settings.table_z, _clearance(settings.table_z))
         self._locator = None
         self.cameras = cameras
         self.fake = fake

@@ -270,6 +270,10 @@ export const GRASP = {
 	side_gap_cm: 4,
 	/** roll_wrist lifts a held object at least this high first, so it clears the desk as it turns. */
 	roll_clear_cm: 15,
+	/** set_down: how slowly it lowers, how much extra joint lag counts as touching, and how low it goes at most. */
+	set_down_dps: 12,
+	set_down_contact_deg: 3,
+	set_down_floor_cm: 0.5,
 	roll_limit_deg: 175,
 	/** A side-gripped object turned at least this far is upside down. */
 	upside_down_deg: 150,
@@ -917,6 +921,19 @@ export const SKILLS: readonly Skill[] = [
 		run: async (r, a) => {
 			const m = await goBy(r, { height_cm: -(a.amount ?? 2) });
 			return { ok: true, why: `jaw tips at ${m.arm.height_cm} cm: ${m.result}` };
+		},
+	},
+	{
+		name: "set_down",
+		says: "Lower whatever is held slowly, straight down, until it touches the desk (or what is under it), and stop there without letting go.",
+		ready: (f) => f.object_held,
+		run: async (r, _a, s) => {
+			const from = await r.arm();
+			// Slow, and stopping at a light touch: a few degrees more lag than the load already causes.
+			const m = await r.moveTo({ height_cm: GRASP.set_down_floor_cm }, { speed_dps: GRASP.set_down_dps, contact_deg: GRASP.set_down_contact_deg });
+			const touched = m.result !== "moved";
+			if (touched && s.onto) s.onto_top_cm = r1(m.arm.height_cm - (s.held?.grasp.height_cm ?? 0));
+			return { ok: touched, why: touched ? `touched down: the jaw tips stopped at ${m.arm.height_cm} cm (from ${from.height_cm} cm): ${m.result}` : `went all the way down to ${m.arm.height_cm} cm without touching anything` };
 		},
 	},
 	{

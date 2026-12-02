@@ -31,7 +31,9 @@ class Clearance:
             body = body_names[self.model.geom_bodyid[g]]
             if body not in BODIES:
                 continue
-            t = self.model.geom_type[g]
+            # A plain int: `x in (enum, ...)` compares enum == numpy int, which is always False (the boxes, spheres
+            # and capsules on the jaws were left out of the desk check).
+            t = int(self.model.geom_type[g])
             if t == mujoco.mjtGeom.mjGEOM_MESH:
                 mid = self.model.geom_dataid[g]
                 a, n = self.model.mesh_vertadr[mid], self.model.mesh_vertnum[mid]
@@ -50,7 +52,7 @@ class Clearance:
         best, part = np.inf, ""
         for gid, name, verts in self.geoms:
             pos, rot, size = d.geom_xpos[gid], d.geom_xmat[gid].reshape(3, 3), m.geom_size[gid]
-            t = m.geom_type[gid]
+            t = int(m.geom_type[gid])
             if verts is not None:
                 z = float(np.min(pos[2] + verts @ rot[2]))
             elif t == mj.mjtGeom.mjGEOM_BOX:

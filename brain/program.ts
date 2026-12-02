@@ -114,8 +114,9 @@ export function makeRobot(id: string, deps: ProgramDeps, stop: AbortSignal, log:
 		if (!look.frames.wrist) throw new Error(`no wrist frame (${look.missing.wrist ?? "missing"})`);
 		return look.frames.wrist;
 	};
-	const ask = async (questions: DecisionRequest["questions"]) => {
-		const [arm, frame] = await Promise.all([deps.arm.state(), wrist()]);
+	/** The decider's answers about the live wrist frame, or about `image` (such as SAM's numbered outlines of it). */
+	const ask = async (questions: DecisionRequest["questions"], image?: Frame) => {
+		const [arm, frame] = await Promise.all([deps.arm.state(), image ?? wrist()]);
 		const request: DecisionRequest = { state: { camera: `${deps.view}. ${WRIST_CONVENTION}`, arm: armSummary(arm) }, images: { wrist: frame }, questions };
 		return { frame, answers: await deps.model.decide(request, { role: "ask", task: id, tick: calls, facts: { arm, recent: [] } }) };
 	};
@@ -149,8 +150,9 @@ export function makeRobot(id: string, deps: ProgramDeps, stop: AbortSignal, log:
 			live();
 		},
 		arm: async () => (live(), armSummary(await deps.arm.state())),
-		moveTo: async (p: Pose) => (live(), motion({ kind: "to", ...metres(p) })),
-		move: async (p: Pose) => (live(), motion({ kind: "delta", ...metres(p) })),
+		// Skills' moves stop where the arm presses on something (lower finds a target's top that way); the debug UI's do not.
+		moveTo: async (p: Pose) => (live(), motion({ kind: "to", ...metres(p), stop_on_contact: true })),
+		move: async (p: Pose) => (live(), motion({ kind: "delta", ...metres(p), stop_on_contact: true })),
 		pose: async (name: string) => (live(), motion({ kind: "pose", name })),
 		grip: async (to: "open" | "close", pct?: number) => {
 			live();
@@ -175,6 +177,25 @@ export function makeRobot(id: string, deps: ProgramDeps, stop: AbortSignal, log:
 			// The head noun stands in only when it names one thing in view: among look-alikes it may be the wrong one.
 			const hit = prompts.find((p, i) => s.results[p]?.found && (i === 0 || s.results[p]!.count === 1)) ?? what;
 			return { ...(await placeMask(s.results[hit], s.frame, opts.height_cm ?? 0, (u, v, aspect, h) => deps.arm.locate(u, v, aspect, h))), frame: s.frame.sha256, ms: s.ms, prompt: hit };
+		},
+		/**
+		 * Every whole object SAM 3 finds in the wrist frame under `what`'s name, its head noun or "object", placed as
+		 * segment() places one, with the frame outlined and numbered for the decider to choose among. A prompt is only
+		 * a way to propose outlines: which one is `what` is the decider's call (choose()).
+		 */
+		candidates: async (what: string, opts: { height_cm?: number } = {}) => {
+			live();
+			await settled();
+			const s = await deps.arm.segment([...new Set([...samPrompts(what), "object"])], { candidates: true });
+			// One candidate at a time: armd's server queues 5 connections, and placing one mask takes 5 at once.
+			const placed = [];
+			for (const c of s.candidates ?? []) placed.push({ n: c.n, prompt: c.prompt, ...(await placeMask(c, s.frame, opts.height_cm ?? 0, (u, v, aspect, h) => deps.arm.locate(u, v, aspect, h))) });
+			return { frame: s.frame.sha256, outlined: s.outlined, ms: s.ms, candidates: placed.filter((c) => c.found) as Extract<(typeof placed)[number], { found: true }>[] };
+		},
+		/** The decider's answers to `questions` about `image` instead of the live frame. */
+		askAbout: async (image: Frame, questions: DecisionRequest["questions"]) => {
+			live();
+			return (await ask(questions, image)).answers;
 		},
 		jawsAt: (t: { pan_deg: number; reach_cm: number; height_cm: number }, o: { width_cm?: number; gap_cm?: number; pitch_deg: number; depth_cm?: number }) => jawsAt(t, o),
 		triangulate: async (a: { ray?: Ray }, b: { ray?: Ray }) => {

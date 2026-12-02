@@ -100,6 +100,8 @@ export interface RunState {
 	decider: string;
 	/** Claude's verdicts at the checkpoints of a `do` run. */
 	checkpoints: Json[];
+	/** The process running it, which the debug UI's Stop sends SIGINT (as Ctrl-C). */
+	pid: number | null;
 }
 
 export const RunDoc = defineDoc<RunState>({
@@ -108,7 +110,7 @@ export const RunDoc = defineDoc<RunState>({
 	scope: "conversation",
 	history: "latest",
 	fork: "initial",
-	initial: () => ({ kind: "do", goal: "", startedAt: 0, endedAt: null, status: "running", summary: null, planner: "", decider: "", checkpoints: [] }),
+	initial: () => ({ kind: "do", goal: "", startedAt: 0, endedAt: null, status: "running", summary: null, planner: "", decider: "", checkpoints: [], pid: null }),
 	checkpointWhen: () => true,
 });
 
@@ -147,11 +149,11 @@ export async function openStore(runsDir: string, opts: { readOnly?: boolean; mod
 	return { harness, runsDir, framesDir, readOnly: Boolean(opts.readOnly), close: () => harness.close(ctx) };
 }
 
-export async function startRun(store: Store, init: Pick<RunState, "kind" | "goal" | "planner" | "decider">): Promise<ConversationId> {
+export async function startRun(store: Store, init: Pick<RunState, "kind" | "goal" | "planner" | "decider"> & { pid?: number }): Promise<ConversationId> {
 	const conv = await store.harness.createConversation({ ownership: { kind: "ownerless" } }, ctx);
 	const startedAt = Date.now();
 	await conv.commit(async (tx) => {
-		Object.assign(await tx.doc(RunDoc, conv.id), { ...init, startedAt, status: "running" });
+		Object.assign(await tx.doc(RunDoc, conv.id), { ...init, pid: init.pid ?? null, startedAt, status: "running" });
 	}, ctx);
 	const root = await store.harness.root(ctx);
 	await root.commit(async (tx) => {

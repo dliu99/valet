@@ -109,6 +109,25 @@ blockquote { margin: 0 0 8px; padding: 6px 10px; border-left: 3px solid var(--ac
 .fact em { font-style: normal; font: 11px var(--mono); }
 .fact.changed { box-shadow: 0 0 0 2px var(--unsure); }
 .held { font-size: 13.5px; }
+.console { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 16px; margin-top: 0; }
+.console h4 { margin: 10px 0 4px; font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+.now-line { display: flex; gap: 8px; align-items: stretch; }
+.now-line .activity { flex: 1; margin: 0; font-weight: 500; }
+.actor { padding: 8px 10px; border-radius: 8px; font: 600 12px var(--mono); white-space: nowrap; background: var(--code); color: var(--muted); }
+.actor.decider { background: var(--accent-bg); color: var(--accent); }
+.actor.llm { background: var(--claude-bg); color: var(--claude); }
+.actor.skill { background: var(--unsure-bg); color: var(--unsure); }
+.run-now { display: block; font-size: 12px; margin: 4px 0 0; color: var(--accent); }
+.controls { display: grid; gap: 6px; margin-top: 4px; }
+.ctl-row { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.ctl-row > b { width: 76px; font-size: 12px; color: var(--muted); font-weight: 600; }
+.ctl-row button, .ctl-row select { padding: 3px 10px; font-size: 13px; }
+button.danger { border-color: var(--no); color: var(--no); }
+button.rec.on { background: var(--no-bg); border-color: var(--no); color: var(--no); }
+button:disabled { opacity: .45; cursor: default; }
+.ctl-msg { min-height: 18px; }
+.joint { display: inline-flex; gap: 2px; }
+@media (max-width: 1100px) { .console { grid-template-columns: 1fr; } }
 .strip-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 18px 0 6px; flex-wrap: wrap; }
 .strip-head h3 { margin: 0; font-size: 15px; }
 .strip-head .keys { color: var(--muted); font-size: 12px; }
@@ -229,7 +248,7 @@ figure.shot figcaption { font: 11.5px var(--mono); color: var(--muted); margin-t
 <body>
 <div class="app">
   <aside><h1>valet · runs</h1><div id="runs"></div></aside>
-  <main id="main"><div class="empty">Pick a run. Start one with <code>npm run valet -- do "move the bottle 10 cm right" --what "bottle" --ui</code>.</div></main>
+  <main id="main"><section id="console" class="card console"></section><div id="view"><div class="empty">Pick a run. Start one with <code>npm run valet -- do "move the bottle 10 cm right" --what "bottle"</code>.</div></div></main>
 </div>
 <script>
 const $ = (sel, el = document) => el.querySelector(sel);
@@ -279,6 +298,7 @@ async function refreshList() {
   const { runs } = await get("/api/runs");
   const followed = selected === null || selected === newestRun;
   newestRun = runs[0]?.id ?? null;
+  liveRunInfo = runs.find((r) => r.live) ?? null;
   const box = $("#runs"); box.replaceChildren();
   if (!runs.length) box.append(h("div", { class: "empty" }, "No runs yet."));
   for (const r of runs) {
@@ -299,7 +319,7 @@ function select(id) {
 async function refreshRun() {
   if (!selected) return;
   const d = await get("/api/runs/" + selected);
-  if (d.error) { $("#main").replaceChildren(h("div", { class: "empty" }, d.error)); return; }
+  if (d.error) { $("#view").replaceChildren(h("div", { class: "empty" }, d.error)); return; }
   if (d.id !== selected) return;
   const fresh = !detail || detail.id !== d.id || detail.entries.length !== d.entries.length || detail.run.status !== d.run.status || detail.run.summary !== d.run.summary;
   detail = digest(d);
@@ -396,7 +416,7 @@ function askedAt(item) {
 function render() {
   if (detail.run.kind === "do") return renderGoal();
   const run = detail.run;
-  $("#main").replaceChildren(
+  $("#view").replaceChildren(
     h("div", { class: "head" },
       h("h2", {}, run.goal || "(no goal)", " ", h("span", { class: "pill " + run.status }, run.status)),
       h("div", { class: "meta" },
@@ -414,7 +434,7 @@ function render() {
 function renderGoal() {
   const items = detail.goal;
   const shown = items.find((x) => x.key === pinned) ?? items.at(-1);
-  $("#main").replaceChildren(
+  $("#view").replaceChildren(
     goalHead(),
     nowPanel(),
     h("div", { class: "tabs" }, [["steps", "steps"], ["timeline", "raw timeline"]].map(([k, label]) => h("button", { class: goalTab === k ? "on" : "", onclick: () => { goalTab = k; render(); } }, label))),
@@ -463,14 +483,10 @@ const activityBox = h("div", { class: "activity" });
 function nowPanel() {
   const last = askedAt(null), before = last && askedAt(detail.goal[detail.goal.indexOf(last) - 1]);
   const held = detail.goal.filter((x) => isStep(x) && x.result).at(-1)?.result.held ?? null;
-  return h("section", { class: "card now" },
-    h("div", {}, cam, camNote),
-    h("div", {},
-      activityBox,
-      h("h4", {}, "Arm ", h("small", { id: "arm-src" })), armBox,
-      h("h4", {}, "Facts ", h("small", {}, last ? `code-computed at step ${last.n}; outlined: changed since step ${before?.n ?? "–"}` : "none yet")),
-      last ? factsView(last.tick.state?.facts, before?.tick.state?.facts) : h("div", { class: "m" }, "–"),
-      h("h4", {}, "Held"), h("div", { class: "held" }, heldText(held))));
+  return h("section", { class: "card" },
+    h("h4", {}, "Facts ", h("small", {}, last ? `code-computed at step ${last.n}; outlined: changed since step ${before?.n ?? "–"}` : "none yet")),
+    last ? factsView(last.tick.state?.facts, before?.tick.state?.facts) : h("div", { class: "m" }, "–"),
+    h("h4", {}, "Held"), h("div", { class: "held" }, heldText(held)));
 }
 
 function heldText(held) {
@@ -480,21 +496,29 @@ function heldText(held) {
   return [h("b", {}, held.what), g ? ` picked up at pan ${fx(g.pan_deg, 1)}°, reach ${fx(g.reach_cm, 1)} cm, height ${fx(g.height_cm, 1)} cm` : null];
 }
 
-function activity() {
-  const run = detail.run, last = detail.goal.at(-1);
-  if (run.status !== "running") return { cls: run.status, text: `Ended: ${run.summary ?? run.status}` };
-  if (!last) return { cls: "running", text: "Starting: holding the arm and taking the first look" };
-  if (last.type === "check") return last.note ? { cls: "running", text: `Step ${last.n + 1}: looking, and asking Jev what next` } : { cls: "running", text: `After step ${last.n}: Claude is checking "${last.kind}"` };
-  if (last.tick?.error) return { cls: "failed", text: `Step ${last.n}: the decision failed: ${last.tick.error}` };
-  if (!last.result) return { cls: "running", text: `Step ${last.n}: running ${choiceText(last)} (${secs(Date.now() - last.tick.t - (last.tick.ms?.model ?? 0))})` };
-  return { cls: "running", text: `Step ${last.n + 1}: looking, and asking Jev what next` };
+/** Who is acting in run `d` right now: the decider choosing a step, a skill moving the arm, or the overseer LLM checking. */
+function activity(d) {
+  if (!d) return { cls: "", kind: "idle", actor: "idle", text: "No run is driving the arm." };
+  const run = d.run, last = d.goal.at(-1);
+  const decider = run.decider || "decider", llm = run.planner && run.planner !== "none" ? run.planner : "overseer";
+  const choosing = (n) => ({ cls: "running", kind: "decider", actor: decider, text: `Step ${n}: looking, and asking ${decider} which skill is next` });
+  if (run.status !== "running") return { cls: run.status, kind: "idle", actor: "idle", text: `Run #${d.id} ended: ${run.summary ?? run.status}` };
+  if (!last) return { cls: "running", kind: "idle", actor: "armd", text: "Starting: holding the arm and taking the first look" };
+  if (last.type === "check") return last.note ? choosing(last.n + 1) : { cls: "running", kind: "llm", actor: llm, text: `Step ${last.n}: ${llm} is checking "${last.kind}" from the pictures` };
+  if (last.tick?.error) return { cls: "failed", kind: "decider", actor: decider, text: `Step ${last.n}: the decision failed: ${last.tick.error}` };
+  if (!last.result) return { cls: "running", kind: "skill", actor: choiceOf(last) ?? "skill", text: `Step ${last.n}: running ${choiceText(last)} (${secs(Date.now() - last.tick.t - (last.tick.ms?.model ?? 0))})` };
+  return choosing(last.n + 1);
 }
 
 function fillLive() {
-  if (!detail || detail.run.kind !== "do") return;
-  const a = activity();
+  const a = activity(liveDetail);
   activityBox.className = "activity " + a.cls; activityBox.textContent = a.text;
-  const { arm, armFrom, frame, frameFrom } = detail.latest;
+  actorBox.className = "actor " + a.kind; actorBox.textContent = a.kind === "llm" ? `LLM · ${a.actor}` : a.kind === "decider" ? `decider · ${a.actor}` : a.kind === "skill" ? `skill · ${a.actor}` : a.actor;
+  runNow.hidden = !liveRunInfo || liveRunInfo.id === selected;
+  if (liveRunInfo) runNow.textContent = `show run #${liveRunInfo.id}: ${liveRunInfo.goal}`;
+  stopBtn.disabled = !liveRunInfo;
+  for (const b of moveBtns) b.disabled = Boolean(liveRunInfo);
+  const { arm, armFrom, frame, frameFrom } = detail?.latest ?? {};
   const seeing = live.on && !live.error && live.blob;
   if (seeing) {
     if (camImg.src !== live.blob) camImg.src = live.blob;
@@ -507,13 +531,12 @@ function fillLive() {
   camImg.hidden = !(seeing || frame);
   camNone.hidden = !camImg.hidden;
   camNone.textContent = live.error ? `armd not reachable: ${live.error}` : "No frame yet";
-  camText.textContent = !live.on ? "live view off; showing the last recorded frame" : live.error ? `armd ${config.armd} not reachable; showing the last recorded frame` : seeing ? `live from armd ${config.armd}` : "connecting to armd…";
+  camText.textContent = !live.on ? "live view off; showing the shown run's last frame" : live.error ? `armd ${config.armd} not reachable` : seeing ? `live from armd ${config.armd}` : "connecting to armd…";
   camToggle.textContent = live.on ? "Stop live view" : "Show live view";
   const liveArm = live.on && !live.error && live.state;
   const shown = liveArm ? live.state : arm;
-  const src = $("#arm-src");
-  if (src) src.textContent = liveArm ? "live from armd" : shown ? `recorded, ${armFrom}` : "";
-  armBox.replaceChildren(shown ? armView(shown) : h("div", { class: "m" }, "no arm state recorded"));
+  armSrc.textContent = liveArm ? "live from armd" : shown ? `recorded, ${armFrom}` : "";
+  armBox.replaceChildren(shown ? armView(shown) : h("div", { class: "m" }, "no arm state"));
 }
 
 function armView(a) {
@@ -526,7 +549,7 @@ function armView(a) {
 async function pollLive() {
   clearTimeout(live.timer);
   const again = (ms) => { live.timer = setTimeout(pollLive, ms); };
-  if (!live.on || document.hidden || detail?.run.kind !== "do") return again(1500);
+  if (!live.on || document.hidden) return again(1500);
   try {
     const d = await get("/api/live");
     live.state = d.state ?? null; live.error = d.error ?? null;
@@ -1078,6 +1101,173 @@ async function refreshLibrary() {
   if (detail?.run.kind === "do") render();
 }
 
+// ---- The console: the arm as it is now and who is acting, whatever run is shown ----
+let liveRunInfo = null, liveDetail = null, liveFetchedAt = 0;
+const actorBox = h("div", { class: "actor idle" }, "idle");
+const runNow = h("a", { class: "run-now", href: "#", onclick: (e) => { e.preventDefault(); if (liveRunInfo) select(liveRunInfo.id); } });
+const armSrc = h("small");
+const ctlMsg = h("div", { class: "ctl-msg m" });
+const SPEEDS = [2, 5, 10, 15, 20];
+let speed = SPEEDS.includes(Number(store.get("valet.jogspeed"))) ? Number(store.get("valet.jogspeed")) : 5;
+let teachState = { recording: false, last: null };
+const post = (path, body) => fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body ?? {}) });
+
+async function armDo(cmd, label) {
+  ctlMsg.textContent = `${label}…`;
+  try {
+    const r = await post("/api/arm", cmd), d = await r.json();
+    ctlMsg.textContent = r.ok ? `${label}: ${d.note ?? "done"}` : `${label}: ${d.error}`;
+    if (d.state) { live.state = d.state; fillLive(); }
+  } catch (e) { ctlMsg.textContent = `${label}: ${e.message}`; }
+}
+async function stopRun() {
+  if (!liveRunInfo) return;
+  const r = await post(`/api/runs/${liveRunInfo.id}/stop`), d = await r.json();
+  ctlMsg.textContent = r.ok ? `stopping run #${liveRunInfo.id} at its next arm call` : d.error;
+}
+async function teachDo(what) {
+  teachState = await (await post("/api/teach", { do: what })).json();
+  fillTeach();
+}
+function fillTeach() {
+  const t = teachState;
+  teachBtn.textContent = t.recording ? "■ Stop recording" : "● Record moves";
+  teachBtn.className = "rec" + (t.recording ? " on" : "");
+  teachNote.textContent = t.recording ? `recording to ${t.dir}: ${t.states} states, ${t.frames} frames${t.error ? ` (${t.error})` : ""}`
+    : t.last ? `last: ${t.last.dir}, ${t.last.states} states and ${t.last.frames} frames over ${secs(t.last.until - t.last.since)}`
+    : "torque off, Record, then move the arm by hand: joints 5×/s and a wrist frame each second";
+}
+const btn = (label, onclick, cls = "") => h("button", { class: cls, onclick }, label);
+// Moving the jaw tips is like a game pad: every held direction (keys and buttons, several at once) adds up to one
+// velocity, sent at once on each change and every 100 ms while anything is held. armd eases between velocities and
+// stops the arm by itself if the updates stop (a closed tab, a lost key-up).
+// The jaw tips move straight in cm/s and keep their tilt; tilt, roll and single joints turn in °/s (TURN_PER_CM × the
+// speed). A joint turns on its own, so the arm can go where a straight tip move cannot (down, fully stretched out).
+const DIRS = {
+  left: ["side", -1], right: ["side", 1], out: ["reach", 1], in: ["reach", -1], up: ["height", 1], down: ["height", -1],
+  "tilt up": ["pitch", -1], "tilt down": ["pitch", 1], "roll left": ["roll", -1], "roll right": ["roll", 1],
+  "pan left": ["shoulder_pan", -1], "pan right": ["shoulder_pan", 1], "shoulder up": ["shoulder_lift", -1], "shoulder down": ["shoulder_lift", 1],
+  "elbow up": ["elbow_flex", -1], "elbow down": ["elbow_flex", 1], "wrist up": ["wrist_flex", -1], "wrist down": ["wrist_flex", 1],
+  "wrist roll left": ["wrist_roll", -1], "wrist roll right": ["wrist_roll", 1],
+};
+const TIP_AXES = new Set(["side", "reach", "height"]);
+const TURN_PER_CM = 4;
+const held = new Set();
+let teleTimer = null;
+function teleSend() {
+  const v = { side: 0, reach: 0, height: 0 };
+  for (const d of held) { const [axis, sign] = DIRS[d]; v[axis] = (v[axis] ?? 0) + sign * speed * (TIP_AXES.has(axis) ? 1 : TURN_PER_CM); }
+  post("/api/teleop", v).then(async (r) => { if (!r.ok) ctlMsg.textContent = (await r.json().catch(() => ({}))).error ?? `HTTP ${r.status}`; }).catch(() => {});
+  ctlMsg.textContent = held.size ? `moving ${[...held].join(" + ")} at ${speed} cm/s (${speed * TURN_PER_CM}°/s turning)` : ctlMsg.textContent.startsWith("moving") ? "stopped" : ctlMsg.textContent;
+}
+function press(dir) {
+  if (held.has(dir)) return;
+  if (liveRunInfo) { ctlMsg.textContent = `run #${liveRunInfo.id} is driving the arm`; return; }
+  held.add(dir);
+  teleSend();
+  teleTimer ??= setInterval(teleSend, 100);
+}
+function release(dir) {
+  if (!held.delete(dir)) return;
+  teleSend();
+  if (!held.size) { clearInterval(teleTimer); teleTimer = null; }
+}
+function releaseAll() {
+  if (!held.size) return;
+  held.clear(); clearInterval(teleTimer); teleTimer = null;
+  teleSend();
+}
+window.addEventListener("blur", releaseAll);
+document.addEventListener("visibilitychange", () => { if (document.hidden) releaseAll(); });
+const jog = (dir, label) => h("button", { title: "hold to move", onpointerdown: (e) => { e.preventDefault(); press(dir); }, onpointerup: () => release(dir), onpointerleave: () => release(dir), onpointercancel: () => release(dir) }, label);
+const setSpeed = (v) => { speed = v; stepSel.value = String(v); store.set("valet.jogspeed", String(v)); if (held.size) teleSend(); };
+const stepSel = h("select", { title: "how fast the jaw tips move while a move is held", onchange: (e) => setSpeed(Number(e.target.value)) },
+  SPEEDS.map((v) => h("option", { value: v, ...(v === speed ? { selected: "" } : {}) }, `${v} cm/s`)));
+const stopBtn = btn("Stop run", stopRun, "danger");
+const teachBtn = btn("● Record moves", () => teachDo(teachState.recording ? "stop" : "start"), "rec");
+const teachNote = h("span", { class: "m" });
+const moveBtns = [
+  btn("On (hold)", () => armDo({ do: "hold" }, "torque on")),
+  btn("Open", () => armDo({ do: "open" }, "open")), btn("Close", () => armDo({ do: "close" }, "close")),
+  jog("up", "↑ up"), jog("down", "↓ down"), jog("in", "in"), jog("out", "out"), jog("left", "← left"), jog("right", "right →"),
+  btn("Park", () => armDo({ do: "park" }, "park")),
+];
+// Keyboard control: off on every page load, and Esc turns it off. A move key moves the jaw tips while it is held and
+// stops them when let go; the other keys act once per press. Torque off has no key: a limp arm falls, so it stays a
+// deliberate click.
+const JOG_KEYS = {
+  ArrowLeft: "left", ArrowRight: "right", ArrowUp: "out", ArrowDown: "in", w: "up", s: "down",
+  q: "tilt up", e: "tilt down", z: "roll left", x: "roll right",
+  1: "pan left", 2: "pan right", 3: "shoulder up", 4: "shoulder down", 5: "elbow up", 6: "elbow down", 7: "wrist up", 8: "wrist down", 9: "wrist roll left", 0: "wrist roll right",
+};
+const ONCE_KEYS = { o: [{ do: "open" }, "open"], c: [{ do: "close" }, "close"], h: [{ do: "hold" }, "torque on"], p: [{ do: "park" }, "park"] };
+let keysOn = false;
+const keysHelp = h("span", { class: "m" });
+const keysBtn = btn("Keyboard: off", () => setKeys(!keysOn));
+function setKeys(on) {
+  keysOn = on;
+  if (!on) releaseAll();
+  keysBtn.textContent = `Keyboard: ${on ? "on" : "off"}`;
+  keysBtn.className = on ? "rec on" : "";
+  keysHelp.textContent = on ? "hold, several at once: ←/→ left/right · ↑/↓ out/in · W/S up/down · Q/E tilt up/down · Z/X roll — joints: 1/2 pan · 3/4 shoulder up/down · 5/6 elbow · 7/8 wrist · 9/0 wrist roll — O/C open/close · H torque on · P park · [ ] speed · Esc off" : "";
+}
+setKeys(false);
+const keyOf = (e) => (e.key.length === 1 ? e.key.toLowerCase() : e.key);
+document.addEventListener("keydown", (e) => {
+  if (!keysOn || e.metaKey || e.ctrlKey || e.altKey || e.target.closest?.("input, textarea, select, [contenteditable]")) return;
+  const k = keyOf(e);
+  if (k === "Escape") { e.preventDefault(); setKeys(false); return; }
+  if (k === "[" || k === "]") {
+    e.preventDefault();
+    setSpeed(SPEEDS[Math.max(0, Math.min(SPEEDS.length - 1, SPEEDS.indexOf(speed) + (k === "]" ? 1 : -1)))]);
+    ctlMsg.textContent = `speed ${speed} cm/s`;
+    return;
+  }
+  if (JOG_KEYS[k]) {
+    e.preventDefault();
+    if (!e.repeat) press(JOG_KEYS[k]);
+    return;
+  }
+  const once = ONCE_KEYS[k];
+  if (!once || e.repeat) return;
+  e.preventDefault();
+  if (liveRunInfo) { ctlMsg.textContent = `run #${liveRunInfo.id} is driving the arm: keys are ignored`; return; }
+  armDo(...once);
+});
+document.addEventListener("keyup", (e) => {
+  const dir = JOG_KEYS[keyOf(e)];
+  if (dir) release(dir);
+});
+
+const [holdBtn, openBtn, closeBtn, ...jogBtns] = moveBtns;
+$("#console").append(
+  h("div", {}, cam, camNote),
+  h("div", {},
+    h("div", { class: "now-line" }, actorBox, activityBox), runNow,
+    h("h4", {}, "Arm ", armSrc), armBox,
+    h("h4", {}, "Controls"),
+    h("div", { class: "controls" },
+      h("div", { class: "ctl-row" }, h("b", {}, "Torque"), holdBtn, btn("Off (limp)", () => armDo({ do: "relax" }, "torque off"), "danger")),
+      h("div", { class: "ctl-row" }, h("b", {}, "Jaws"), openBtn, closeBtn),
+      h("div", { class: "ctl-row" }, h("b", {}, "Jaw tips"), ...jogBtns.slice(0, -1), stepSel, jogBtns.at(-1)),
+      h("div", { class: "ctl-row" }, h("b", {}, "Tilt"), jog("tilt up", "tilt up"), jog("tilt down", "tilt down"), jog("roll left", "↺ roll"), jog("roll right", "roll ↻")),
+      h("div", { class: "ctl-row" }, h("b", {}, "Joints"), ...[["pan", "pan"], ["shoulder", "shoulder"], ["elbow", "elbow"], ["wrist", "wrist"], ["wrist roll", "w.roll"]].map(([j, label]) =>
+        h("span", { class: "joint" }, jog(`${j} ${j === "pan" || j === "wrist roll" ? "left" : "up"}`, `${label} −`), jog(`${j} ${j === "pan" || j === "wrist roll" ? "right" : "down"}`, `+`)))),
+      h("div", { class: "ctl-row" }, h("b", {}, "Run"), stopBtn, h("span", { class: "m" }, "moves are off while a run drives the arm; torque off always works")),
+      h("div", { class: "ctl-row" }, h("b", {}, "Teach"), teachBtn, teachNote),
+      h("div", { class: "ctl-row" }, h("b", {}, "Keys"), keysBtn, keysHelp),
+      ctlMsg)));
+fillTeach();
+
+/** The run driving the arm, kept fresh for the console even when another run is shown. */
+function refreshLiveRun() {
+  if (!liveRunInfo) { liveDetail = null; return; }
+  if (liveRunInfo.id === selected && detail) { liveDetail = detail; return; }
+  if (Date.now() - liveFetchedAt < 1500) return;
+  liveFetchedAt = Date.now();
+  get("/api/runs/" + liveRunInfo.id).then((d) => { if (!d.error) liveDetail = digest(d); }).catch(() => {});
+}
+
 (async () => {
   config = { ...config, ...(await get("/api/config").catch(() => ({}))) };
   await refreshLibrary();
@@ -1086,7 +1276,9 @@ async function refreshLibrary() {
   setInterval(() => refreshList().catch(() => {}), 3000);
   setInterval(() => refreshLibrary(), 10000);
   // A running run is re-read about once a second; the activity line ticks between records.
-  setInterval(() => { if (detail?.run.status === "running") refreshRun().catch(() => {}); fillLive(); }, 1000);
+  setInterval(() => { if (detail?.run.status === "running") refreshRun().catch(() => {}); refreshLiveRun(); fillLive(); }, 1000);
+  setInterval(() => { if (teachState.recording) get("/api/teach").then((t) => { teachState = t; fillTeach(); }).catch(() => {}); }, 1000);
+  get("/api/teach").then((t) => { teachState = t; fillTeach(); }).catch(() => {});
   pollLive();
 })();
 </script>

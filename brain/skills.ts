@@ -1,4 +1,5 @@
 import type { Ray } from "./arm.ts";
+import { topChoice } from "./decision.ts";
 import type { Placed, Robot } from "./program.ts";
 
 /** A place for the grasp point: pan from the arm's forward axis (positive toward its right), reach from the base axis, height above the table. */
@@ -16,8 +17,13 @@ export interface Scratch {
 	found?: Spot;
 	/** The object's height and half-width across the arm's line to it, as find_object measured them from two views. */
 	size?: Size;
-	/** The centre of the spot the goal names to set the object on (the goal's `to`), from find_target. */
+	/** The centre of the spot or object the goal names to set the object on (the goal's `to`), from find_target. */
 	onto?: Spot;
+	/**
+	 * How high above the desk the object is set down on `onto`: 0 on a flat spot, an object's measured top to stack on
+	 * it, or where lowering onto it met resistance. Unset when it is an object find could not measure.
+	 */
+	onto_top_cm?: number;
 	/** Where the jaws closed last. */
 	closed_at?: Spot;
 	/**
@@ -107,6 +113,9 @@ async function letGo(r: Robot, s: Scratch): Promise<string> {
 	return `${put}opened (${o.result})`;
 }
 
+/** Where the jaw tips stand when the held object rests on the desk, or on the goal's target: they hold it as high as they gripped it. */
+const setDownAt = (s: Scratch) => s.held!.grasp.height_cm + (s.onto ? (s.onto_top_cm ?? 0) : 0);
+
 /** `to`: the goal's spot to set the object on, when it names one; its facts are left out when it does not. */
 export function factsOf(arm: { pan_deg: number; reach_m: number; height_m: number; grip: string }, s: Scratch, to?: string): Facts {
 	const here = { pan_deg: arm.pan_deg, reach_cm: arm.reach_m * 100, height_cm: arm.height_m * 100 };
@@ -120,7 +129,7 @@ export function factsOf(arm: { pan_deg: number; reach_m: number; height_m: numbe
 		gripper: arm.grip,
 		object_held: Boolean(s.held),
 		over_set_down_spot: over,
-		at_set_down_height: Boolean(s.held && here.height_cm < s.held.grasp.height_cm + 1.5),
+		at_set_down_height: Boolean(s.held && here.height_cm < setDownAt(s) + 1.5),
 		object_set_down: Boolean(s.set_down),
 		grip_failed_check: Boolean(s.bad_grip),
 		...target,
@@ -236,6 +245,15 @@ export const GRASP = {
 	 * width, fixed jaw at the side). With measured sizes and the step in, 2.5 lifted 10 of 20 and 2 lifted 8.
 	 */
 	top_in_jaws_cm: 2.5,
+	/** ...and at least this far below it, so the jaws close on the object's side rather than over its top. */
+	top_below_cm: 1,
+	/**
+	 * Where the tips stop when find could not measure the object's height: low enough to close on a 2.5 cm tin (real
+	 * arm, 2026-12-01), and every taller object this arm picks is between the jaws there too.
+	 */
+	unmeasured_grip_cm: 1.5,
+	/** In-out moves of the open jaws run no lower than this. */
+	slide_min_cm: 3,
 	/**
 	 * How far past the object's axis the jaw tips go at a 55° tilt. Grips held with the tips 1.2-6 cm past the bottle's
 	 * axis and missed (shoving it out) below that; deep errs safe.
@@ -281,6 +299,7 @@ async function measure(r: Robot, seen: readonly Sighting[]): Promise<Size | unde
 			const [a, b] = [seen[i]!.top, seen[j]!.top];
 			if (!a || !b) continue;
 			const t = await r.triangulate({ ray: a }, { ray: b });
+			r.log(`measure: views ${i + 1} and ${j + 1}'s rays to the mask top ${t.ok ? `cross at ${t.height_cm} cm, ${t.gap_cm} cm apart, ${r1(t.angle_deg)}° between them` : `do not cross: ${t.why}`}`);
 			if (t.ok && t.gap_cm <= GRASP.top_gap_cm && t.angle_deg >= GRASP.top_angle_deg) heights.push(t.height_cm);
 		}
 	if (!heights.length) return undefined;
@@ -298,19 +317,15 @@ async function measure(r: Robot, seen: readonly Sighting[]): Promise<Size | unde
 
 const middle = (v: number[]) => [...v].sort((a, b) => a - b)[Math.floor((v.length - 1) / 2)]!;
 
+/** One of SAM 3's numbered outlines in a wrist frame, placed around the arm (Robot.candidates). */
+type Outline = Awaited<ReturnType<Robot["candidates"]>>["candidates"][number];
+
 /**
- * The object's axis from one view, from SAM 3's mask, which hugs the object and leaves its shadow out. Looking steeply
- * down, the mask's centre lies over the axis whatever the object's height; from further off, its lowest pixel is the
- * base's near edge on the table, and the axis one radius on. Null when armd has no segmenter, or the mask is missing,
- * cut off by the picture's edge, or out of the arm's reach.
+ * An upright object's axis from its outline. Looking steeply down, the mask's centre lies over the axis whatever the
+ * object's height; from further off, its lowest pixel is the base's near edge on the table, and the axis one radius on.
+ * Null when the outline is out of the arm's reach.
  */
-async function seeAxis(r: Robot, what: string): Promise<Sighting | null> {
-	const seen = await r.segment(what, { height_cm: GRASP.mid_height_cm }).catch((e) => (r.log(`find ${what}: no mask: ${(e as Error).message}`), null));
-	if (!seen?.found) return null;
-	if (!seen.whole) {
-		r.log(`find ${what}: mask ${JSON.stringify(seen.box)} is cut off by the ${seen.touches.join(", ")} edge, so its centre and bottom are not the object's; ignored`);
-		return null;
-	}
+async function axisOf(r: Robot, what: string, seen: Outline): Promise<Sighting | null> {
 	const steep = (seen.rays.centre?.dir[2] ?? 0) < -GRASP.steep_cos;
 	let axis: Spot;
 	let out: 1 | -1 | undefined;
@@ -320,31 +335,47 @@ async function seeAxis(r: Robot, what: string): Promise<Sighting | null> {
 		out = seen.foot.reach_cm >= from.reach_cm ? 1 : -1;
 		axis = { pan_deg: seen.foot.pan_deg, reach_cm: r1(seen.foot.reach_cm + out * GRASP.radius_cm), height_cm: 0 };
 	} else return null;
-	if (axis.reach_cm < GRASP.min_reach_cm || axis.reach_cm > GRASP.max_reach_cm) {
-		r.log(`find ${what}: mask ${JSON.stringify(seen.box)} puts it at reach ${axis.reach_cm} cm, out of the arm's range; ignored`);
-		return null;
-	}
+	if (!inReach(r, what, seen, axis)) return null;
 	return { axis, box: seen.box, how: steep ? "mask centre, from above" : "mask base, from the side", planes: seen.planes, ...(seen.rays.top ? { top: seen.rays.top } : {}), ...(out ? { out } : {}) };
 }
 
-/**
- * Where a flat spot on the table (a mat, a square of tape) is, from SAM 3's mask: its centre on the table plane, from
- * any view. Null when the mask is missing, cut off by the picture's edge, or out of the arm's reach.
- */
-async function seeFlat(r: Robot, what: string): Promise<Sighting | null> {
-	const seen = await r.segment(what, { height_cm: 0 }).catch((e) => (r.log(`find ${what}: no mask: ${(e as Error).message}`), null));
-	if (!seen?.found || !seen.centre) return null;
-	if (!seen.whole) {
-		r.log(`find ${what}: mask ${JSON.stringify(seen.box)} is cut off by the ${seen.touches.join(", ")} edge, so its centre is not the spot's; ignored`);
-		return null;
-	}
-	const axis = { pan_deg: seen.centre.pan_deg, reach_cm: r1(seen.centre.reach_cm), height_cm: 0 };
-	if (axis.reach_cm < GRASP.min_reach_cm || axis.reach_cm > GRASP.max_reach_cm) {
-		r.log(`find ${what}: mask ${JSON.stringify(seen.box)} puts it at reach ${axis.reach_cm} cm, out of the arm's range; ignored`);
-		return null;
-	}
-	return { axis, box: seen.box, how: "mask centre on the table" };
+function inReach(r: Robot, what: string, seen: Outline, axis: Spot): boolean {
+	if (axis.reach_cm >= GRASP.min_reach_cm && axis.reach_cm <= GRASP.max_reach_cm) return true;
+	r.log(`find ${what}: outline ${seen.n} ${JSON.stringify(seen.box)} puts it at reach ${axis.reach_cm} cm, out of the arm's range; ignored`);
+	return false;
 }
+
+const OUTLINE_COLOURS = ["red", "blue", "yellow", "magenta", "cyan", "orange", "green", "white"];
+
+/**
+ * Which of the outlines in view is `what`, by the decider's eye on the numbered picture. A SAM prompt only proposes
+ * outlines: on a frame where SAM scored "green tin" 0.25, "tin" outlined both tins, and h2o picked the right one at p 0.88.
+ */
+async function pick(r: Robot, what: string, seen: Awaited<ReturnType<Robot["candidates"]>>): Promise<Outline | null> {
+	if (!seen.candidates.length || !seen.outlined) return (r.log(`find ${what}: SAM outlined nothing whole in view`), null);
+	const answers = await r.askAbout(seen.outlined, {
+		which: {
+			type: "choice",
+			instructions: `The picture has numbered coloured outlines. Which outline goes around the ${what}?`,
+			criteria: {
+				...Object.fromEntries(seen.candidates.map((c) => [String(c.n), `Outline ${c.n}, the ${OUTLINE_COLOURS[(c.n - 1) % OUTLINE_COLOURS.length]} one.`])),
+				none: `None of the outlines goes around the ${what}.`,
+			},
+		},
+	});
+	const top = topChoice(answers.which);
+	const outline = top && top.choice !== "none" && top.p >= PICK_MIN_P ? seen.candidates.find((c) => String(c.n) === top.choice) : undefined;
+	r.log(`find ${what}: ${seen.candidates.length} outlines (${seen.candidates.map((c) => `${c.n} ${c.prompt}`).join(", ")}); the decider picked ${top ? `${top.choice} (p ${r1(top.p * 100) / 100})` : "nothing"}`);
+	return outline ?? null;
+}
+
+/** Lower stops the held object's bottom this far above its resting place: a measured top is good to about half a centimetre. */
+const STACK_GAP_CM = 0.5;
+
+/** The decider's pick among the outlines counts only at this probability or more. */
+const PICK_MIN_P = 0.4;
+/** After the first view, the outline whose spot is nearest the last answer, within this, is the same object. */
+const TRACK_CM = 6;
 
 const apart = (a: Spot, b: Spot) => Math.hypot(a.reach_cm - b.reach_cm, ((a.pan_deg - b.pan_deg) / DEG) * (a.reach_cm + b.reach_cm) / 2);
 
@@ -358,37 +389,46 @@ export const lookAt = (axis: Spot, nudge_cm = 0) =>
 		: { pan_deg: axis.pan_deg, reach_cm: r1(Math.max(14, axis.reach_cm - 4 + nudge_cm)), height_cm: 16, pitch_deg: 60 };
 
 /**
- * Where an upright object's axis stands. One mask can take in a neighbour or miss the base, so one view is not trusted:
- * look again from a pose aimed at the first answer, and keep answers that agree within `agree_cm`.
+ * Where `what` stands. The decider picks it among SAM's outlines in the first view that shows it; one mask can take in a
+ * neighbour or miss the base, so one view is not trusted: look again from a pose aimed at the first answer, take the
+ * outline nearest it as the same object, and keep answers that agree within `agree_cm`.
  */
-export async function find(r: Robot, what: string, o: { agree_cm?: number; views?: number; flat?: boolean } = {}): Promise<SkillResult & { axis?: Spot; size?: Size }> {
-	const see = o.flat ? seeFlat : seeAxis;
+export async function find(r: Robot, what: string, o: { agree_cm?: number; views?: number } = {}): Promise<SkillResult & { axis?: Spot; size?: Size }> {
+	const see = (c: Outline) => axisOf(r, what, c);
+	const look = () => r.candidates(what, { height_cm: GRASP.mid_height_cm }).catch((e) => (r.log(`find ${what}: no outlines: ${(e as Error).message}`), null));
 	if ((await r.arm()).height_cm < GRASP.hover_cm) await goTo(r, { height_cm: GRASP.hover_cm + 3 });
-	let first = await see(r, what);
-	for (let i = 0; !first && i < SCAN.length; i++) {
-		await goTo(r, SCAN[i]!);
-		first = await see(r, what);
+	let first: Sighting | null = null;
+	for (let i = -1; !first && i < SCAN.length; i++) {
+		if (i >= 0) await goTo(r, SCAN[i]!);
+		const seen = await look();
+		const picked = seen && (await pick(r, what, seen));
+		if (picked) first = await see(picked);
 	}
-	if (!first) return { ok: false, why: `${what} not in view from any scan pose` };
+	if (!first) return { ok: false, why: `${what} not picked out from any scan pose` };
 	const seen = [first];
 	r.log(`find ${what}: mask ${JSON.stringify(first.box)} (${first.how}) -> axis ${JSON.stringify(first.axis)}`);
 	for (let v = 1; v < (o.views ?? 4); v++) {
 		const last = seen.at(-1)!.axis;
 		await goTo(r, lookAt(last, v === 1 ? 0 : -3));
-		const next = await see(r, what);
-		if (!next) continue;
+		const outlines = (await look())?.candidates ?? [];
+		const sightings = (await Promise.all(outlines.map(see))).filter((x): x is Sighting => x !== null);
+		const next = sightings.sort((a, b) => apart(a.axis, last) - apart(b.axis, last))[0];
+		if (!next || apart(next.axis, last) > TRACK_CM) {
+			r.log(`find ${what}: no outline within ${TRACK_CM} cm of ${JSON.stringify(last)} from this view`);
+			continue;
+		}
 		r.log(`find ${what}: mask ${JSON.stringify(next.box)} (${next.how}) -> axis ${JSON.stringify(next.axis)}`);
 		const match = seen.find((s) => apart(s.axis, next.axis) <= (o.agree_cm ?? 2));
 		seen.push(next);
 		if (match) {
-			const size = o.flat ? undefined : await measure(r, seen);
+			const size = await measure(r, seen);
 			// A side view put the axis one default radius past the base's near edge: move it by the measured one.
 			const fix = (v: Sighting) => (size && v.out ? v.out * (size.radius_cm - GRASP.radius_cm) : 0);
 			const axis = { pan_deg: r1((match.axis.pan_deg + next.axis.pan_deg) / 2), reach_cm: r1((match.axis.reach_cm + fix(match) + next.axis.reach_cm + fix(next)) / 2), height_cm: 0 };
 			return { ok: true, why: `two views agree within ${o.agree_cm ?? 2} cm${size ? `; ${size.height_cm} cm tall, ${r1(2 * size.radius_cm)} cm wide` : ""}`, axis, ...(size ? { size } : {}) };
 		}
 	}
-	if (seen.length === 1 && (first.how.includes("above") || o.flat)) return { ok: true, why: "one view; the others did not see it", axis: first.axis };
+	if (seen.length === 1 && first.how.includes("above")) return { ok: true, why: "one view; the others did not see it", axis: first.axis };
 	return { ok: false, why: `views disagree: ${JSON.stringify(seen.map((s) => s.axis))}` };
 }
 
@@ -469,7 +509,9 @@ async function carryOnto(r: Robot, s: Scratch): Promise<SkillResult> {
 	const to = { pan_deg: r1(onto.pan_deg - (o.side_cm / onto.reach_cm) * DEG), reach_cm, height_cm: 0 };
 	s.place = to;
 	const now = await r.arm();
-	if (now.height_cm < GRASP.clear_cm) await goTo(r, { height_cm: GRASP.clear_cm });
+	// The held object's bottom clears the target's top (an unmeasured one is taken as 10 cm tall).
+	const clear = Math.max(GRASP.clear_cm, r1(s.held!.grasp.height_cm + (s.onto_top_cm ?? GRASP.height_range_cm[1] / 2) + 3));
+	if (now.height_cm < clear) await goTo(r, { height_cm: clear });
 	await goBy(r, { pan_deg: to.pan_deg - now.pan_deg });
 	const at = await goTo(r, { reach_cm: to.reach_cm });
 	return { ok: at.result === "moved", why: `carried the object over the target at ${JSON.stringify(onto)} (jaws at pan ${to.pan_deg}°, reach ${to.reach_cm} cm); ${at.result}` };
@@ -531,7 +573,14 @@ async function shift(r: Robot, s: Scratch, right_cm: number, out_cm: number): Pr
 		if (low) await goTo(r, { height_cm: GRASP.clear_cm });
 		await goBy(r, { pan_deg: pan, ...(out_cm ? { reach_cm: out_cm } : {}) });
 		if (low) await goTo(r, { height_cm: now.height_cm });
-	} else if (out_cm) await goBy(r, { reach_cm: out_cm });
+	} else if (out_cm) {
+		// armd moves in joint space, and the path dips below a straight line: near the desk it refuses an in-out move
+		// (tips at 1.5 cm would pass 0.4 cm over it, real arm), so such a move goes a little higher and comes back down.
+		const low = now.height_cm < GRASP.slide_min_cm;
+		if (low) await goTo(r, { height_cm: GRASP.slide_min_cm });
+		await goBy(r, { reach_cm: out_cm });
+		if (low) await goTo(r, { height_cm: now.height_cm });
+	}
 	if (s.target) s.target = { ...s.target, pan_deg: r1(s.target.pan_deg + (Math.abs(right_cm) >= 0.3 ? pan : 0)), reach_cm: r1(s.target.reach_cm + out_cm) };
 }
 
@@ -578,12 +627,16 @@ export const SKILLS: readonly Skill[] = [
 	},
 	{
 		name: "find_target",
-		says: "Look for the spot the goal names to set the object on, and work out where it is on the desk.",
+		says: "Look for the spot or object the goal names to set the object on, and work out where it is and how high its top is.",
 		ready: (f) => f.target_located === false,
 		run: async (r, a, s) => {
 			if (!a.to) return { ok: false, why: "the goal names no spot to set the object on" };
-			const found = await find(r, a.to, { flat: true });
-			if (found.axis) s.onto = found.axis;
+			// A measured height is a top to stack on; a flat spot measures nothing, and lower then finds the top by touch.
+			const found = await find(r, a.to);
+			if (found.axis) {
+				s.onto = found.axis;
+				s.onto_top_cm = found.size?.height_cm;
+			}
 			return found;
 		},
 	},
@@ -624,9 +677,12 @@ export const SKILLS: readonly Skill[] = [
 				if (p > 0.5) return { ok: false, why: `refused to go down: a ${thing} looks to be under the jaws (p ${p})` };
 			}
 			const want = a.amount ?? GRASP.grip_cm;
-			const floor = s.size ? r1(s.size.height_cm - GRASP.top_in_jaws_cm) : 0;
-			const down = await goTo(r, { height_cm: Math.max(want, floor) });
-			const held = floor > want ? ` (not ${want}: they stop ${GRASP.top_in_jaws_cm} cm below the object's measured ${s.size!.height_cm} cm top)` : "";
+			// The tips stop between top_in_jaws_cm and top_below_cm under a measured top; with no measured height, low,
+			// since the decider cannot judge one from the picture (it sent them to 3.4-4.1 cm over a 2.5 cm tin).
+			const [lo, hi] = s.size ? [r1(s.size.height_cm - GRASP.top_in_jaws_cm), r1(s.size.height_cm - GRASP.top_below_cm)] : [0, GRASP.unmeasured_grip_cm];
+			const at = Math.min(Math.max(want, lo), Math.max(hi, lo));
+			const down = await goTo(r, { height_cm: at });
+			const held = at !== want ? ` (not ${want}: ${s.size ? `they stop ${GRASP.top_below_cm}-${GRASP.top_in_jaws_cm} cm below the object's measured ${s.size.height_cm} cm top` : "the object's height is unmeasured, so they grip low"})` : "";
 			const said = `jaw tips at ${down.arm.height_cm} cm${held}: ${down.result}`;
 			const lined = await lineUp(r, a, s);
 			return lined ? { ok: lined.ok, why: `${said}; ${lined.why}` } : { ok: down.result === "moved", why: said };
@@ -642,7 +698,8 @@ export const SKILLS: readonly Skill[] = [
 	{
 		name: "close",
 		says: "Close the jaws on the object.",
-		ready: (f) => f.gripper === "open" && !f.object_held && f.jaw_tip_height_cm < GRASP.grip_zone_cm,
+		// A missed close forgets where the object is (it was likely pushed): closing again in the same place cannot help.
+		ready: (f) => f.object_located && f.gripper === "open" && !f.object_held && f.jaw_tip_height_cm < GRASP.grip_zone_cm,
 		run: async (r, _a, s) => {
 			const now = await r.arm();
 			let stepped = "";
@@ -723,14 +780,20 @@ export const SKILLS: readonly Skill[] = [
 	},
 	{
 		name: "lower",
-		says: "Lower the held object straight down until it stands on the desk, here.",
+		says: "Lower the held object straight down until it stands on the desk, or on the spot or object the goal names, here.",
 		// With a target named, only over it: lowering short of it sets the object down in the wrong place.
 		ready: (f) => f.object_held && !f.at_set_down_height && f.over_target !== false,
 		run: async (r, _a, s) => {
-			const at = s.held!.grasp.height_cm;
+			const at = setDownAt(s);
+			const on = s.onto ? (s.onto_top_cm ? `on the target's top, ${s.onto_top_cm} cm up` : "on the target") : "on the desk";
 			await goTo(r, { height_cm: at + 2.5 });
-			const down = await goTo(r, { height_cm: at + 0.3 });
-			return { ok: true, why: `jaw tips at ${down.arm.height_cm} cm, where they gripped it: ${down.result}` };
+			const down = await goTo(r, { height_cm: at + (s.onto_top_cm ? STACK_GAP_CM : 0.3) });
+			// Stopped on the way down: the object met the target's top higher than measured (or than the desk, when unmeasured).
+			if (s.onto && down.result !== "moved" && down.arm.height_cm > at + 1.5) {
+				s.onto_top_cm = r1(down.arm.height_cm - s.held!.grasp.height_cm);
+				return { ok: true, why: `the object met resistance with the jaw tips at ${down.arm.height_cm} cm (${down.result}): taken as resting on the target, ${s.onto_top_cm} cm up` };
+			}
+			return { ok: true, why: `jaw tips at ${down.arm.height_cm} cm, the held object ${on}: ${down.result}` };
 		},
 	},
 	{
@@ -742,7 +805,7 @@ export const SKILLS: readonly Skill[] = [
 				await r.grip("open", GRASP.open_pct);
 				s.held = undefined;
 				s.set_down = true;
-				return { ok: true, why: "let go of the object on the desk" };
+				return { ok: true, why: `let go of the object ${s.onto ? "on the target" : "on the desk"}` };
 			}
 			return { ok: true, why: await letGo(r, s) };
 		},

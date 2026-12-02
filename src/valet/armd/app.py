@@ -16,16 +16,21 @@ from .fake import DEFAULT_BOX, FakeArm
 from .fakecam import FakeCameras
 from .frames import Cameras, FileCameras, NoFrame, encode, fresh_capture, fresh_frames, turned
 from .guard import Clock, Guard, Servos
-from .kinematics import GRIPPER, MOTORS, ROLL, URDF_PATH, Kinematics
-from .motion import Mover
+from .kinematics import ARM, GRIPPER, MOTORS, ROLL, URDF_PATH, Kinematics
+from .motion import TELEOP_TILT_AXES, TELEOP_TIP_AXES, Mover
 from .poses import PoseBook
-from .segment import DEFAULT_SIZE, SIZES, Segmenter, describe, edge_band
+from .segment import DEFAULT_SIZE, SIZES, Segmenter, candidates, describe, edge_band, mask_stats, outlined
 from .settings import Settings
 
 POSES_FILE = Path("runs/armd/poses.json")
 FAKE_POSES_FILE = Path("runs/armd/fake/poses.json")
 SIM_POSES_FILE = Path("runs/armd/sim/poses.json")
 BOX_FIELDS = ("x", "y", "w", "d", "h")
+
+
+TELEOP_DEADMAN_S = 0.3
+TELEOP_MAX_M_S = 0.2
+TELEOP_MAX_DEG_S = 90.0
 
 
 class Armd:
@@ -43,6 +48,10 @@ class Armd:
         self.sim = sim
         self.segmenter = Segmenter()
         self._motion = threading.Lock()
+        self._teleop_lock = threading.Lock()
+        self._teleop: tuple[dict[str, float], float] = ({}, 0.0)
+        self._teleop_thread: threading.Thread | None = None
+        self.teleop_error: str | None = None
 
     def state(self) -> dict:
         r = self.guard.read()
@@ -109,6 +118,46 @@ class Armd:
             result["stopped"] = outcome.stopped
         return result
 
+    def teleop(self, body: dict) -> dict:
+        """Sets the arm's velocity for the next TELEOP_DEADMAN_S (the jaw tips' side, reach and height in m/s, their
+        pitch and roll in °/s, or any joint by name in °/s: see Mover.teleop), starting the
+        teleop loop if it is not running. A page holding a key sends this every 100 ms; when the updates stop, the arm
+        slows to a stop on its own. Refused while another motion runs."""
+        if not self.settings.allow_motion:
+            raise ArmdError(403, "motion_not_allowed", "allow_motion = false in valet.toml")
+        want = {}
+        fields = [(a, f"{a}_m_s", TELEOP_MAX_M_S) for a in TELEOP_TIP_AXES] + [(a, f"{a}_deg_s", TELEOP_MAX_DEG_S) for a in (*TELEOP_TILT_AXES, *ARM)]
+        for axis, key, most in fields:
+            v = body.get(key, 0.0)
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or not np.isfinite(v):
+                raise ArmdError(400, "bad_request", f"{key} is a number")
+            want[axis] = float(np.clip(v, -most, most))
+        with self._teleop_lock:
+            self._teleop = (want, time.monotonic() + TELEOP_DEADMAN_S)
+            if self._teleop_thread and self._teleop_thread.is_alive():
+                return {"running": True}
+            if not any(want.values()):
+                return {"running": False}
+            if not self._motion.acquire(blocking=False):
+                raise ArmdError(409, "busy", "another motion is running")
+            self.teleop_error = None
+            self._teleop_thread = threading.Thread(target=self._run_teleop, name="teleop", daemon=True)
+            self._teleop_thread.start()
+        return {"running": True}
+
+    def _teleop_command(self) -> dict[str, float]:
+        with self._teleop_lock:
+            want, until = self._teleop
+        return want if time.monotonic() < until else {}
+
+    def _run_teleop(self) -> None:
+        try:
+            self.mover.teleop(self._teleop_command)
+        except Exception as e:  # the loop's thread has no caller to raise to; the next /teleop reports it
+            self.teleop_error = str(e)
+        finally:
+            self._motion.release()
+
     def hold(self) -> dict:
         self.guard.interrupt("stopped by a hold request")
         with self._motion:
@@ -129,7 +178,8 @@ class Armd:
     def segment(self, body: dict) -> dict:
         """SAM 3 on the current frame of one camera (upright, as /frames serves it), or on `image` (a base64 JPEG
         or PNG, such as a recorded upright frame, with the `wrist_roll_deg` it was turned upright at so the
-        corners the turn filled count as edge), best mask per prompt. Runs beside motion, never inside it: it reads the joints once, for the
+        corners the turn filled count as edge), best mask per prompt; with `candidates`, also every whole object any
+        prompt found, numbered on a copy of the frame (`outlined`). Runs beside motion, never inside it: it reads the joints once, for the
         wrist's upright turn."""
         prompts, cam = body.get("prompts"), body.get("cam", "wrist")
         size, max_side, given = body.get("size", DEFAULT_SIZE), body.get("max_side"), body.get("image")
@@ -167,10 +217,20 @@ class Armd:
         prompts = list(dict.fromkeys(prompts))
         found, timing = self.segmenter.segment(image, prompts, size)
         band = edge_band(sensor)
+        more = {}
+        if body.get("candidates"):
+            # Every whole object any prompt found, numbered on a copy of the frame, for a decision model to choose among.
+            cands = candidates(found, band)
+            buf = io.BytesIO()
+            outlined(image, [i.mask for _, i in cands]).save(buf, "JPEG", quality=90)
+            data = buf.getvalue()
+            more = {"candidates": [{"n": k + 1, "prompt": p, "found": True, "score": round(i.score, 3), "count": 1, **mask_stats(i.mask, band)} for k, (p, i) in enumerate(cands)],
+                    "outlined": {**{k: v for k, v in frame.items() if k != "data_b64"}, "sha256": hashlib.sha256(data).hexdigest(),
+                                 "data_b64": base64.b64encode(data).decode("ascii")}}
         if not body.get("frame"):
             frame = {k: v for k, v in frame.items() if k != "data_b64"}
         return {"frame": frame, "size": size, **timing,
-                "results": {p: describe(found.get(p, []), band, bool(body.get("mask"))) for p in prompts}}
+                "results": {p: describe(found.get(p, []), band, bool(body.get("mask"))) for p in prompts}, **more}
 
     def pose_book(self) -> dict:
         return self.poses.as_json()

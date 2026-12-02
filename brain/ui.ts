@@ -1,8 +1,8 @@
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import { join } from "node:path";
 import type { ConversationId } from "@earendil-works/pi-durable";
-import { armClient } from "./arm.ts";
+import { armClient, type ArmClient, type ArmState, type Motion } from "./arm.ts";
 import { DECIDER_KINDS, type Config, type DeciderKind } from "./config.ts";
 import type { ChatModels } from "./models.ts";
 import { makeDecider, type DecisionModel, type DecisionRequest, type Exchange, type ImageName } from "./decision.ts";
@@ -29,6 +29,7 @@ export async function serveUI(opts: UIOptions): Promise<Server> {
 	const { store, config } = opts;
 	const frames = new Recorder(store.framesDir, fileSink(join(store.runsDir, "reask.jsonl")));
 	const live = liveArm(config.armdUrl);
+	const teach = teacher(live.arm, join(store.runsDir, "teach"));
 	const library = skillLibrary();
 	const deciders = new Map<DeciderKind, Promise<DecisionModel>>();
 	const decider = (kind: DeciderKind) => {
@@ -64,6 +65,37 @@ export async function serveUI(opts: UIOptions): Promise<Server> {
 				return frame instanceof Error ? send(502, { error: frame.message }) : send(200, frame, "image/jpeg");
 			}
 			if (req.method === "GET" && url.pathname === "/api/runs") return send(200, await listRuns(store));
+			if (req.method === "POST" && url.pathname === "/api/arm") {
+				const body = JSON.parse(await readBody(req)) as ArmCommand;
+				// Torque off is the page's emergency stop, so it is never refused; anything that moves waits for the run to end.
+				const running = body.do === "relax" ? null : await runningRun(store);
+				if (running) return send(409, { error: `run #${running.id} is driving the arm: stop it first` });
+				return send(200, await command(live.arm, body));
+			}
+			if (req.method === "POST" && url.pathname === "/api/teleop") {
+				// Sent about ten times a second while a move key or button is held: cm/s at the jaw tips, °/s for tilt and joints.
+				const v = JSON.parse(await readBody(req)) as Record<string, number>;
+				const running = Object.values(v).some(Boolean) ? await runningRun(store) : null;
+				if (running) return send(409, { error: `run #${running.id} is driving the arm: stop it first` });
+				const out: Record<string, number> = {};
+				for (const [k, x] of Object.entries(v)) {
+					const n = Number(x) || 0;
+					if (TELEOP_TIP.includes(k)) out[`${k}_m_s`] = Math.max(-TELEOP_MAX_CM_S, Math.min(TELEOP_MAX_CM_S, n)) / 100;
+					else if (TELEOP_TURN.includes(k)) out[`${k}_deg_s`] = n;
+				}
+				return send(200, await live.arm.teleop(out));
+			}
+			if (req.method === "POST" && parts[0] === "api" && parts[1] === "runs" && parts[3] === "stop") {
+				const run = (await listRuns(store)).runs.find((r) => r.id === Number(parts[2]));
+				if (!run || run.status !== "running" || !alive(run.pid)) return send(409, { error: "that run is not running in a process here" });
+				process.kill(run.pid!, "SIGINT");
+				return send(200, { stopping: run.id });
+			}
+			if (req.method === "GET" && url.pathname === "/api/teach") return send(200, teach.status());
+			if (req.method === "POST" && url.pathname === "/api/teach") {
+				const body = JSON.parse(await readBody(req)) as { do: "start" | "stop" };
+				return send(200, body.do === "start" ? teach.start() : teach.stop());
+			}
 			if (req.method === "GET" && parts[0] === "api" && parts[1] === "runs" && parts[2]) return send(200, await runDetail(store, frames, Number(parts[2]) as ConversationId));
 			if (req.method === "POST" && url.pathname === "/api/reask") {
 				const body = JSON.parse(await readBody(req)) as { run: number; entry: string; state?: DecisionRequest["state"]; questions?: DecisionRequest["questions"]; decider: DeciderKind };
@@ -87,15 +119,116 @@ export async function serveUI(opts: UIOptions): Promise<Server> {
 			send(500, { error: (e as Error).message });
 		}
 	});
-	return new Promise((resolve) => server.listen(opts.port, "127.0.0.1", () => resolve(server)));
+	return new Promise((resolve, reject) => {
+		server.once("error", reject);
+		server.listen(opts.port, "127.0.0.1", () => resolve(server));
+	});
 }
 
-/** armd as the page sees it: the arm's state and the newest wrist frame, read only (never /act, /hold or /relax). */
+type ArmCommand = { do: "hold" | "relax" | "open" | "close" | "park" };
+
+/** Where Park takes the jaws: centred, pulled in and up, clear of anything on the desk. */
+const PARK: Motion = { kind: "to", pan_deg: 0, reach_m: 0.16, height_m: 0.14, pitch_deg: 50 };
+const TELEOP_MAX_CM_S = 20;
+const TELEOP_TIP = ["side", "reach", "height"];
+/** Tilt and roll of the jaws, and each joint by name: armd caps them at 90°/s. */
+const TELEOP_TURN = ["pitch", "roll", "shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll"];
+
+/** One button or key on the page that acts once: torque on or off, the jaws, or Park. Moving the jaw tips is /api/teleop. */
+async function command(arm: ArmClient, c: ArmCommand): Promise<{ state: ArmState; note?: string }> {
+	if (c.do === "hold") return { state: await arm.hold() };
+	if (c.do === "relax") return { state: await arm.relax() };
+	const act = async (m: Motion) => {
+		const r = await arm.act(m);
+		if (!r.ok) throw new Error(r.refused ?? r.stopped ?? "the move did not finish");
+		return { state: r.after };
+	};
+	if (c.do === "open" || c.do === "close") return act({ kind: "grip", to: c.do, ...(c.do === "open" ? { pct: 85 } : {}) });
+	if (c.do === "park") return act(PARK);
+	throw new Error(`unknown arm command ${JSON.stringify(c)}`);
+}
+
+const alive = (pid: number | null | undefined): boolean => {
+	if (!pid) return false;
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch {
+		return false;
+	}
+};
+
+/** The run whose process is still driving the arm, if any (a run left "running" by a killed process does not count). */
+async function runningRun(store: Store) {
+	return (await listRuns(store)).runs.find((r) => r.status === "running" && alive(r.pid)) ?? null;
+}
+
+const TEACH_STATE_MS = 200;
+const TEACH_FRAME_MS = 1000;
+
+/**
+ * Records the arm while a person moves it by hand (torque off): its state five times a second to states.jsonl and
+ * the upright wrist frame once a second to frames/, under runs/teach/<time>/, to learn poses and pictures from.
+ */
+function teacher(arm: ArmClient, root: string) {
+	let on: { dir: string; since: number; states: number; frames: number; timer: NodeJS.Timeout; lastFrame: number; busy: boolean; error: string | null } | null = null;
+	let last: { dir: string; since: number; until: number; states: number; frames: number } | null = null;
+	const tick = async () => {
+		if (!on || on.busy) return;
+		const r = on;
+		r.busy = true;
+		try {
+			const s = await arm.state();
+			const row: Record<string, unknown> = { t: s.t, joints: s.joints, pan_deg: s.pan_deg, reach_m: s.reach_m, height_m: s.height_m, pitch_deg: s.pitch_deg, roll_deg: s.roll_deg, gripper_pct: s.gripper_pct, torque: s.torque };
+			if (Date.now() - r.lastFrame >= TEACH_FRAME_MS) {
+				r.lastFrame = Date.now();
+				const f = (await arm.frames(["wrist"])).frames.wrist;
+				if (f) {
+					const name = `${Math.round(s.t * 1000)}.jpg`;
+					writeFileSync(join(r.dir, "frames", name), Buffer.from(f.data_b64, "base64"));
+					row.frame = name;
+					r.frames++;
+				}
+			}
+			appendFileSync(join(r.dir, "states.jsonl"), JSON.stringify(row) + "\n");
+			r.states++;
+			r.error = null;
+		} catch (e) {
+			r.error = (e as Error).message;
+		} finally {
+			r.busy = false;
+		}
+	};
+	const view = () => (on ? { recording: true, dir: on.dir, since: on.since, states: on.states, frames: on.frames, error: on.error } : { recording: false, last });
+	return {
+		status: view,
+		start() {
+			if (on) return view();
+			const d = new Date(), two = (n: number) => String(n).padStart(2, "0");
+			const stamp = `${d.getFullYear()}${two(d.getMonth() + 1)}${two(d.getDate())}-${two(d.getHours())}${two(d.getMinutes())}${two(d.getSeconds())}`;
+			const dir = join(root, stamp);
+			mkdirSync(join(dir, "frames"), { recursive: true });
+			on = { dir, since: Date.now(), states: 0, frames: 0, lastFrame: 0, busy: false, error: null, timer: setInterval(() => void tick(), TEACH_STATE_MS) };
+			return view();
+		},
+		stop() {
+			if (on) {
+				clearInterval(on.timer);
+				last = { dir: on.dir, since: on.since, until: Date.now(), states: on.states, frames: on.frames };
+				on = null;
+			}
+			return view();
+		},
+	};
+}
+
+/** armd as the page sees it: the arm's state and the newest wrist frame; `arm` for the page's buttons. */
 function liveArm(url: string) {
 	const arm = armClient(url, 2500);
 	let last: { at: number; bytes: Promise<Buffer> } | undefined;
 	return {
 		url,
+		arm: armClient(url, 30_000),
 		state: () => arm.state(),
 		wrist(): Promise<Buffer> {
 			if (!last || Date.now() - last.at > LIVE_FRAME_REUSE_MS) {
@@ -175,7 +308,7 @@ async function listRuns(store: Store) {
 	const runs = [];
 	for (const r of [...(index?.runs ?? [])].reverse()) {
 		const run = await store.harness.snapshot(RunDoc, r.conversationId as ConversationId, ctx);
-		if (run) runs.push({ id: r.conversationId, kind: run.kind, goal: run.goal, status: run.status, startedAt: run.startedAt, endedAt: run.endedAt, planner: run.planner, decider: run.decider, summary: run.summary });
+		if (run) runs.push({ id: r.conversationId as number, kind: run.kind, goal: run.goal, status: run.status, startedAt: run.startedAt, endedAt: run.endedAt, planner: run.planner, decider: run.decider, summary: run.summary, pid: (run.pid as number | null) ?? null, live: run.status === "running" && alive(run.pid as number | null) });
 	}
 	return { runs };
 }

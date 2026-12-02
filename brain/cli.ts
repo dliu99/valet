@@ -20,7 +20,8 @@ const HELP = `valet: Jev picks every step of the SO-101 from code skills, Claude
                             --to names the spot to set the object on, found by sight (e.g. "blue square")
   valet skill <name> --what "<object>" [--to "<spot>"] [--amount N]
                             run one skill on the arm (find_object, approach, descend, close, lift, ...)
-  valet ui                  the debug UI over runs/valet.sqlite, read-only
+  valet ui                  the debug UI: every run in runs/valet.sqlite, the live arm, and buttons for torque, the
+                            jaws, small moves, stopping a run and recording moves made by hand
 
   --decider <kind>          jev | gemini | h2o | chat (default from [decider], jev)
   --chat <p/m>              with --decider chat: the chat model, e.g. anthropic/claude-haiku-5-5, local/<ollama model>
@@ -74,7 +75,7 @@ async function main(): Promise<number> {
 	if (cmd === "ui") {
 		const store = await openStore(config.runsDir, { readOnly: true });
 		await serveUI({ store, config, chat: chatModels(config), port: config.uiPort });
-		console.log(`debug UI (read-only) on http://127.0.0.1:${config.uiPort}`);
+		console.log(`debug UI on http://127.0.0.1:${config.uiPort} (runs read-only; the console's buttons drive armd)`);
 		return new Promise(() => {});
 	}
 
@@ -96,10 +97,11 @@ async function doGoal(text: string | undefined, what: string | undefined, to: st
 	registry.install(overseerExtension({ store }));
 	try {
 		await stopUnfinishedRuns(store);
-		const id = await startRun(store, { kind: "do", goal: `${text} (${what}${to ? ` onto ${to}` : ""})`, planner: claude ? `${claude.provider}/${claude.modelId}` : "none", decider: decider.id });
+		const id = await startRun(store, { pid: process.pid, kind: "do", goal: `${text} (${what}${to ? ` onto ${to}` : ""})`, planner: claude ? `${claude.provider}/${claude.modelId}` : "none", decider: decider.id });
 		if (withUI) {
-			await serveUI({ store, config, chat, port: config.uiPort });
-			console.log(`debug UI on http://127.0.0.1:${config.uiPort}`);
+			// A standing `valet ui` already shows this run: it reads the same store.
+			const served = await serveUI({ store, config, chat, port: config.uiPort }).catch((e: NodeJS.ErrnoException) => (e.code === "EADDRINUSE" ? null : Promise.reject(e)));
+			console.log(served ? `debug UI on http://127.0.0.1:${config.uiPort}` : `debug UI already serving on http://127.0.0.1:${config.uiPort}`);
 		}
 		console.log(`run #${id}: ${text}\nobject ${what}${to ? `, onto ${to}` : ""}, decider ${decider.id}, armd ${arm.url}`);
 		void follow(store, id);
@@ -128,7 +130,7 @@ async function oneSkill(name: string | undefined, what: string | undefined, to: 
 		await stopUnfinishedRuns(store);
 		await arm.hold();
 		const label = `${name}${skill.amount && amount !== undefined ? ` ${amount} ${skill.amount.unit}` : ""}: ${what}`;
-		const id = await startRun(store, { kind: "skill", goal: label, planner: "none", decider: decider.id });
+		const id = await startRun(store, { pid: process.pid, kind: "skill", goal: label, planner: "none", decider: decider.id });
 		const recorder = new Recorder(store.framesDir, conversationSink(store, id));
 		const deps: ProgramDeps = { arm, model: recorded(decider, recorder), recorder, view: config.viewpoints.wrist };
 		const scratch: Scratch = {};
@@ -150,7 +152,7 @@ function stopOnCtrlC(): AbortSignal {
 	process.on("SIGINT", () => {
 		if (stop.signal.aborted) process.exit(130);
 		console.log("\nstopping at the next arm call; Ctrl-C again to quit now");
-		stop.abort(new Error("stopped from the terminal"));
+		stop.abort(new Error("stopped from the terminal or the debug UI"));
 	});
 	return stop.signal;
 }

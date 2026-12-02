@@ -65,7 +65,11 @@ npm run valet -- do "pick up the bottle and move it 10 cm to the left" --what "b
 ```
 
 `valet ui` shows every step: the frame, the decider's answers, the skill and its result, and the exact wire
-request and response; any decision can be re-asked with edited state or questions, or on another decider. Runs are kept in
+request and response; any decision can be re-asked with edited state or questions, or on another decider. Its console
+stays at the top whatever run is shown: the live wrist camera and arm, who is acting in the running run (the decider
+choosing, a skill moving, the overseer checking), and buttons for torque on and off, the jaws, small moves of the
+jaw tips, Park, stopping the run, and recording moves made by hand (`runs/teach/<time>/`). Leave it running;
+`valet do --ui` uses it when it is already up. Runs are kept in
 `runs/valet.sqlite`, frames under `runs/frames/<sha256>.jpg`.
 
 ## Improving the decisions offline

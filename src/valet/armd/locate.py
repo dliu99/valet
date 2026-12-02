@@ -35,12 +35,12 @@ class Locator:
     def __init__(self, kin: Kinematics, table_z: float, camera: Camera | None = None):
         import mujoco
 
-        from valet_sim.scene import WRIST_CAMERA, SceneSpec, build
+        from .simscene import WRIST_CAMERA, SceneSpec, build
 
         self.mujoco = mujoco
         self.kin = kin
         self.table_z = table_z
-        self.model = build(SceneSpec())
+        self.model = build(SceneSpec(table_z=table_z))
         self.data = mujoco.MjData(self.model)
         self.qadr = [self.model.jnt_qposadr[mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_JOINT, j)] for j in MOTORS]
         self.cam = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_CAMERA, WRIST_CAMERA)

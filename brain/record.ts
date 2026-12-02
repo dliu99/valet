@@ -8,7 +8,6 @@ import { createRegistry, defineDoc, defineEntry, Harness, type ConversationId, t
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import type { ArmState, Frame, Motion } from "./arm.ts";
 import type { Answers, DecideCtx, DecisionModel, DecisionRequest, Exchange, ImageName, Json, JsonObject } from "./decision.ts";
-import type { Reading, Task } from "./task.ts";
 
 export const ctx = BACKGROUND_CONTEXT;
 
@@ -85,7 +84,8 @@ export const MotionEntry = defineEntry<MotionData>("valet.motion");
 export const StepEntry = defineEntry<StepData>("valet.step");
 export const LlmRequestEntry = defineEntry<LlmRequestData>("valet.llm_request");
 
-export type RunKind = "run" | "do" | "skill" | "ask" | "replay";
+/** "run", "ask" and "replay" are kinds of older runs, kept so their records still read. */
+export type RunKind = "do" | "skill" | "run" | "ask" | "replay";
 export type RunStatus = "running" | "done" | "stopped" | "failed";
 
 export interface RunState {
@@ -98,10 +98,10 @@ export interface RunState {
 	summary: string | null;
 	planner: string;
 	decider: string;
-	tasks: Json[];
-	programs: Json[];
 	/** Claude's verdicts at the checkpoints of a `do` run. */
 	checkpoints: Json[];
+	/** The process running it, which the debug UI's Stop sends SIGINT (as Ctrl-C). */
+	pid: number | null;
 }
 
 export const RunDoc = defineDoc<RunState>({
@@ -110,7 +110,7 @@ export const RunDoc = defineDoc<RunState>({
 	scope: "conversation",
 	history: "latest",
 	fork: "initial",
-	initial: () => ({ kind: "run", goal: "", startedAt: 0, endedAt: null, status: "running", summary: null, planner: "", decider: "", tasks: [], programs: [], checkpoints: [] }),
+	initial: () => ({ kind: "do", goal: "", startedAt: 0, endedAt: null, status: "running", summary: null, planner: "", decider: "", checkpoints: [], pid: null }),
 	checkpointWhen: () => true,
 });
 
@@ -149,11 +149,11 @@ export async function openStore(runsDir: string, opts: { readOnly?: boolean; mod
 	return { harness, runsDir, framesDir, readOnly: Boolean(opts.readOnly), close: () => harness.close(ctx) };
 }
 
-export async function startRun(store: Store, init: Pick<RunState, "kind" | "goal" | "planner" | "decider">): Promise<ConversationId> {
+export async function startRun(store: Store, init: Pick<RunState, "kind" | "goal" | "planner" | "decider"> & { pid?: number }): Promise<ConversationId> {
 	const conv = await store.harness.createConversation({ ownership: { kind: "ownerless" } }, ctx);
 	const startedAt = Date.now();
 	await conv.commit(async (tx) => {
-		Object.assign(await tx.doc(RunDoc, conv.id), { ...init, startedAt, status: "running" });
+		Object.assign(await tx.doc(RunDoc, conv.id), { ...init, pid: init.pid ?? null, startedAt, status: "running" });
 	}, ctx);
 	const root = await store.harness.root(ctx);
 	await root.commit(async (tx) => {
@@ -166,18 +166,6 @@ export async function updateRun(store: Store, id: ConversationId, change: (run: 
 	const conv = await store.harness.conversation(id, ctx);
 	if (!conv) throw new Error(`no run ${id}`);
 	await conv.commit(async (tx) => change((await tx.doc(RunDoc, id)) as RunState), ctx);
-}
-
-export async function addTask(store: Store, id: ConversationId, task: Task): Promise<void> {
-	await updateRun(store, id, (run) => {
-		run.tasks.push(structuredClone(task) as unknown as Json);
-	});
-}
-
-export async function addProgram(store: Store, id: ConversationId, program: JsonObject): Promise<void> {
-	await updateRun(store, id, (run) => {
-		(run.programs ??= []).push(structuredClone(program));
-	});
 }
 
 export async function runEntries(store: Store, id: ConversationId): Promise<EntryRecord[]> {
@@ -193,8 +181,17 @@ export async function runEntries(store: Store, id: ConversationId): Promise<Entr
 	return entries;
 }
 
-export async function recordedTicks(store: Store, id: ConversationId): Promise<TickData[]> {
-	return (await runEntries(store, id)).filter((e) => e.kind === TickEntry.kind && (e.data as TickData).role === "tick").map((e) => e.data as TickData);
+/** The runs in the store's index, oldest first. */
+export async function listRuns(store: Store): Promise<RunIndexState["runs"]> {
+	const root = await store.harness.root(ctx);
+	return (await store.harness.snapshot(RunIndex, root.id, ctx))?.runs ?? [];
+}
+
+/** One run's state and every entry it recorded, in order, by the id the run index gives it. */
+export async function readRun(store: Store, runId: number): Promise<{ run: RunState; entries: EntryRecord[] }> {
+	const id = runId as unknown as ConversationId;
+	const run = (await store.harness.snapshot(RunDoc, id, ctx)) as RunState;
+	return { run, entries: await runEntries(store, id) };
 }
 
 export interface Sink {
@@ -227,10 +224,6 @@ export interface DecisionPlan {
 	reading: { action: string; p: number };
 	motion: Motion | null;
 	step: string | null;
-}
-
-export interface TickPlan extends DecisionPlan {
-	reading: Reading;
 }
 
 export interface TickFacts {

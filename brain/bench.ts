@@ -1,364 +1,309 @@
 #!/usr/bin/env node
 /**
- * The sim benchmark: `valet do`'s brain (runGoal, the skills, a decider, the recorder) on valet_sim's seeded
- * episodes, through `valet-armd serve --sim`, scored from the sim's truth. Each episode appends one line to
- * experiments/<name>/results/episodes.jsonl (valet_sim.scoreboard's format plus accounting) and records every decision,
- * motion and step as a run in runs/bench/<name> (`valet ui --runs runs/bench/<name>`), with the true state beside each
- * step as `valet.truth` entries that no decider ever sees. Formats: sim/README.md.
- *
- *   node brain/bench.ts --name <exp> [--decider oracle|jev|h2o|chat|...] [--seeds 0-19] [--variant <label>]
- *        [--steps N] [--armd <url>] [--runs <dir>] [--prompts <dir>] [--chat <provider/model>] [--config <valet.toml>]
- *        [--sure P] [--margin P] [--again]
- *
- * --sure/--margin set the director's choice gate (how sure a step must be to run; 0 and 0 act on the top choice), on
- * a director that takes one (runGoal's Helpers.gate).
- *
- * Resumable: a seed already scored for (name, variant) is skipped unless --again; one that ran out of model quota
- * ("quota"), lost its model to an outage or crashed ("error"), or was interrupted, is not a result and runs again.
- * Per-minute rate limits are waited out.
+ * The sim benchmark of `valet do`, shaped like RoboDojo's protocol: fixed categories and seeds, a success rate and a
+ * progress score per category, and the repo's scalability bar of at most SLOW_CALLS_PER_EPISODE slow model calls.
+ * Each episode resets armd's MuJoCo scene (`valet-armd serve --sim`), runs runGoal in this process, polls the sim's
+ * ground truth to score it, and appends one JSON line. Episodes run one at a time against one sim.
  */
-import { execSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { builtinModels } from "@earendil-works/pi-ai/providers/all";
-import { armClient } from "./arm.ts";
+import { chatModels } from "./models.ts";
+import { createRegistry } from "@earendil-works/pi-durable";
+import { armClient, type ArmClient } from "./arm.ts";
 import { DECIDER_KINDS, loadConfig, loadEnv, type DeciderKind } from "./config.ts";
-import { makeDecider, type DecisionModel, type Usage } from "./decision.ts";
-import * as director from "./director.ts";
-import { runGoal, type GoalReport } from "./director.ts";
-import { labelFor, oracleDecider, simClient, type Label, type SimClient, type Truth } from "./oracle.ts";
-import type { ProgramDeps } from "./program.ts";
+import type { DecisionModel } from "./decision.ts";
+import { makeDecider } from "./decision.ts";
+import { runGoal, thresholdsFor } from "./director.ts";
+import { overseerExtension, startOverseer, type Overseer } from "./overseer.ts";
 import { readPrompts } from "./prompts.ts";
-import { conversationSink, MotionEntry, openStore, recorded, Recorder, startRun, StepEntry, updateRun, type RecordedModel, type Sink } from "./record.ts";
-import { SKILLS } from "./skills.ts";
+import { conversationSink, openStore, recorded, Recorder, startRun, updateRun, type Store } from "./record.ts";
+import { SKILLS, type Scratch } from "./skills.ts";
 
-/** valet_sim's task: the white box onto the blue square (sim/src/valet_sim/task.py). */
-export const GOAL = { text: "Pick up the white box and put it down on the blue square.", what: "white box", where: "blue square" };
-/** Exits that are not results: the seed runs again on the next bench and the scoreboard leaves it out. */
-export const NOT_A_RESULT = new Set(["quota", "interrupted", "error"]);
-/** USD per million tokens. Decision 1: blog.google's Decisions API launch (2026-11-11); the rest: pi-ai's google.json. */
-const PRICES: Record<string, { input: number; output: number }> = {
-	"gemini-decision-1": { input: 0.1, output: 0 },
-	"gemini-3.1-flash-lite": { input: 0.25, output: 1.5 },
-	"gemini-3.5-flash-lite": { input: 0.3, output: 2.5 },
-};
-const DAILY_QUOTA = /daily quota|PerDay/i;
-const RATE_LIMITED = /\b429\b|RESOURCE_EXHAUSTED|rate.?limit/i;
-/** The model's service failing (5xx, network, timeout) says nothing about the policy: the episode is an "error", not a result. */
-const OUTAGE = /\b50[0-4]\b|fetch failed|ECONN|ETIMEDOUT|socket hang up|timed? ?out|UNAVAILABLE|INTERNAL/;
+const HELP = `npm run bench -- [options]: valet do on armd's MuJoCo scenes, scored from the sim's ground truth.
 
-interface Tally {
-	calls: number;
-	errors: number;
-	input: number;
-	output: number;
-	thoughts: number;
-	usd: number;
-	unpriced: Set<string>;
-	byModel: Record<string, number>;
-	modelMs: number;
-	motionMs: number;
-	quota: string | null;
-	outage: string | null;
-	/** Wall time lost to rate limits: from a model's 429 to the next model request going out. */
-	limitedMs: number;
-	limitedSince: number;
+  --decider <kind>     ${DECIDER_KINDS.join(" | ")} (default from [decider], jev)
+  --chat <p/m>         with --decider chat: the chat model, e.g. anthropic/claude-haiku-5-5
+  --category <list>    ${CATEGORIES_HELP()} (default all)
+  --seeds <list>       episode seeds (default 0,1,2)
+  --steps <n>          decisions per episode (default 24)
+  --minutes <n>        wall-clock limit per episode (default 12)
+  --place-at           the goal names the blue square instead of the oracle side and distance (find_target)
+  --no-claude          no overseer: Jev alone (the scalable configuration)
+  --overseer <p/m>     the overseer model (default from [overseer])
+  --armd <url>         a sim armd (default from [armd])
+  --out <file>         episode lines (default runs/bench/episodes.jsonl)
+  --label <text>       names this configuration in the table (default: decider, +claude, +place_at when on)
+  --report <file>      print the table for an episodes file and exit
+
+Start the sim first: uv run --no-sync valet-armd serve --sim --allow-motion [--config valet.toml]
+`;
+function CATEGORIES_HELP() {
+	return "generalization,precision,language";
 }
 
-const tally = (): Tally => ({ calls: 0, errors: 0, input: 0, output: 0, thoughts: 0, usd: 0, unpriced: new Set(), byModel: {}, modelMs: 0, motionMs: 0, quota: null, outage: null, limitedMs: 0, limitedSince: 0 });
+export const SLOW_CALLS_PER_EPISODE = 5;
+/** find_object's answer counts as locating the named object when it is this close to its true axis. */
+const LOCATED_CM = 3;
+const POLL_MS = 500;
+const SETTLE_AFTER_MS = 1500;
 
-/**
- * Times rate limits on every model request (any fetch off this machine), whichever decider sends it, so an episode's
- * seconds are what it takes with quota to spare rather than how busy a shared free tier was.
- */
-function timeRateLimits(current: () => Tally | null): void {
-	const send = globalThis.fetch;
-	globalThis.fetch = async (input, init) => {
-		const url = new URL(input instanceof Request ? input.url : String(input));
-		const t = current();
-		if (!t || ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname)) return send(input, init);
-		const start = performance.now();
-		if (t.limitedSince) {
-			t.limitedMs += start - t.limitedSince;
-			t.limitedSince = 0;
-		}
-		const res = await send(input, init);
-		if (res.status === 429) t.limitedSince = start;
-		return res;
-	};
+interface SimObject {
+	name: string;
+	x: number;
+	y: number;
+	z: number;
+	pan_deg: number;
+	reach_m: number;
+	held: boolean;
+	grasped: boolean;
+	lifted_m: number;
 }
-
-/** The episode's seed, and the step decision in flight: the true state when it was asked, and the oracle's answer to it. */
-interface Pending {
+interface Truth {
+	category: string;
 	seed: number;
-	split: Split;
-	before: Truth | null;
-	label: Label | null;
+	what: string;
+	objects: SimObject[];
+	target: { pan_deg: number; reach_m: number; size_m: number; placed_within_m: number };
+	oracle: { side: "left" | "right"; cm: number };
+	score: { placed: boolean; lifted: boolean; grasped: boolean; off_target_m: number; tilt_deg: number; resting: boolean; released: boolean };
 }
 
-type Split = "heldout" | "dev";
-/** valet_sim.task.BENCHMARK_SEEDS (0-19) are held out: score and promote on them, never train. Other seeds are for development. */
-export const splitOf = (seed: number): Split => (Number.isInteger(seed) && seed >= 0 && seed < 20 ? "heldout" : "dev");
+export interface EpisodeLine {
+	label: string;
+	category: string;
+	seed: number;
+	placed: boolean;
+	lifted: boolean;
+	grasped: boolean;
+	located: boolean;
+	progress: number;
+	seconds: number;
+	slow_calls: number;
+	fast_calls: number;
+	decider: string;
+	/** The goal named the side and distance computed from ground truth (see src/valet/armd/simtask.py); false when it named the square. */
+	oracle_instruction: boolean;
+	/** With a goal that names the square: find_target's answer came within LOCATED_CM of its true centre. */
+	target_located?: boolean;
+	goal: string;
+	exit: string;
+	reason: string;
+	steps: number;
+	/** Each step: skill, amount, Jev's p, and whether it worked. */
+	trace: string[];
+	/** The jaws closed on an object other than the named one. */
+	wrong_object: boolean;
+	off_target_cm: number;
+	run: number;
+	t: number;
+}
 
-/**
- * The recorder's sink, with the true state appended after every step and the motions' wall time counted. Each step is
- * also handed to `stepped` with the truth after it, for steps.jsonl.
- */
-function truthSink(inner: Sink, sim: SimClient, t: Tally, pending: Pending, stepped: (data: Record<string, unknown>, after: Truth) => void): Sink {
+async function sim<T>(url: string, method: "GET" | "POST", path: string, body?: unknown): Promise<T> {
+	const res = await fetch(url + path, { method, headers: { "Content-Type": "application/json" }, body: method === "POST" ? JSON.stringify(body ?? {}) : undefined, signal: AbortSignal.timeout(20_000) });
+	const data = (await res.json()) as T & { error?: string };
+	if (!res.ok) throw new Error(`armd ${path}: ${data.error ?? res.status}`);
+	return data;
+}
+
+const DEG = 180 / Math.PI;
+const apartCm = (a: { pan_deg: number; reach_cm: number }, b: { pan_deg: number; reach_cm: number }) =>
+	Math.hypot(a.reach_cm - b.reach_cm, ((a.pan_deg - b.pan_deg) / DEG) * ((a.reach_cm + b.reach_cm) / 2));
+
+/** Counts the calls each kind of model makes: the decider's and SAM's are fast, the overseer's slow. */
+function counting(arm: ArmClient, decider: DecisionModel, overseer: Overseer | undefined) {
+	const n = { fast: 0, slow: 0 };
 	return {
-		async append(kind, data) {
-			await inner.append(kind, data);
-			if (kind === MotionEntry.kind) t.motionMs += Number(data.ms) || 0;
-			if (kind === StepEntry.kind) {
-				const after = await sim.truth();
-				await inner.append("valet.truth", { seed: pending.seed, task: data.task ?? null, step: data.step ?? null, at: "after", truth: after as never });
-				stepped(data as Record<string, unknown>, after);
-			}
-		},
+		n,
+		arm: { ...arm, segment: (...a: Parameters<ArmClient["segment"]>) => arm.segment(...a).then((s) => (n.fast++, s)) } as ArmClient,
+		decider: { ...decider, decide: (...a: Parameters<DecisionModel["decide"]>) => (n.fast++, decider.decide(...a)) } as DecisionModel,
+		overseer: overseer && ({ look: (l) => (n.slow++, overseer.look(l)) } satisfies Overseer),
 	};
 }
 
-/**
- * The decider as the bench sees it: every call counted and priced, the oracle's label and the true state recorded after
- * each step decision, per-minute rate limits waited out, and a used-up daily quota ending the episode as "quota".
- */
-function accounted(inner: RecordedModel, sim: SimClient, sink: Sink, t: Tally, stop: AbortController, defaultModel: string, pending: Pending): RecordedModel {
-	return {
-		id: inner.id,
-		caps: inner.caps,
-		async decide(req, c) {
-			const before = c.role === "step" ? await sim.truth() : null;
-			for (let attempt = 0; ; attempt++) {
-				const t0 = performance.now();
-				try {
-					const answers = await inner.decide(req, {
-						...c,
-						exchange: (e) => {
-							count(t, e.usage, defaultModel);
-							c.exchange?.(e);
-						},
-					});
-					t.calls++;
-					t.modelMs += performance.now() - t0;
-					if (before) {
-						pending.before = before;
-						pending.label = labelFor(req, before);
-						await sink.append("valet.truth", { seed: pending.seed, split: pending.split, task: c.task ?? null, tick: c.tick ?? null, at: "decide", truth: before as never, label: pending.label as never });
-					}
-					return answers;
-				} catch (e) {
-					t.errors++;
-					t.modelMs += performance.now() - t0;
-					const why = (e as Error).message;
-					if (DAILY_QUOTA.test(why)) {
-						t.quota = why;
-						stop.abort(new Error(`model quota: ${why}`));
-						throw e;
-					}
-					if (RATE_LIMITED.test(why) && attempt < 4) {
-						console.error(`  rate limited, waiting ${15 * 2 ** attempt} s: ${why.slice(0, 160)}`);
-						await new Promise((resolve) => setTimeout(resolve, 15_000 * 2 ** attempt));
-						continue;
-					}
-					if (OUTAGE.test(why)) t.outage = why;
-					throw e;
-				}
-			}
-		},
+/** The scene's target, as a goal that names it (see simscene.py: a blue square on the table). */
+const TARGET_NAME = "blue square";
+
+async function episode(o: { url: string; store: Store; category: string; seed: number; label: string; placeAt: boolean; steps: number; minutes: number; decider: DecisionModel; claude: { provider: string; modelId: string } | null; view: string; wordsDir: string; stop: AbortSignal }): Promise<EpisodeLine> {
+	const start = await sim<Truth>(o.url, "POST", "/sim/reset", { category: o.category, seed: o.seed });
+	const what = start.what;
+	const goal = o.placeAt ? `Pick up the ${what} and set it down on the ${TARGET_NAME}.` : `Pick up the ${what} and set it down ${start.oracle.cm} cm to the arm's ${start.oracle.side} of where it was picked up.`;
+	const id = await startRun(o.store, { kind: "do", goal: `[bench ${o.category} ${o.seed}] ${goal} (${what}${o.placeAt ? ` onto ${TARGET_NAME}` : ""})`, planner: o.claude ? `${o.claude.provider}/${o.claude.modelId}` : "none", decider: o.decider.id });
+	const recorder = new Recorder(o.store.framesDir, conversationSink(o.store, id));
+	const overseer = o.claude ? await startOverseer(o.store, id, o.claude, recorder) : undefined;
+	const c = counting(armClient(o.url), o.decider, overseer);
+	const scratch: Scratch = {};
+	const seen = { located: false, wrong: false, target: false };
+	const watch = async () => {
+		const t = await sim<Truth>(o.url, "GET", "/sim/truth");
+		const [named, ...others] = t.objects;
+		if (scratch.target && named && apartCm(scratch.target, { pan_deg: named.pan_deg, reach_cm: named.reach_m * 100 }) <= LOCATED_CM) seen.located = true;
+		if (scratch.onto && apartCm(scratch.onto, { pan_deg: t.target.pan_deg, reach_cm: t.target.reach_m * 100 }) <= LOCATED_CM) seen.target = true;
+		if (others.some((x) => x.grasped)) seen.wrong = true;
+		return t;
 	};
-}
-
-function count(t: Tally, usage: Usage | null, defaultModel: string): void {
-	if (!usage) return;
-	const u = usage as Usage & { thoughts?: number; model?: string };
-	const model = (u.model ?? defaultModel).replace(/^models\//, "");
-	t.input += u.input;
-	t.output += u.output;
-	t.thoughts += u.thoughts ?? 0;
-	t.byModel[model] = (t.byModel[model] ?? 0) + 1;
-	const price = PRICES[model];
-	if (price) t.usd += (u.input * price.input + (u.output + (u.thoughts ?? 0)) * price.output) / 1e6;
-	else t.unpriced.add(model);
-}
-
-/** --sure/--margin as runGoal's Helpers.gate: an error on a director without a gate, rather than its default unsaid. */
-function choiceGate(sure: string | undefined, margin: string | undefined): { sure: number; margin: number } | undefined {
-	if (sure === undefined && margin === undefined) return undefined;
-	const base = (director as unknown as Record<string, unknown>).GATE as { sure: number; margin: number } | undefined;
-	if (!base) throw new Error("--sure/--margin need a director with a choice gate (runGoal's Helpers.gate); this checkout's has none");
-	const gate = { sure: Number(sure ?? base.sure), margin: Number(margin ?? base.margin) };
-	if (![gate.sure, gate.margin].every((v) => v >= 0 && v <= 1)) throw new Error(`--sure and --margin are probabilities from 0 to 1; got ${sure}, ${margin}`);
-	return gate;
-}
-
-function seedList(spec: string): number[] {
-	return spec.split(",").flatMap((part) => {
-		const [a, b] = part.split("-").map((s) => Number(s.trim()));
-		if (!Number.isInteger(a) || (b !== undefined && !Number.isInteger(b))) throw new Error(`--seeds is like 0-19 or 0,3,7; got ${JSON.stringify(spec)}`);
-		return b === undefined ? [a!] : Array.from({ length: b - a! + 1 }, (_, i) => a! + i);
-	});
-}
-
-function scored(file: string, experiment: string, variant: string): Set<number> {
-	if (!existsSync(file)) return new Set();
-	const rows = readFileSync(file, "utf8").split("\n").filter((l) => l.trim()).map((l) => JSON.parse(l) as { experiment: string; config: string; seed: number; exit?: string });
-	return new Set(rows.filter((r) => r.experiment === experiment && r.config === variant && !NOT_A_RESULT.has(r.exit ?? "")).map((r) => r.seed));
-}
-
-/** The commit of the code that runs (this file's checkout), which need not be the working directory's. */
-const git = (args: string) => execSync(`git ${args}`, { encoding: "utf8", cwd: dirname(fileURLToPath(import.meta.url)) }).trim();
-const commit = () => {
+	const limit = AbortSignal.any([o.stop, AbortSignal.timeout(o.minutes * 60_000)]);
+	const poll = setInterval(() => void watch().catch(() => undefined), POLL_MS);
+	const t0 = performance.now();
+	let report;
 	try {
-		return git("rev-parse --short HEAD") + (git("status --porcelain --untracked-files=no") ? "+dirty" : "");
-	} catch {
-		return "unknown";
+		report = await runGoal({ text: goal, what, ...(o.placeAt ? { to: TARGET_NAME } : {}), steps: o.steps, id: `bench.${o.category}.${o.seed}` }, { arm: c.arm, model: recorded(c.decider, recorder), recorder, view: o.view }, limit, SKILLS, scratch, { prompts: () => readPrompts(o.wordsDir, o.decider.id), thresholds: thresholdsFor(o.wordsDir, o.decider.id), ...(c.overseer ? { overseer: c.overseer } : {}) });
+	} finally {
+		clearInterval(poll);
 	}
+	const seconds = Math.round((performance.now() - t0) / 100) / 10;
+	await new Promise((r) => setTimeout(r, SETTLE_AFTER_MS));
+	const end = await watch();
+	const s = end.score;
+	const stage = s.placed ? 4 : s.lifted ? 3 : s.grasped ? 2 : seen.located ? 1 : 0;
+	await updateRun(o.store, id, (r) => Object.assign(r, { status: report.exit === "done" ? "done" : report.exit === "failed" ? "failed" : "stopped", endedAt: Date.now(), summary: `${report.exit}: ${report.reason}; bench: placed ${s.placed}, lifted ${s.lifted}, progress ${stage / 4}` }));
+	return {
+		label: o.label,
+		category: o.category,
+		seed: o.seed,
+		placed: s.placed,
+		lifted: s.lifted,
+		grasped: s.grasped,
+		located: seen.located || stage >= 2,
+		progress: stage / 4,
+		seconds,
+		slow_calls: c.n.slow,
+		fast_calls: c.n.fast,
+		decider: o.decider.id,
+		oracle_instruction: !o.placeAt,
+		...(o.placeAt ? { target_located: seen.target } : {}),
+		goal,
+		exit: report.exit,
+		reason: report.reason,
+		steps: report.steps.length,
+		trace: report.steps.map((x) => `${x.skill}${x.amount === undefined ? "" : ` ${x.amount}`} p${x.p.toFixed(2)} ${x.ok ? "ok" : "no"}`),
+		wrong_object: seen.wrong,
+		off_target_cm: Math.round(s.off_target_m * 1000) / 10,
+		run: Number(id),
+		t: Date.now(),
+	};
+}
+
+const median = (v: number[]) => {
+	const s = [...v].sort((a, b) => a - b);
+	return s.length ? (s.length % 2 ? s[(s.length - 1) / 2]! : (s[s.length / 2 - 1]! + s[s.length / 2]!) / 2) : 0;
 };
-const r2 = (v: number) => Math.round(v * 100) / 100;
+
+/** One row per (label, category): later lines for the same label, category and seed replace earlier ones. */
+export function table(lines: readonly EpisodeLine[]): string {
+	const latest = new Map<string, EpisodeLine>();
+	for (const l of lines) latest.set(`${l.label}|${l.category}|${l.seed}`, l);
+	const groups = new Map<string, EpisodeLine[]>();
+	for (const l of latest.values()) {
+		const k = `${l.label}|${l.category}`;
+		groups.set(k, [...(groups.get(k) ?? []), l]);
+	}
+	const head = ["config", "category", "n", "success", "lifted", "grasped", "located", "target", "progress", "median_s", "slow/ep", "fast/ep", "scalable"];
+	const rows = [...groups.entries()].map(([k, ls]) => {
+		const [label, category] = k.split("|");
+		const n = ls.length;
+		const frac = (f: (l: EpisodeLine) => boolean) => `${ls.filter(f).length}/${n}`;
+		const slow = median(ls.map((l) => l.slow_calls));
+		return [label!, category!, String(n), frac((l) => l.placed), frac((l) => l.lifted), frac((l) => l.grasped), frac((l) => l.located), ls.some((l) => !l.oracle_instruction) ? frac((l) => Boolean(l.target_located)) : "-", (ls.reduce((a, l) => a + l.progress, 0) / n).toFixed(2), String(Math.round(median(ls.map((l) => l.seconds)))), String(slow), String(median(ls.map((l) => l.fast_calls))), slow <= SLOW_CALLS_PER_EPISODE ? "yes" : "no"];
+	});
+	const widths = head.map((h, i) => Math.max(h.length, ...rows.map((r) => r[i]!.length)));
+	return [head, ...rows].map((r) => r.map((v, i) => v.padEnd(widths[i]!)).join("  ")).join("\n");
+}
+
+const readLines = (file: string): EpisodeLine[] =>
+	readFileSync(file, "utf8")
+		.split("\n")
+		.filter((l) => l.trim())
+		.map((l) => JSON.parse(l) as EpisodeLine);
 
 async function main(): Promise<number> {
 	const { values } = parseArgs({
 		options: {
-			name: { type: "string" },
-			decider: { type: "string", default: "oracle" },
-			seeds: { type: "string", default: "0-19" },
-			variant: { type: "string" },
-			steps: { type: "string" },
-			armd: { type: "string" },
-			runs: { type: "string" },
-			prompts: { type: "string" },
+			decider: { type: "string" },
 			chat: { type: "string" },
-			config: { type: "string" },
-			again: { type: "boolean" },
-			sure: { type: "string" },
-			margin: { type: "string" },
+			category: { type: "string" },
+			seeds: { type: "string" },
+			steps: { type: "string" },
+			minutes: { type: "string" },
+			"no-claude": { type: "boolean" },
+			"place-at": { type: "boolean" },
+			overseer: { type: "string" },
+			armd: { type: "string" },
+			out: { type: "string" },
+			label: { type: "string" },
+			report: { type: "string" },
+			help: { type: "boolean", short: "h" },
 		},
 	});
-	if (!values.name) throw new Error("node brain/bench.ts --name <experiment> [--decider oracle] [--seeds 0-19] (see the top of brain/bench.ts)");
+	if (values.help) {
+		process.stdout.write(HELP);
+		return 0;
+	}
+	if (values.report) {
+		console.log(table(readLines(values.report)));
+		return 0;
+	}
 	loadEnv();
-	// Before any decider exists: a client may keep the fetch it was made with.
-	let current: Tally | null = null;
-	timeRateLimits(() => current);
-	const config = loadConfig(values.config);
-	if (values.armd) config.armdUrl = values.armd;
+	const config = loadConfig();
+	if (values.decider) {
+		if (!DECIDER_KINDS.includes(values.decider as DeciderKind)) throw new Error(`--decider must be one of ${DECIDER_KINDS.join(", ")}`);
+		config.decider.kind = values.decider as DeciderKind;
+	}
 	if (values.chat) config.decider.chat = values.chat;
-	const kind = values.decider!;
-	if (kind !== "oracle" && !DECIDER_KINDS.includes(kind as DeciderKind)) throw new Error(`--decider is oracle or one of ${DECIDER_KINDS.join(", ")}`);
-	const steps = values.steps === undefined ? undefined : Number(values.steps);
+	const url = values.armd ?? config.armdUrl;
+	const categories = (values.category ?? CATEGORIES_HELP()).split(",").map((c) => c.trim());
+	const seeds = (values.seeds ?? "0,1,2").split(",").map(Number);
+	if (seeds.some((s) => !Number.isInteger(s))) throw new Error("--seeds is a comma-separated list of integers");
+	const steps = Number(values.steps ?? 24);
+	const minutes = Number(values.minutes ?? 12);
+	const out = values.out ?? join("runs", "bench", "episodes.jsonl");
+	const runsDir = join("runs", "bench");
+	const spec = values["no-claude"] ? null : (values.overseer ?? config.overseer);
+	const claude = spec ? { provider: spec.slice(0, spec.indexOf("/")), modelId: spec.slice(spec.indexOf("/") + 1) } : null;
 
-	const arm = armClient(config.armdUrl);
-	const sim = simClient(config.armdUrl);
-	const state = await arm.state();
-	if (state.kind !== "sim" || !state.allow_motion) throw new Error(`armd at ${config.armdUrl} is ${state.kind}${state.allow_motion ? "" : " without motion"}: the bench needs \`valet-armd serve --sim --allow-motion\``);
-	const decider: DecisionModel = kind === "oracle" ? oracleDecider(sim) : await makeDecider(kind as DeciderKind, { config, models: builtinModels() });
-	const defaultModel = kind === "chat" ? config.decider.chat.split("/").slice(1).join("/") : (config.decider.model || decider.id);
-	const gate = choiceGate(values.sure, values.margin);
-	const variant = values.variant ?? (gate ? `${decider.id}@sure${gate.sure},margin${gate.margin}` : decider.id);
-	const results = join("experiments", values.name, "results", "episodes.jsonl");
-	const runsDir = values.runs ?? join("runs", "bench", values.name);
-	const done = values.again ? new Set<number>() : scored(results, values.name, variant);
-	const todo = seedList(values.seeds!).filter((s) => !done.has(s));
-	console.log(`bench ${values.name}/${variant}: decider ${decider.id}, armd ${config.armdUrl}, runs in ${runsDir}, ${todo.length} seeds to run${done.size ? ` (${done.size} already scored)` : ""}`);
+	const state = (await armClient(url).state()) as { kind: string; allow_motion: boolean };
+	if (state.kind !== "sim") throw new Error(`armd at ${url} is ${state.kind}, not the sim: the bench never runs on the arm`);
+	if (!state.allow_motion) throw new Error("the sim armd has allow_motion off: start it with --allow-motion");
 
-	mkdirSync(dirname(results), { recursive: true });
-	const stepsFile = join(dirname(results), "steps.jsonl");
-	const store = await openStore(runsDir);
-	const outer = new AbortController();
+	const chat = chatModels(config);
+	if (spec) chat.resolve(spec);
+	const models = chat.models;
+	const decider = await makeDecider(config.decider.kind, { config, chat });
+	const placeAt = Boolean(values["place-at"]);
+	const label = values.label ?? `${decider.id}${claude ? "+claude" : ""}${placeAt ? "+place_at" : ""}`;
+	const registry = createRegistry();
+	const store = await openStore(runsDir, { models, registry });
+	registry.install(overseerExtension({ store }));
+	mkdirSync(dirname(out), { recursive: true });
+	const stop = new AbortController();
 	process.on("SIGINT", () => {
-		if (outer.signal.aborted) process.exit(130);
-		console.log("\nstopping this episode at its next arm call (it will run again next time); Ctrl-C again to quit now");
-		outer.abort(new Error("stopped from the terminal"));
+		if (stop.signal.aborted) process.exit(130);
+		console.log("\nstopping after this episode's next arm call; Ctrl-C again to quit now");
+		stop.abort(new Error("stopped from the terminal"));
 	});
-	const sha = commit();
+	const done: EpisodeLine[] = [];
 	try {
-		for (const seed of todo) {
-			if (outer.signal.aborted) break;
-			const t = (current = tally());
-			const stop = new AbortController();
-			outer.signal.addEventListener("abort", () => stop.abort(outer.signal.reason), { once: true });
-			const reset = await sim.reset(seed);
-			const run = await startRun(store, { kind: "do", goal: `bench ${values.name}/${variant} seed ${seed}: ${GOAL.text} (${GOAL.what})`, planner: "none", decider: decider.id, ...(gate ? { gate } : {}) } as Parameters<typeof startRun>[1]);
-			const pending: Pending = { seed, split: splitOf(seed), before: null, label: null };
-			const stepped = (d: Record<string, unknown>, after: Truth) => {
-				const row = { experiment: values.name, config: variant, seed, split: pending.split, run, step: d.step, skill: d.skill, amount: d.amount ?? null, p: d.p ?? null, ok: d.ok, why: d.why, label: pending.label, before: pending.before, after };
-				appendFileSync(stepsFile, `${JSON.stringify(row)}\n`);
-				pending.before = pending.label = null;
-			};
-			const sink = truthSink(conversationSink(store, run), sim, t, pending, stepped);
-			const recorder = new Recorder(store.framesDir, sink);
-			const deps: ProgramDeps = { arm, model: accounted(recorded(decider, recorder), sim, sink, t, stop, defaultModel, pending), recorder, view: config.viewpoints.wrist };
-			const t0 = performance.now();
-			let report: GoalReport;
-			try {
-				const helpers = { ...(values.prompts ? { prompts: () => readPrompts(values.prompts!) } : {}), ...(gate ? { gate } : {}) } as Parameters<typeof runGoal>[5];
-				report = await runGoal({ text: GOAL.text, what: GOAL.what, id: `seed${seed}`, ...(steps ? { steps } : {}) }, deps, stop.signal, SKILLS, { where: GOAL.where }, helpers);
-			} catch (e) {
-				t.outage = `the bench caught: ${(e as Error).message}`;
-				report = { exit: "failed", reason: t.outage, steps: [] };
+		for (const category of categories)
+			for (const seed of seeds) {
+				if (stop.signal.aborted) break;
+				console.log(`${label} ${category} seed ${seed} ...`);
+				const line = await episode({ url, store, category, seed, label, placeAt, steps, minutes, decider, claude, view: config.viewpoints.wrist, wordsDir: config.runsDir, stop: stop.signal });
+				appendFileSync(out, JSON.stringify(line) + "\n");
+				done.push(line);
+				console.log(`  placed ${line.placed} lifted ${line.lifted} grasped ${line.grasped} located ${line.located} progress ${line.progress} | ${line.seconds} s, ${line.fast_calls} fast, ${line.slow_calls} slow | run #${line.run} ${line.exit}: ${line.reason}`);
 			}
-			if (t.limitedSince) t.limitedMs += performance.now() - t.limitedSince;
-			const wall = (performance.now() - t0) / 1000;
-			const waited = t.limitedMs / 1000;
-			const end = await sim.truth();
-			const s = end.score;
-			const exit = t.quota ? "quota" : t.outage && report.exit === "failed" ? "error" : report.exit;
-			const simS = end.t_s - reset.t_s;
-			const row = {
-				experiment: values.name,
-				config: variant,
-				seed,
-				split: pending.split,
-				placed: s.placed,
-				lifted: s.lifted,
-				/**
-				 * What the episode would take on the arm, with model quota to spare. In real time that is the wall clock;
-				 * run fast, the physics only advance inside motions, so it is the simulated motion time plus the wall time
-				 * outside them (models, looking). Either way without the time spent waiting out rate limits.
-				 */
-				seconds: r2((reset.realtime ? wall : simS + Math.max(0, wall - t.motionMs / 1000)) - waited),
-				slow_calls: 0,
-				fast_calls: t.calls,
-				usd: Math.round(t.usd * 1e6) / 1e6,
-				calls: t.byModel,
-				exit,
-				reason: t.quota ?? (exit === "error" ? t.outage : report.reason),
-				steps: report.steps.length,
-				skills: report.steps.map((st) => `${st.skill}${st.amount !== undefined ? ` ${st.amount}` : ""}${st.ok ? "" : " x"}`),
-				tokens: { input: t.input, output: t.output, thoughts: t.thoughts },
-				unpriced: [...t.unpriced],
-				model_errors: t.errors,
-				sim_s: r2(simS),
-				wall_s: r2(wall),
-				model_s: r2(t.modelMs / 1000 - waited),
-				rate_wait_s: r2(waited),
-				off_target_cm: r2(s.off_target_m * 100),
-				tilt_deg: s.tilt_deg,
-				released: s.released,
-				decider: decider.id,
-				/** The choice gate it ran with; null: the director's default. */
-				gate: gate ?? null,
-				run,
-				runs: runsDir,
-				commit: sha,
-				at: new Date().toISOString(),
-			};
-			appendFileSync(results, `${JSON.stringify(row)}\n`);
-			await updateRun(store, run, (r) => Object.assign(r, { status: exit === "done" ? "done" : exit === "failed" ? "failed" : "stopped", endedAt: Date.now(), summary: `${s.placed ? "placed" : s.lifted ? "lifted" : "not lifted"}; ${exit}: ${row.reason}` }));
-			console.log(`seed ${String(seed).padStart(2)}: ${s.placed ? "placed " : s.lifted ? "lifted " : "failed "} ${exit.padEnd(11)} ${String(row.steps).padStart(2)} steps ${row.seconds.toFixed(0).padStart(4)} s  ${t.calls} calls $${row.usd.toFixed(4)}  run #${run}  ${row.skills.join(", ")}`);
-		}
 	} finally {
 		await store.close();
 	}
-	console.log(`scoreboard: uv run --no-sync python -m valet_sim.scoreboard ${dirname(results)}`);
+	console.log(`\n${table(done)}\n\n(${placeAt ? `goals name the ${TARGET_NAME}; find_target locates it by sight` : "goals are oracle instructions: side and distance from ground truth"})\nlines appended to ${out}`);
 	return 0;
 }
 
-main().then(
-	(code) => process.exit(code),
-	(e) => {
-		console.error(`bench: ${(e as Error).message}`);
-		process.exit(1);
-	},
-);
+if (import.meta.url === `file://${process.argv[1]}`)
+	main().then(
+		(code) => process.stdout.write("", () => process.exit(code)),
+		(e) => {
+			console.error(`bench: ${(e as Error).message}`);
+			process.exit(1);
+		},
+	);

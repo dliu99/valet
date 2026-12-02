@@ -1,10 +1,9 @@
 import { createContext, Script } from "node:vm";
-import { ArmError, CAMS, type ArmClient, type ArmState, type Frame, type Frames, type Motion, type Ray } from "./arm.ts";
-import { yesProbability, type DecisionRequest } from "./decision.ts";
+import { ArmError, CAMS, type ArmClient, type ArmState, type Frame, type Frames, type Located, type Motion, type Ray, type Segment } from "./arm.ts";
+import { topChoice, yesProbability, type DecisionRequest } from "./decision.ts";
 import type { RecordedModel, Recorder } from "./record.ts";
 import { bindSkills, type Scratch } from "./skills.ts";
-import { runTask } from "./stage.ts";
-import { WRIST_CONVENTION } from "./task.ts";
+import { WRIST_CONVENTION } from "./words.ts";
 
 export interface ProgramDeps {
 	arm: ArmClient;
@@ -22,7 +21,6 @@ export interface ProgramResult {
 	ms: number;
 }
 
-export const LOCATE_MIN_CONFIDENCE = 0.3;
 /** The wrist camera's picture lags the arm: a frame taken sooner than this after a move can still show the old view. */
 export const SETTLE_MS = 700;
 export const settle = () => new Promise((resolve) => setTimeout(resolve, SETTLE_MS));
@@ -63,7 +61,40 @@ export function armSummary(arm: ArmState) {
 	};
 }
 
+/**
+ * What to ask SAM 3 for: the object's full name, then its head noun ("white supplement bottle" -> "bottle"). On real
+ * frames SAM found the full name in 48 of 144 views and "bottle" in 108; one backbone pass serves both prompts.
+ */
+export function samPrompts(what: string): string[] {
+	const head = what.split(/\s+(?:with|that|which|on|in)\s+|,/i)[0]!.trim().split(/\s+/).at(-1)!;
+	return head && head !== what ? [what, head] : [what];
+}
+
 export type Robot = ReturnType<typeof makeRobot>;
+
+const cm = (m: number) => Math.round(m * 1000) / 10;
+type Locate = (u: number, v: number, aspect: number, heightM: number) => Promise<Located>;
+export type Placed = { pan_deg: number; reach_cm: number; height_cm: number } | null;
+
+/**
+ * Where a SAM mask's points lie around the arm: its centroid, leftmost and rightmost points on a plane `heightCm`
+ * above the table, and its bottom-centre on the table; `planes` has its topmost point on the table and 10 cm up, and
+ * its leftmost and rightmost points `heightCm` and 10 cm up. `locate` is armd's /locate, live or at recorded joints.
+ */
+export async function placeMask(r: Segment | undefined, frame: { width: number; height: number }, heightCm: number, locate: Locate) {
+	if (!r?.found) return { found: false as const, score: r?.score ?? 0 };
+	const aspect = frame.width / frame.height;
+	const on = async (p: { u: number; v: number }, h: number) => {
+		const hit = await locate(p.u, p.v, aspect, h / 100);
+		return { at: (hit.hit ? { pan_deg: hit.pan_deg, reach_cm: cm(hit.reach_m), height_cm: h } : null) as Placed, ray: hit.ray };
+	};
+	const [centre, foot, left, right] = await Promise.all([on(r.centroid, heightCm), on(r.bottom, 0), on(r.left, heightCm), on(r.right, heightCm)]);
+	// The topmost, leftmost and rightmost points on two more planes, so a caller can place them at a height it works out.
+	// A second batch: armd's server queues 5 connections and resets the rest.
+	const [top0, top10, left10, right10] = await Promise.all([on(r.top, 0), on(r.top, 10), on(r.left, 10), on(r.right, 10)]);
+	const planes = { top: [top0.at, top10.at], left: [left.at, left10.at], right: [right.at, right10.at] };
+	return { ...r, centre: centre.at, foot: foot.at, leftmost: left.at, rightmost: right.at, planes, ray: centre.ray, rays: { centre: centre.ray, bottom: foot.ray, top: top0.ray } };
+}
 
 /** The arm API programs and skills use: distances in cm, angles in degrees. */
 export function makeRobot(id: string, deps: ProgramDeps, stop: AbortSignal, log: string[]) {
@@ -83,8 +114,9 @@ export function makeRobot(id: string, deps: ProgramDeps, stop: AbortSignal, log:
 		if (!look.frames.wrist) throw new Error(`no wrist frame (${look.missing.wrist ?? "missing"})`);
 		return look.frames.wrist;
 	};
-	const ask = async (questions: DecisionRequest["questions"]) => {
-		const [arm, frame] = await Promise.all([deps.arm.state(), wrist()]);
+	/** The decider's answers about the live wrist frame, or about `image` (such as SAM's numbered outlines of it). */
+	const ask = async (questions: DecisionRequest["questions"], image?: Frame) => {
+		const [arm, frame] = await Promise.all([deps.arm.state(), image ?? wrist()]);
 		const request: DecisionRequest = { state: { camera: `${deps.view}. ${WRIST_CONVENTION}`, arm: armSummary(arm) }, images: { wrist: frame }, questions };
 		return { frame, answers: await deps.model.decide(request, { role: "ask", task: id, tick: calls, facts: { arm, recent: [] } }) };
 	};
@@ -109,11 +141,6 @@ export function makeRobot(id: string, deps: ProgramDeps, stop: AbortSignal, log:
 		...(p.pitch_deg !== undefined ? { pitch_deg: p.pitch_deg } : {}),
 		...(p.roll_deg !== undefined ? { roll_deg: p.roll_deg } : {}),
 	});
-	const cm = (m: number) => Math.round(m * 1000) / 10;
-	const onPlane = async (u: number, v: number, aspect: number, heightCm: number) => {
-		const hit = await deps.arm.locate(u, v, aspect, heightCm / 100);
-		return { at: hit.hit ? { pan_deg: hit.pan_deg, reach_cm: cm(hit.reach_m), height_cm: heightCm } : null, ray: hit.ray };
-	};
 
 	return {
 		log: (...args: unknown[]) => void log.push(args.map((a) => (typeof a === "string" ? a : JSON.stringify(a))).join(" ")),
@@ -123,8 +150,9 @@ export function makeRobot(id: string, deps: ProgramDeps, stop: AbortSignal, log:
 			live();
 		},
 		arm: async () => (live(), armSummary(await deps.arm.state())),
-		moveTo: async (p: Pose) => (live(), motion({ kind: "to", ...metres(p) })),
-		move: async (p: Pose) => (live(), motion({ kind: "delta", ...metres(p) })),
+		// Skills' moves stop where the arm presses on something (lower finds a target's top that way); the debug UI's do not.
+		moveTo: async (p: Pose) => (live(), motion({ kind: "to", ...metres(p), stop_on_contact: true })),
+		move: async (p: Pose) => (live(), motion({ kind: "delta", ...metres(p), stop_on_contact: true })),
 		pose: async (name: string) => (live(), motion({ kind: "pose", name })),
 		grip: async (to: "open" | "close", pct?: number) => {
 			live();
@@ -136,47 +164,52 @@ export function makeRobot(id: string, deps: ProgramDeps, stop: AbortSignal, log:
 			const { answers } = await ask({ check: { type: "bool", instructions: question, criteria: { true: "Yes.", false: "No, or the image does not show it." } } });
 			return Math.round((yesProbability(answers.check) ?? 0) * 100) / 100;
 		},
-		locate: async (what: string, opts: { height_cm?: number } = {}) => {
+		/** The decider's pick among `options` (id -> what it means) about the live wrist frame, and how sure it is. */
+		choose: async (question: string, options: Record<string, string>) => {
 			live();
-			const phrasings = [`the ${what}`, `the ${what} itself, not its shadow on the desk`, `the whole ${what}, the object only`];
-			const { frame, answers } = await ask(Object.fromEntries(phrasings.map((t, i) => [`box:${i}`, { type: "box" as const, instructions: `${t} in \`images.wrist\`` }])));
-			const boxes = Object.values(answers).flatMap((x) => (x?.type === "box" && x.confidence >= LOCATE_MIN_CONFIDENCE ? [x] : []));
-			if (boxes.length * 2 < phrasings.length) return { found: false as const, confidence: Math.max(0, ...Object.values(answers).map((x) => (x?.type === "box" ? x.confidence : 0))) };
-			const median = (vs: number[]) => [...vs].sort((x, y) => x - y)[Math.floor((vs.length - 1) / 2)]!;
-			const edge = (k: "left" | "top" | "right" | "bottom") => median(boxes.map((x) => x.box[k]));
-			const a = { box: { left: edge("left"), top: edge("top"), right: edge("right"), bottom: edge("bottom") }, confidence: median(boxes.map((x) => x.confidence)) };
-			const aspect = frame.width / frame.height;
-			const cx = (a.box.left + a.box.right) / 2;
-			const cy = (a.box.top + a.box.bottom) / 2;
-			const box = Object.fromEntries(Object.entries(a.box).map(([k, v]) => [k, Math.round(v * 1000) / 1000])) as unknown as typeof a.box;
-			const h = opts.height_cm ?? 0;
-			const [centre, foot, top, left, right] = await Promise.all([onPlane(cx, cy, aspect, h), onPlane(cx, a.box.bottom, aspect, 0), onPlane(cx, a.box.top, aspect, 0), onPlane(a.box.left, cy, aspect, h), onPlane(a.box.right, cy, aspect, h)]);
-			return { found: true as const, confidence: Math.round(a.confidence * 100) / 100, box, centre: centre.at, foot: foot.at, left: left.at, right: right.at, ray: centre.ray, rays: { centre: centre.ray, top: top.ray, bottom: foot.ray } };
+			const { answers } = await ask({ which: { type: "choice", instructions: question, criteria: options } });
+			const top = topChoice(answers.which);
+			return { choice: top?.choice ?? "", p: Math.round((top?.p ?? 0) * 100) / 100 };
 		},
-		/** SAM 3's mask of `what` in the wrist frame: its stats in u, v of the upright frame, and where its centroid
-		 * (on a plane height_cm above the table) and its bottom-centre (on the table) lie. Not found below score 0.5. */
+		/**
+		 * SAM 3's mask of `what` in the wrist frame: its stats in u, v of the upright frame, and where its centroid and its
+		 * leftmost and rightmost points (on a plane height_cm above the table) and its bottom-centre (on the table) lie.
+		 * Not found below score 0.5.
+		 */
 		segment: async (what: string, opts: { height_cm?: number } = {}) => {
 			live();
 			await settled();
-			const s = await deps.arm.segment([what]);
-			const r = s.results[what];
-			const frame = s.frame.sha256;
-			if (!r?.found) return { found: false as const, score: r?.score ?? 0, frame };
-			const aspect = s.frame.width / s.frame.height;
-			const [centre, foot] = await Promise.all([onPlane(r.centroid.u, r.centroid.v, aspect, opts.height_cm ?? 0), onPlane(r.bottom.u, r.bottom.v, aspect, 0)]);
-			return { ...r, centre: centre.at, foot: foot.at, ray: centre.ray, rays: { centre: centre.ray, bottom: foot.ray }, frame, ms: s.ms };
+			const prompts = samPrompts(what);
+			const s = await deps.arm.segment(prompts);
+			// The head noun stands in only when it names one thing in view: among look-alikes it may be the wrong one.
+			const hit = prompts.find((p, i) => s.results[p]?.found && (i === 0 || s.results[p]!.count === 1)) ?? what;
+			return { ...(await placeMask(s.results[hit], s.frame, opts.height_cm ?? 0, (u, v, aspect, h) => deps.arm.locate(u, v, aspect, h))), frame: s.frame.sha256, ms: s.ms, prompt: hit };
+		},
+		/**
+		 * Every whole object SAM 3 finds in the wrist frame under `what`'s name, its head noun or "object", placed as
+		 * segment() places one, with the frame outlined and numbered for the decider to choose among. A prompt is only
+		 * a way to propose outlines: which one is `what` is the decider's call (choose()).
+		 */
+		candidates: async (what: string, opts: { height_cm?: number } = {}) => {
+			live();
+			await settled();
+			const s = await deps.arm.segment([...new Set([...samPrompts(what), "object"])], { candidates: true });
+			// One candidate at a time: armd's server queues 5 connections, and placing one mask takes 5 at once.
+			const placed = [];
+			for (const c of s.candidates ?? []) placed.push({ n: c.n, prompt: c.prompt, ...(await placeMask(c, s.frame, opts.height_cm ?? 0, (u, v, aspect, h) => deps.arm.locate(u, v, aspect, h))) });
+			return { frame: s.frame.sha256, outlined: s.outlined, ms: s.ms, candidates: placed.filter((c) => c.found) as Extract<(typeof placed)[number], { found: true }>[] };
+		},
+		/** The decider's answers to `questions` about `image` instead of the live frame. */
+		askAbout: async (image: Frame, questions: DecisionRequest["questions"]) => {
+			live();
+			return (await ask(questions, image)).answers;
 		},
 		jawsAt: (t: { pan_deg: number; reach_cm: number; height_cm: number }, o: { width_cm?: number; gap_cm?: number; pitch_deg: number; depth_cm?: number }) => jawsAt(t, o),
 		triangulate: async (a: { ray?: Ray }, b: { ray?: Ray }) => {
 			live();
-			if (!a?.ray || !b?.ray) return { ok: false as const, why: "one of the two locate() results found nothing" };
+			if (!a?.ray || !b?.ray) return { ok: false as const, why: "one of the two segment() results found nothing" };
 			const t = await deps.arm.triangulate(a.ray, b.ray);
 			return t.ok ? { ok: true as const, pan_deg: t.pan_deg, reach_cm: cm(t.reach_m), height_cm: cm(t.height_m), gap_cm: cm(t.gap_m), angle_deg: t.angle_deg } : t;
-		},
-		jev: async (goal: string, opts: { notes?: string; seconds?: number } = {}) => {
-			live();
-			const report = await runTask({ id: `${id}.jev${calls}`, goal, seconds: opts.seconds ?? 30, ...(opts.notes ? { notes: opts.notes } : {}) }, deps, stop);
-			return { exit: report.exit, reason: report.reason, steps: report.steps.map((s) => `${s.action}${s.step ? ` ${s.step}` : ""} (p ${s.p.toFixed(2)}): ${s.did}`) };
 		},
 	};
 }

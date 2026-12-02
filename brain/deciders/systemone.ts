@@ -13,15 +13,19 @@ export interface SystemOneOptions {
 	apiKey?: string;
 	maxSide?: number;
 	timeoutMs?: number;
+	/** h2o only: sent as `attention_mode`; a server that does not run that mode answers 400. */
+	attentionMode?: "one-way" | "two-way";
+	askAmountAfterChoice?: boolean;
 }
 
 export function systemOne(opts: SystemOneOptions): DecisionModel {
 	const url = new URL("systemone", opts.baseUrl.replace(/\/*$/, "/"));
 	return {
 		id: opts.id,
-		caps: { maxSide: opts.maxSide ?? 640 },
+		caps: { maxSide: opts.maxSide ?? 640, askAmountAfterChoice: opts.askAmountAfterChoice },
+		wire: (req) => wireRequest(opts.model, req, opts.attentionMode),
 		async decide(req, ctx) {
-			const request = wireRequest(opts.model, req);
+			const request = wireRequest(opts.model, req, opts.attentionMode);
 			const headers: Record<string, string> = { "Content-Type": "application/json", ...IMAGE_OPT_IN };
 			if (opts.apiKey) headers.Authorization = `Bearer ${opts.apiKey}`;
 			let res: Response;
@@ -47,7 +51,7 @@ export function systemOne(opts: SystemOneOptions): DecisionModel {
 	};
 }
 
-export function wireRequest(model: string, req: DecisionRequest): JsonObject {
+export function wireRequest(model: string, req: DecisionRequest, attentionMode?: string): JsonObject {
 	const refs: Record<string, string> = {};
 	const assets: JsonObject = {};
 	for (const [name, frame] of Object.entries(req.images)) {
@@ -60,11 +64,11 @@ export function wireRequest(model: string, req: DecisionRequest): JsonObject {
 	for (const [id, q] of Object.entries(req.questions)) questions[id] = wireQuestion(q);
 	const request: JsonObject = { model, state: Object.keys(refs).length ? { ...req.state, images: refs } : req.state, questions };
 	if (Object.keys(assets).length) request.assets = assets;
+	if (attentionMode) request.attention_mode = attentionMode;
 	return request;
 }
 
 function wireQuestion(q: Question): JsonObject {
-	if (q.type === "box") return { type: "box", instructions: q.instructions };
 	if (q.type === "bool") return { type: "noul", instructions: q.instructions, criteria: q.criteria };
 	if (q.type === "choice") return { type: "choice", instructions: q.instructions, criteria: q.criteria };
 	return { type: "score", instructions: q.instructions, criteria: q.criteria };
@@ -95,11 +99,6 @@ function readAnswer(label: string, id: string, q: Question, a: any): Answer {
 	if (q.type === "bool") {
 		if (a.type !== "noul") throw new DecisionError(`${label} did not answer ${id} with a noul`);
 		return { type: "bool", probability: num(a.noul, "noul") };
-	}
-	if (q.type === "box") {
-		if (a.type !== "box" || !a.box) throw new DecisionError(`${label} did not answer ${id} with a box`);
-		const box = { left: num(a.box.left, "box.left"), top: num(a.box.top, "box.top"), right: num(a.box.right, "box.right"), bottom: num(a.box.bottom, "box.bottom") };
-		return { type: "box", box, confidence: num(a.confidence, "confidence") };
 	}
 	if (a.type !== "score") throw new DecisionError(`${label} did not answer ${id} with a score`);
 	return { type: "score", score: num(a.score, "score"), confidence: num(a.confidence, "confidence") };

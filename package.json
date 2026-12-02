@@ -13,8 +13,10 @@
   "scripts": {
     "valet": "node brain/cli.ts",
     "eval": "node brain/eval.ts",
-    "check": "tsc --noEmit",
-    "bench": "node brain/bench.ts"
+    "calibrate": "node brain/calibrate.ts",
+    "bench": "node brain/bench.ts",
+    "label": "node brain/label.ts",
+    "check": "tsc --noEmit"
   },
   "dependencies": {
     "@earendil-works/chord": "1.5.2",

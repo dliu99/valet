@@ -12,7 +12,7 @@ Helpers used while tuning valet on the real arm. Run them from the repo root; th
 
 ## Arm programs
 
-- `node tools/prog.ts tools/programs/park.js [seconds]`: runs one arm program with the same helpers skills use (`moveTo`, `move`, `grip`, `locate`, `segment`, `find`, `check`, `log`). It saves the last wrist picture to `runs/prog/prog.jpg`.
+- `node tools/prog.ts tools/programs/park.js [seconds]`: runs one arm program with the same helpers skills use (`moveTo`, `move`, `grip`, `segment`, `find`, `check`, `log`). It saves the last wrist picture to `runs/prog/prog.jpg`.
 - `tools/programs/` holds the programs used along the way. `park.js` parks the arm. Some call skills that no longer exist (`pick`, `place_right`).
 
 ## Reading runs
@@ -21,6 +21,14 @@ Helpers used while tuning valet on the real arm. Run them from the repo root; th
 - `node tools/whys.ts <run> ...`: Claude's found, gripped and done verdicts for several runs.
 - `node tools/progs.ts [run] [from] [--talk]`: a run's programs and logs, and optionally Claude's replies.
 - `node tools/endat.ts <run>`: when a run ended.
+
+## Sim
+
+- `node tools/grasp.ts [--find sam|truth] [--seeds 0-19] [--amount 2.5] [--set key=value ...]`: find, approach, descend, close and lift on the sim's seeded boxes with no decision model, and where each jaw touched the box from the sim's truth. Needs `valet-armd serve --sim --allow-motion`; lines go to `runs/grasp/`.
+
+## Offline perception
+
+- `node tools/samfacts.ts [--prompt bottle] [--out file.jsonl]`: SAM 3 over every frame of the labelled eval set through a running `valet-armd serve --fake` (cached in `runs/sam/`), and a copy of the set with facts from the mask added, for `npm run eval -- --set runs/eval/<file>`. The header says what it measured.
 
 ## Camera and geometry
 

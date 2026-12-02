@@ -72,7 +72,7 @@ class Cam:
         import mujoco
 
         from valet.armd.kinematics import MOTORS, Kinematics
-        from valet_sim.scene import WRIST_CAMERA, SceneSpec, build
+        from valet.armd.simscene import WRIST_CAMERA, SceneSpec, build
 
         self.mj = mujoco
         self.kin = Kinematics()

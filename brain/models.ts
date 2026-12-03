@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
 import { createProvider, type MutableModels } from "@earendil-works/pi-ai/models";
@@ -15,7 +16,8 @@ export interface ChatModels {
 	resolve(spec: string): Model<Api>;
 }
 
-export function chatModels(config: Pick<Config, "localBaseUrl">): ChatModels {
+export function chatModels(config: Pick<Config, "localBaseUrl" | "localKeyFile">): ChatModels {
+	const key = async () => process.env.LOCAL_API_KEY ?? (config.localKeyFile ? (await readFile(config.localKeyFile, "utf8")).trim() : "local");
 	const models = builtinModels();
 	const local = new Map<string, Model<"openai-completions">>();
 	const publish = () =>
@@ -24,7 +26,7 @@ export function chatModels(config: Pick<Config, "localBaseUrl">): ChatModels {
 				id: "local",
 				name: "local",
 				baseUrl: config.localBaseUrl,
-				auth: { apiKey: { name: "none (a local server)", resolve: async () => ({ auth: { apiKey: "local" }, source: "none" }) } },
+				auth: { apiKey: { name: "the local server's key", resolve: async () => ({ auth: { apiKey: await key() }, source: "none" }) } },
 				models: [...local.values()],
 				api: openAICompletionsApi(),
 			}) as never,

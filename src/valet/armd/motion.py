@@ -328,15 +328,22 @@ class Mover:
 
     def _into_desk(self, start: np.ndarray, path: list[np.ndarray]) -> str | None:
         """Why the path would drive part of the gripper or the camera into the desk, or None. A path that starts that
-        low may go no lower."""
+        low may go no lower. The servos are sent each goal plus the Guard's correction for the last pose's sag, which
+        overshoots until it is redone at the end of the move, so both are checked."""
         if self.clearance is None:
             return None
         from .clearance import FLOOR_M
 
-        start_z, _ = self.clearance.lowest(start)
+        comp = self.guard.comp if np.any(self.guard.comp) else None
+
+        def lowest(q: np.ndarray) -> tuple[float, str]:
+            a = self.clearance.lowest(q)
+            return a if comp is None else min(a, self.clearance.lowest(q + comp))
+
+        start_z, _ = lowest(start)
         floor = min(FLOOR_M, start_z - 0.001)
         for q in path[::2] + [path[-1]]:
-            z, part = self.clearance.lowest(q)
+            z, part = lowest(q)
             if z < floor:
                 return f"{part} would come down to {z * 100:.1f} cm from the desk (it may not go below {FLOOR_M * 100:.1f} cm)"
         return None

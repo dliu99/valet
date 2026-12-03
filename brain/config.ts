@@ -25,6 +25,8 @@ export interface Config {
 	overseer: string;
 	/** The OpenAI-compatible server behind the `local` provider. */
 	localBaseUrl: string;
+	/** A file holding its API key (llama-server --api-key-file), when it wants one; LOCAL_API_KEY in the env also works. */
+	localKeyFile?: string;
 	uiPort: number;
 	runsDir: string;
 	/** The valet.toml it was read from, if any. */
@@ -66,6 +68,7 @@ export function loadConfig(path?: string): Config {
 		},
 		overseer: t.overseer?.model ?? d.overseer,
 		localBaseUrl: t.local?.base_url ?? d.localBaseUrl,
+		...(t.local?.api_key_file ? { localKeyFile: String(t.local.api_key_file) } : {}),
 		uiPort: t.ui?.port ?? d.uiPort,
 		runsDir: d.runsDir,
 		...(file ? { file } : {}),

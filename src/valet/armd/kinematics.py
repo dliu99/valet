@@ -13,6 +13,8 @@ URDF_PATH = Path(__file__).resolve().parents[3] / "SO101" / "so101_new_calib.urd
 MOTORS = ("shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper")
 ARM = MOTORS[:5]
 PAN, LIFT, ELBOW, WRIST_FLEX, ROLL, GRIPPER = range(6)
+# Spoons taped to the jaws (`spoons = true`) reach this far past the fixed jaw's tip. A guess until they are fitted.
+SPOON_M = 0.035
 TIP_LINK = "gripper_frame_link"
 
 IK_POSITION_TOL_MM = 3.0
@@ -71,7 +73,10 @@ class TipPose:
 
 
 class Kinematics:
-    def __init__(self, urdf: Path = URDF_PATH):
+    def __init__(self, urdf: Path = URDF_PATH, tool_m: float = 0.0):
+        """`tool_m`: how far past the fixed jaw's tip, along the jaws, the point that pose() and solve() place is (the
+        spoon tips when spoons are fitted)."""
+        self.tool_m = tool_m
         self.chain = _chain_to(urdf, TIP_LINK)
         movable = [j.name for j in self.chain if j.axis is not None]
         if tuple(movable) != ARM:
@@ -98,10 +103,11 @@ class Kinematics:
     def pose(self, q: np.ndarray) -> TipPose:
         t = self.tip(q)
         fwd = self.forward(q[PAN])
-        reach = float((t[:2, 3] - self.pan_axis_xy) @ fwd)
         approach = t[:3, 2]
+        at = t[:3, 3] + self.tool_m * approach
+        reach = float((at[:2] - self.pan_axis_xy) @ fwd)
         pitch = float(np.degrees(np.arctan2(-approach[2], approach[:2] @ fwd)))
-        return TipPose(t[:3, 3].copy(), float(q[PAN]), reach, pitch, float(q[ROLL]))
+        return TipPose(at.copy(), float(q[PAN]), reach, pitch, float(q[ROLL]))
 
     def solve(self, pan_deg: float, reach_m: float, z_m: float, pitch_deg: float, roll_deg: float,
               seed: np.ndarray, limit: dict[str, float]) -> np.ndarray:

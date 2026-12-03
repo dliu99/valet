@@ -92,7 +92,7 @@ const freshGrip = (f: Facts) => f.gripper === "holding" && !f.object_held && !f.
  * would go so low that part of the gripper or the camera meets the desk, the lowest height armd says that tilt allows
  * there (level jaws stop about 3 cm up, steep ones about 1 cm).
  */
-async function goTo(r: Robot, pose: Parameters<Robot["moveTo"]>[0], o: Parameters<Robot["moveTo"]>[1] = {}, tries = 2): Promise<Awaited<ReturnType<Robot["moveTo"]>>> {
+export async function goTo(r: Robot, pose: Parameters<Robot["moveTo"]>[0], o: Parameters<Robot["moveTo"]>[1] = {}, tries = 2): Promise<Awaited<ReturnType<Robot["moveTo"]>>> {
 	try {
 		return await r.moveTo(pose, o);
 	} catch (e) {

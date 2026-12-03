@@ -54,6 +54,7 @@ async function main(): Promise<number> {
 			cycles: { type: "string" },
 			label: { type: "string" },
 			start: { type: "string" },
+			at: { type: "string" },
 			model: { type: "string" },
 			help: { type: "boolean", short: "h" },
 		},
@@ -93,7 +94,7 @@ async function main(): Promise<number> {
 		return new Promise(() => {});
 	}
 
-	if (cmd === "cycle") return cycleCommand(config, armClient(config.armdUrl), chatModels(config), { cycles: Number(values.cycles ?? 1), label: values.label ?? "", startAtB: values.start === "b" });
+	if (cmd === "cycle") return cycleCommand(config, armClient(config.armdUrl), chatModels(config), { cycles: Number(values.cycles ?? 1), label: values.label ?? "", startAtB: values.start === "b", at: values.at });
 	return agentCommand(arg, values.model ?? "anthropic/claude-opus-5-5", config, armClient(config.armdUrl), chatModels(config), Boolean(values.ui));
 }
 
@@ -124,13 +125,13 @@ agent ${modelSpec}, armd ${arm.url}`);
 }
 
 /** `valet cycle`: the stations and the hover come from [cycle] in valet.toml; each leg is recorded as a step of one run. */
-async function cycleCommand(config: Config, arm: ArmClient, chat: ChatModels, o: { cycles: number; label: string; startAtB: boolean }): Promise<number> {
+async function cycleCommand(config: Config, arm: ArmClient, chat: ChatModels, o: { cycles: number; label: string; startAtB: boolean; at?: string }): Promise<number> {
 	const { parse } = await import("smol-toml");
 	const { readFileSync } = await import("node:fs");
 	const { runCycles } = await import("./cycle.ts");
 	const c = (config.file ? (parse(readFileSync(config.file, "utf8")) as { cycle?: Record<string, any> }).cycle : undefined) ?? undefined;
 	if (!c?.a || !c?.b) throw new Error("valet cycle needs [cycle], [cycle.a] and [cycle.b] in valet.toml (see valet.example.toml)");
-	const station = (s: Record<string, any>) => ({ name: String(s.name), spot: { pan_deg: Number(s.pan_deg), reach_cm: Number(s.reach_cm) }, ...(s.container ? { container: String(s.container) } : {}), floor_cm: Number(s.floor_cm), release_cm: Number(s.release_cm), aside_cm: Number(s.aside_cm ?? -8), pitch_deg: Number(s.pitch_deg ?? c.pitch_deg ?? 47) });
+	const station = (s: Record<string, any>): import("./cycle.ts").Station => ({ name: String(s.name), spot: { pan_deg: Number(s.pan_deg), reach_cm: Number(s.reach_cm) }, ...(s.container ? { container: String(s.container) } : {}), floor_cm: Number(s.floor_cm), release_cm: Number(s.release_cm), aside_cm: Number(s.aside_cm ?? -8), pitch_deg: Number(s.pitch_deg ?? c.pitch_deg ?? 47) });
 	const decider = await makeDecider(config.decider.kind, { config, chat });
 	const store = await openStore(config.runsDir, { models: chat.models });
 	try {
@@ -142,6 +143,12 @@ async function cycleCommand(config: Config, arm: ArmClient, chat: ChatModels, o:
 		const recorder = new Recorder(store.framesDir, conversationSink(store, id));
 		const deps: ProgramDeps = { arm, model: recorded(decider, recorder), recorder, view: config.viewpoints.wrist };
 		const [first, second] = o.startAtB ? [station(c.b), station(c.a)] : [station(c.a), station(c.b)];
+		// --at "pan,reach": where the thing lies now at the first station, when a run left it off its spot.
+		if (o.at) {
+			const [pan_deg, reach_cm] = o.at.split(",").map(Number);
+			if (!Number.isFinite(pan_deg) || !Number.isFinite(reach_cm)) throw new Error('--at is "pan_deg,reach_cm"');
+			first.at = { pan_deg: pan_deg as number, reach_cm: reach_cm as number };
+		}
 		const report = await runCycles({ what: String(c.what ?? "bread"), a: first, b: second, cycles: o.cycles, hover_cm: Number(c.hover_cm ?? 9.5), roll_deg: Number(c.roll_deg ?? -97), open_pct: Number(c.open_pct ?? 42), label: o.label, log: join(config.runsDir, "bench.jsonl"), deps, recorder, signal: stopOnCtrlC(), say: (l) => console.log(l) }).catch((e: Error) => ({ legs: [], done: 0, summary: `failed: ${e.message}` }));
 		await updateRun(store, id, (r) => Object.assign(r, { status: report.done === o.cycles ? "done" : "failed", endedAt: Date.now(), summary: report.summary }));
 		console.log(`run #${id}: ${report.summary}`);

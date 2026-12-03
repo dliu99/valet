@@ -34,6 +34,10 @@ PINCH_FREE_TICKS = 4
 PINCH_TOUCH_PCT = 0.6
 PINCH_HARD_GAVE_FRACTION = 0.45
 PINCH_BACK_OFF_PCT = 1.5
+# With `firm_pct`, the pinch is by force, not distance: it goes on closing past the first touch until the jaw is held
+# this much further back (grips that carried a slice were held 1.3-1.7% apart; one that only slid it across the towel
+# to the other spoon, then squeezed a set 5%, carried it loose), giving up `past_touch_pct` beyond the first touch.
+PINCH_PAST_TOUCH_PCT = 9.0
 # A move that watches the grip: jaws that were held this far from where they were sent are holding something, and
 # they have lost it when they come within this much of it for this many ticks. Not a share of the first gap: a slice
 # lifted free of what it lay on bends between the spoons and pushes back far less (4.5% fell to 1.0%, still held).
@@ -433,6 +437,9 @@ class Mover:
         max_close = float(np.clip(_number(motion, "max_close_pct") or 10.0, 1.0, 40.0))
         squeeze = float(np.clip(motion.get("squeeze_pct", 4.0), 0.0, 20.0))
         touch = float(np.clip(_number(motion, "touch_pct") or PINCH_TOUCH_PCT, 0.2, 5.0))
+        if motion.get("firm_pct") is not None:
+            return self._pinch_firm(max_close, touch, float(np.clip(_number(motion, "firm_pct"), touch, 8.0)),
+                                    float(np.clip(_number(motion, "past_touch_pct") or PINCH_PAST_TOUCH_PCT, 1.0, 20.0)))
         start = self._engaged_goal()
         from_pct = float(self.guard.read().q[GRIPPER])
         step = PINCH_RATE_PCT_S * self.guard.tick_s
@@ -471,6 +478,48 @@ class Mover:
             return Outcome(back.stopped is None, stopped=back.stopped, info={**info, "met": "hard", "backed_off_pct": round(off, 1)})
         self._grip = GripStop("close", from_pct, held_pct)
         return Outcome(True, info={**info, "met": "soft"})
+
+    def _pinch_firm(self, max_close: float, touch: float, firm: float, past_touch: float) -> Outcome:
+        """Closes slowly until the moving jaw is held `firm` further back than in free air, and holds there: the goal
+        stays that far past the jaw, so the squeeze is a force, the same whatever slid before it built up. `info.met`:
+        nothing (opened back), firm, or weak (closed `past_touch` beyond the first touch without it building up:
+        opened back, since a jaw sliding over a soft thing feels like that)."""
+        start = self._engaged_goal()
+        from_pct = float(self.guard.read().q[GRIPPER])
+        step = PINCH_RATE_PCT_S * self.guard.tick_s
+        free: list[float] = []
+        touched: list[float] = []
+        firm_at: list[float] = []
+
+        def held(r: Reading, goal: np.ndarray) -> bool:
+            lag = float(r.q[GRIPPER] - goal[GRIPPER])
+            if len(free) < PINCH_FREE_TICKS:
+                free.append(lag)
+                return False
+            over = lag - max(free)
+            if not touched and over > touch:
+                touched.append(float(r.q[GRIPPER]))
+            if touched and over >= firm:
+                firm_at.append(float(r.q[GRIPPER]))
+                return True
+            return bool(touched) and touched[0] - float(r.q[GRIPPER]) > past_touch
+
+        path = []
+        for k in range(1, max(1, math.ceil((max_close + past_touch) / step)) + 1):
+            goal = start.copy()
+            goal[GRIPPER] = max(0.0, from_pct - k * step)
+            path.append(goal)
+        followed = self.guard.follow(path, stall=held)
+        if followed.stopped:
+            return Outcome(False, stopped=followed.stopped)
+        now_pct = float((followed.stalled or followed.final).q[GRIPPER])
+        if firm_at:
+            self._grip = GripStop("close", from_pct, now_pct)
+            return Outcome(True, info={"met": "firm", "from_pct": round(from_pct, 1), "touched_pct": round(touched[0], 1), "held_pct": round(now_pct, 1), "sent_pct": round(float(self.guard.goal[GRIPPER]), 1)})
+        back = self.guard.follow(self._gripper_path(self.guard.goal.copy(), float(self.guard.goal[GRIPPER]), from_pct))
+        self._grip = GripStop("open", from_pct, float(back.final.q[GRIPPER]))
+        info = {"met": "weak", "touched_pct": round(touched[0], 1), "closed_to_pct": round(now_pct, 1)} if touched else {"met": "nothing", "closed_pct": round(from_pct - now_pct, 1)}
+        return Outcome(back.stopped is None, stopped=back.stopped, info={**info, "from_pct": round(from_pct, 1)})
 
     def grip_fact(self, gripper_pct: float) -> str:
         g = self._grip

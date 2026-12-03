@@ -37,7 +37,7 @@ export type Motion =
 	| { kind: "delta"; pan_deg?: number; reach_m?: number; height_m?: number; pitch_deg?: number; roll_deg?: number; speed_dps?: number; stop_on_contact?: boolean; contact_deg?: number; watch_grip?: boolean }
 	| { kind: "to"; pan_deg?: number; reach_m?: number; height_m?: number; pitch_deg?: number; roll_deg?: number; speed_dps?: number; stop_on_contact?: boolean; contact_deg?: number; watch_grip?: boolean }
 	/** A gentle close for soft things: until the moving jaw is held back, then squeeze_pct further. */
-	| { kind: "pinch"; max_close_pct?: number; squeeze_pct?: number; touch_pct?: number }
+	| { kind: "pinch"; max_close_pct?: number; squeeze_pct?: number; touch_pct?: number; firm_pct?: number; past_touch_pct?: number }
 	| { kind: "pose"; name: string }
 	| { kind: "grip"; to: "open" | "close"; pct?: number }
 	| { kind: "remember"; name: string };
@@ -54,7 +54,7 @@ export interface MotionResult {
 	stopped?: string;
 	floor?: Floor[];
 	/** A pinch: what it met (nothing | soft | hard) and the openings. A move that watched the grip: how far the jaws were held apart at its start and end. */
-	info?: { met?: "nothing" | "soft" | "hard"; from_pct?: number; touched_pct?: number; sent_pct?: number; held_pct?: number; closed_pct?: number; backed_off_pct?: number; held_apart_start_pct?: number; held_apart_end_pct?: number; holding_at_start?: boolean };
+	info?: { met?: "nothing" | "soft" | "hard" | "firm" | "weak"; from_pct?: number; touched_pct?: number; sent_pct?: number; held_pct?: number; closed_pct?: number; closed_to_pct?: number; backed_off_pct?: number; held_apart_start_pct?: number; held_apart_end_pct?: number; holding_at_start?: boolean };
 	before: ArmState;
 	after: ArmState;
 	ms: number;

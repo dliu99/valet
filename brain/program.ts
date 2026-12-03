@@ -103,7 +103,7 @@ export function makeRobot(id: string, deps: ProgramDeps, stop: AbortSignal, log:
 			return answers.which?.type === "choice" ? answers.which.probabilities : {};
 		},
 		/** armd's gentle close: until the moving jaw is held back by something, then `squeeze_pct` further. */
-		pinch: async (o: { max_close_pct?: number; squeeze_pct?: number } = {}) => (live(), motion({ kind: "pinch", ...o })),
+		pinch: async (o: { max_close_pct?: number; squeeze_pct?: number; firm_pct?: number; past_touch_pct?: number } = {}) => (live(), motion({ kind: "pinch", ...o })),
 		pose: async (name: string) => (live(), motion({ kind: "pose", name })),
 		grip: async (to: "open" | "close", pct?: number) => {
 			live();

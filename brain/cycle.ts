@@ -12,8 +12,10 @@ import type { Recorder } from "./record.ts";
 
 export interface Station {
 	name: string;
-	/** Where the spoon tips go to be over the thing here; corrected to where each grip was actually taken. */
+	/** Where the spoon tips go to set the thing down here. */
 	spot: Spot;
+	/** Where the thing is now, when that is not `spot`: where the last grip here was taken, or where a person says it lies. */
+	at?: Spot;
 	/** What it lies in, when its walls limit the spoons. */
 	container?: string;
 	/** As low as the spoons go here (what the thing lies on), and where a carried thing is let go. */
@@ -72,7 +74,8 @@ export async function runCycles(o: CycleOptions): Promise<CycleReport> {
 		const now = await r.arm();
 		if (now.height_cm < o.hover_cm - 0.5) await r.moveTo({ height_cm: o.hover_cm }, { speed_dps: 30 });
 		await r.grip("open", s.open_pct ?? o.open_pct);
-		await r.moveTo({ pan_deg: s.spot.pan_deg, reach_cm: s.spot.reach_cm, height_cm: o.hover_cm, pitch_deg: s.pitch_deg, roll_deg: o.roll_deg }, { speed_dps: 40 });
+		const over = s.at ?? s.spot;
+		await r.moveTo({ pan_deg: over.pan_deg, reach_cm: over.reach_cm, height_cm: o.hover_cm, pitch_deg: s.pitch_deg, roll_deg: o.roll_deg }, { speed_dps: 40 });
 	};
 	/** One leg: the thing from `from` to `to`. False when it could not be picked up or was lost on the way. */
 	const carry = async (cycle: number, from: Station, to: Station): Promise<boolean> => {
@@ -83,11 +86,15 @@ export async function runCycles(o: CycleOptions): Promise<CycleReport> {
 		await note(cycle, `pick at ${from.name}`, got.ok, got.why, performance.now() - t0, t.lines, { grip: got.grip ?? null, phases: got.phases });
 		if (!got.ok || !got.grip) return false;
 		// The grip was taken where the corrections ended, which is where the thing is: the next visit starts there.
-		from.spot = got.grip.spot;
-		from.release_cm = got.grip.height_cm;
+		// A thing put back here goes where this one was taken from, at the height the spoons held it.
+		if (from.container) {
+			from.spot = got.grip.spot;
+			from.release_cm = got.grip.height_cm + 0.6;
+		}
+		from.at = undefined;
 		const t1 = performance.now();
 		const t2 = tracer(snap);
-		const put = await place(r, { to: to.spot, carry_cm: o.hover_cm, down_cm: to.release_cm, grip: got.grip as Grip }, t2).catch((e: Error) => ({ ok: false, why: `failed: ${e.message}`, ms: 0 }));
+		const put = await place(r, { to: to.spot, carry_cm: o.hover_cm, down_cm: to.release_cm, pitch_deg: to.pitch_deg, grip: got.grip as Grip }, t2).catch((e: Error) => ({ ok: false, why: `failed: ${e.message}`, ms: 0 }));
 		await note(cycle, `place at ${to.name}`, put.ok, put.why, performance.now() - t1, t2.lines, {});
 		// The spoons set it down between them: the next pick here starts with the opening that had room around it.
 		if (put.ok) to.open_pct = got.grip.open_pct;

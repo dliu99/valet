@@ -32,23 +32,24 @@ the spoons already set to the right opening.**
 
 ## Procedure
 
-1. **Way above.** Tips 10 cm or more above the bread, spoons pointing about 47° down, wrist rolled to about -97.
-2. **Set the opening here.** Just wider than the slice: both tips must come down inside the container's walls and
-   outside the slice's edges. Start near 39% for a slice of sandwich bread.
-3. **Line up from above.** The fixed (left) tip over the gap to the left of the slice's left edge; both tips about
-   half way along the slice's sides. The fixed spoon comes down along the line straight below its tip in the
-   picture; the moving spoon lands left of where it appears. Sideways moves happen only here.
-4. **Come straight down, spoons untouched,** 2 cm at a time, looking each time, until the fixed tip is beside the
-   slice's left edge, below its top face. If a spoon is over the slice or outside the glass, go back up and fix it
-   from above: do not correct down low.
-5. **Pinch.** Close 2% at a time (`step_until`, question: "Has the bread been pushed narrower between the two
-   spoons?"). Once the slice has moved against the fixed spoon, squeeze a few percent further.
-6. **Lift and verify.** Rise 5 cm slowly. Then `choose`: "the bread is in the air between the spoons", "the bread is
-   lying where it was". Only the first lets you go on. Otherwise open a few percent, rise, and start again from
-   step 1, saying what you will change.
-7. **Carry.** Keep tilt and roll as they are; move over the spot.
-8. **Set down.** Lower until the slice rests on the spot, judged from the picture; open a few percent, and rise
-   straight up before moving away.
+1. **Way above, wide.** Tips 10 cm or more above the bread, spoons pointing about 47° down, wrist rolled to about
+   -97, spoons open to about 42%: wider than the slice and then some.
+2. **Roughly over it.** Move so the slice lies between the two spoons in the picture and the tips are about half
+   way along its sides. It does not need to be exact: the next step corrects sideways and the opening.
+3. **Come down beside it** with `come_down_beside` (what: "bread"; container: what it lies in, if anything). It
+   lowers a step at a time and keeps both spoons off the bread and inside the container. Give a `stop_height_cm` a
+   little above where you think the slice's top face is; you will go lower in step 4. If it says it could not get
+   clear, rise and fix what it names from above.
+4. **Find the level with `pinch`.** It closes until the moving spoon is slowed by the bread.
+   - "met something soft ... holding": this is the level and the slice is pinched. Go on.
+   - "without meeting anything": the spoons are still above the slice. Run `come_down_beside` again with
+     `stop_height_cm` 0.7 cm lower, then `pinch` again. At most 5 times.
+   - "did not give": that was glass or the other spoon. Rise and start again from step 1, saying what you change.
+5. **Lift and verify** with `lift` (5 cm). Only "something is pinched between them" lets you go on. If it slipped
+   out, start again from step 1 with a larger `squeeze_pct` or 0.5 cm lower, and say which.
+6. **Carry.** Keep tilt and roll as they are; rise until the slice clears everything, then move over the spot.
+7. **Set down.** Lower until the slice rests on the spot, judged from the picture; open the spoons a few percent,
+   and rise straight up before moving away.
 
-Ask the fast vision model plain questions about what is visible, with the real alternatives; never a question that
-contains the answer you hope for. Never carry on a guess.
+Ask the fast vision model plain questions about what is visible ("Is a metal spoon covering part of the bread?"):
+it sees one thing covering another reliably, and cannot judge "centred" or "aligned". Never carry on a guess.

@@ -1,0 +1,27 @@
+{
+	"over": {
+		"type": "bool",
+		"instructions": "Is a metal spoon covering part of the bread in the picture?",
+		"criteria": { "true": "Yes.", "false": "No, or the image does not show it." }
+	},
+	"outside": {
+		"type": "bool",
+		"instructions": "Is the right-hand metal spoon outside the glass container, beyond its right wall?",
+		"criteria": { "true": "Yes.", "false": "No, or the image does not show it." }
+	},
+	"rim": {
+		"type": "bool",
+		"instructions": "Are the tips of both metal spoons down inside the glass container, below its rim?",
+		"criteria": { "true": "Yes.", "false": "No, or the image does not show it." }
+	},
+	"beside": {
+		"type": "bool",
+		"instructions": "Is the tip of a metal spoon right next to the side of the bread, touching or almost touching its crust?",
+		"criteria": { "true": "Yes.", "false": "No, or the image does not show it." }
+	},
+	"above": {
+		"type": "bool",
+		"instructions": "Are the metal spoons held high above the bread, well clear of it?",
+		"criteria": { "true": "Yes.", "false": "No, or the image does not show it." }
+	}
+}

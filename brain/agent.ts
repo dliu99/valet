@@ -42,6 +42,23 @@ const MAX_MOVE_CM = 10;
 const SURE = 0.7;
 /** A spoon that stops this far short of the opening it was sent to has met something. */
 const STALL_PCT = 2;
+/**
+ * The decision model's yes to "is a metal spoon covering part of the thing?" counts from here. Swept on the arm
+ * (tools/sweep.ts) it read 0.11-0.16 with the bread between the spoons and 0.71-0.87 with a spoon over it; questions
+ * about being "centred" or "clear" read the same everywhere.
+ */
+const COVERED = 0.5;
+/** ...and its yes that the right spoon is outside the container: it fell from 0.76 to 0.2 as the spoons narrowed past the wall. */
+const OUTSIDE = 0.6;
+/** One correction on the way down: a shift sideways, or a change of the opening; and how many at one height before giving up there. */
+const SHIFT_CM = 0.5;
+const WIDEN_PCT = 1.5;
+const MAX_FIXES = 6;
+/** One step of a pinch. */
+const PINCH_STEP_PCT = 1.5;
+/** A spoon this far short of where it was sent is pressing on something: in free air it lands within 0.2%, bread held it back 0.6-2%. */
+const TOUCH_PCT = 0.5;
+const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 
 const MANUAL = readFileSync(new URL("./arm-manual.md", import.meta.url), "utf8");
 
@@ -83,6 +100,9 @@ A skill is a written procedure for one kind of task. Load the one that fits with
 - move, move_to: move the spoon tips. Each returns the picture after.
 - spoons: set how far apart the spoons are. Returns the picture after, and says when they stopped early on something.
 - step_until: repeat one small step (close, open, down, up, left, right, out, in) until a fast vision model answers yes to your question about the picture, or the step count runs out, or the arm meets something. It runs without you in between, a couple of seconds a step: use it whenever you would otherwise step and look several times for one yes/no fact.
+- come_down_beside: lowers the open spoons a step at a time so they arrive beside a thing instead of on it, asking the fast vision model after each step whether a spoon covers the thing and correcting (shift left, open a little, narrow a little).
+- pinch: closes a little at a time until the moving spoon is slowed by something soft, then squeezes a little further and holds; says so when it met nothing or something hard.
+- lift: rises slowly and reports, from the gripper itself, whether something is still pinched between the spoons.
 - check: one yes/no question to the fast vision model about the picture now, with the probability of yes.
 - choose: the fast vision model picks which of several statements best describes the picture now. It sees only the picture, not your plan: ask about what is visible, list the real alternatives, and never put the answer you hope for into the question.
 - look: the picture and the arm's state now.
@@ -102,6 +122,30 @@ const TOOLS: Tool[] = [
 		name: "skill",
 		description: `Loads a skill's full instructions. Skills: ${AGENT_SKILLS.map((k) => k.name).join(", ") || "none"}.`,
 		parameters: { type: "object", properties: { name: { type: "string", enum: AGENT_SKILLS.map((k) => k.name) } }, required: ["name"] },
+	},
+	{
+		name: "come_down_beside",
+		description: `Lowers the open spoons a little at a time so they arrive beside a thing, not on it. Before each step down the fast vision model is asked whether a spoon covers the thing in the picture: if the left spoon does, the arm shifts ${SHIFT_CM} cm left; if the right one does, the spoons open ${WIDEN_PCT}%; with a container named, if the right spoon looks outside it they narrow ${WIDEN_PCT}%. Start it from above, spoons open wider than the thing and the thing between them. It stops at stop_height_cm, when the arm meets something, or when it cannot get clear at some height (then say what you will change). Returns what it did at each height and the picture at the end.`,
+		parameters: {
+			type: "object",
+			properties: {
+				what: { type: "string", description: "The thing, as the vision model should look for it, e.g. 'bread'." },
+				container: { type: "string", description: "What the thing lies in, when its walls limit the spoons, e.g. 'glass container'. Leave out on an open surface." },
+				stop_height_cm: { type: "number", description: "Stop when the fixed spoon's tip is this high above the desk." },
+				step_cm: { type: "number", description: "How far down each step (0.3-2, default 0.8)." },
+			},
+			required: ["what", "stop_height_cm"],
+		},
+	},
+	{
+		name: "pinch",
+		description: `Closes the spoons ${PINCH_STEP_PCT}% at a time until the moving spoon falls behind where it was sent, which means it presses on something between the spoons; then squeezes squeeze_pct further and holds. If it closes max_close_pct without meeting anything, the spoons were above the thing (or it is narrower than thought): it opens back to where it started and says so. If what it met does not give, it is glass or the other spoon, not food: it backs off and says so.`,
+		parameters: { type: "object", properties: { max_close_pct: { type: "number", description: "Give up after closing this much (2-15, default 8)." }, squeeze_pct: { type: "number", description: "How much further to close once it touches (0-10, default 4)." } } },
+	},
+	{
+		name: "lift",
+		description: "Rises slowly by up_cm and reports from the gripper whether something is still pinched: spoons held apart from where they were sent are holding it; spoons that have closed onto where they were sent have lost it. Returns the picture after.",
+		parameters: { type: "object", properties: { up_cm: { type: "number", description: "1-10, default 5." } } },
 	},
 	{
 		name: "step_until",
@@ -185,8 +229,11 @@ export async function runAgent(o: AgentOptions): Promise<AgentReport> {
 	};
 	const seen = async (lead: string) => [text(`${lead}\n${await state()}`), image(await picture())];
 	/** Sends the spoons to an opening; closing that stops short of it has met something. */
+	/** Where the spoons were last sent: held apart from it, they are pressing on something. */
+	let spoonsSent: number | undefined;
 	const setSpoons = async (pct: number) => {
 		const to = Math.max(0, Math.min(100, pct));
+		spoonsSent = to;
 		const g = await r.grip("open", to);
 		const stalled = g.arm.gripper_pct - to > STALL_PCT;
 		return { stalled, said: stalled ? `stopped early at ${g.arm.gripper_pct}%: the moving spoon met something` : `at ${g.arm.gripper_pct}%` };
@@ -231,6 +278,102 @@ export async function runAgent(o: AgentOptions): Promise<AgentReport> {
 				const pct = Math.max(0, Math.min(100, num(a.pct) ?? 0));
 				const s = await setSpoons(pct);
 				return { content: await seen(`Spoons sent to ${pct}%: ${s.said}.`), line: `spoons ${pct}%: ${s.said}` };
+			}
+			case "come_down_beside": {
+				const what = String(a.what ?? "").trim();
+				const container = String(a.container ?? "").trim();
+				const stop = num(a.stop_height_cm);
+				if (!what || stop === undefined) return { content: [text("come_down_beside needs what and stop_height_cm.")], line: "come_down_beside: bad arguments" };
+				const step = clamp(num(a.step_cm) ?? 0.8, 0.3, 2);
+				/** Corrects at this height until no spoon covers the thing (and the right one is inside the container); why not, when it cannot. */
+				const clear = async (): Promise<{ fixes: string[]; why: string | null }> => {
+					const fixes: string[] = [];
+					let widened = false;
+					let narrowed = false;
+					for (let i = 0; ; i++) {
+						const over = await r.check(`Is a metal spoon covering part of the ${what} in the picture?`);
+						if (over < COVERED) {
+							if (!container) return { fixes, why: null };
+							const out = await r.check(`Is the right-hand metal spoon outside the ${container}, beyond its right wall?`);
+							if (out < OUTSIDE) return { fixes, why: null };
+							if (widened || i >= MAX_FIXES) return { fixes, why: `the right spoon looks outside the ${container} (p ${out})${widened ? `, and narrower it covers the ${what}: the gap on that side is too small from here` : ""}` };
+							await setSpoons((await r.arm()).gripper_pct - WIDEN_PCT);
+							narrowed = true;
+							fixes.push(`narrowed ${WIDEN_PCT}% (right spoon outside, p ${out})`);
+							continue;
+						}
+						if (i >= MAX_FIXES) return { fixes, why: `a spoon still covers the ${what} (p ${over})` };
+						const which = await r.choose(`Two metal spoons reach up from the bottom of the picture. Which spoon, if any, covers part of the ${what}?`, {
+							left: `The left-hand spoon covers part of the ${what}.`,
+							right: `The right-hand spoon covers part of the ${what}.`,
+							neither: `Neither spoon covers the ${what}: it lies between them.`,
+						});
+						if (which.choice === "left") {
+							const now = await r.arm();
+							await r.move({ pan_deg: -(SHIFT_CM / Math.max(now.reach_cm, 5)) * (180 / Math.PI) });
+							fixes.push(`shifted ${SHIFT_CM} cm left (left spoon over it, p ${over})`);
+						} else if (which.choice === "right") {
+							if (narrowed) return { fixes, why: `the right spoon covers the ${what} (p ${over}), and wider it is outside the ${container}: the gap on that side is too small from here` };
+							await setSpoons((await r.arm()).gripper_pct + WIDEN_PCT);
+							widened = true;
+							fixes.push(`opened ${WIDEN_PCT}% (right spoon over it, p ${over})`);
+						} else return { fixes, why: `a spoon seems to cover the ${what} (p ${over}) but the vision model cannot say which` };
+					}
+				};
+				const trace: string[] = [];
+				let ended = "";
+				for (let n = 0; n < 30 && !ended; n++) {
+					const c = await clear();
+					const now = await r.arm();
+					trace.push(`${now.height_cm} cm: ${c.fixes.join("; ") || "clear"}`);
+					if (c.why) ended = `could not get clear at ${now.height_cm} cm: ${c.why}`;
+					else if (now.height_cm <= stop + 0.05) ended = `at ${now.height_cm} cm with no spoon over the ${what}`;
+					else {
+						const m = await r.move({ height_cm: -Math.min(step, now.height_cm - stop) });
+						if (m.result !== "moved") ended = `the arm met something at ${m.arm.height_cm} cm (${m.result})`;
+					}
+				}
+				const at = await r.arm();
+				return { content: await seen(`Came down beside the ${what}: ${ended || "step budget used up"}. Spoons at ${at.gripper_pct}%.\n${trace.join("\n")}`), line: `come_down_beside ${what}: ${ended || "step budget used up"}` };
+			}
+			case "pinch": {
+				const maxClose = clamp(num(a.max_close_pct) ?? 8, 2, 15);
+				const squeeze = clamp(num(a.squeeze_pct) ?? 4, 0, 10);
+				const start = (await r.arm()).gripper_pct;
+				const trace: string[] = [];
+				let ended = "";
+				for (let sent = start - PINCH_STEP_PCT; !ended; sent -= PINCH_STEP_PCT) {
+					if (start - sent > maxClose + 1e-6) {
+						await setSpoons(start);
+						ended = `closed ${maxClose}% without meeting anything: the moving spoon is above the thing, or the thing is narrower than this. Opened back to ${start}%`;
+						break;
+					}
+					spoonsSent = sent;
+					const g = await r.grip("open", sent);
+					trace.push(`sent ${Math.round(sent * 10) / 10}%: at ${g.arm.gripper_pct}%`);
+					if (g.arm.gripper_pct - sent < TOUCH_PCT) continue;
+					const touched = g.arm.gripper_pct;
+					spoonsSent = sent - squeeze;
+					const h = squeeze > 0 ? await r.grip("open", sent - squeeze) : g;
+					// Food gives when squeezed; glass, or the other spoon, does not.
+					if (squeeze > 0 && touched - h.arm.gripper_pct < squeeze / 4) {
+						await setSpoons(touched + PINCH_STEP_PCT);
+						ended = `met something at ${touched}% that did not give when squeezed (still at ${h.arm.gripper_pct}%): glass or the other spoon, not food. Backed off to ${touched + PINCH_STEP_PCT}%`;
+					} else ended = `met something soft at ${touched}%; squeezed to ${h.arm.gripper_pct}% (sent ${Math.round((sent - squeeze) * 10) / 10}%) and holding`;
+				}
+				return { content: await seen(`Pinch: ${ended}.\n${trace.join("\n")}`), line: `pinch: ${ended}` };
+			}
+			case "lift": {
+				const up = clamp(num(a.up_cm) ?? 5, 1, 10);
+				const m = await r.move({ height_cm: up }, { speed_dps: 8 });
+				const gap = spoonsSent === undefined ? undefined : Math.round((m.arm.gripper_pct - spoonsSent) * 10) / 10;
+				const said =
+					gap === undefined
+						? `the spoons are at ${m.arm.gripper_pct}%`
+						: gap >= TOUCH_PCT
+							? `the spoons are still held ${gap}% apart from where they were sent (at ${m.arm.gripper_pct}%): something is pinched between them`
+							: `the spoons have closed to ${m.arm.gripper_pct}%, where they were sent: nothing holds them apart, so it slipped out or was never held`;
+				return { content: await seen(`Rose ${up} cm (${m.result}); ${said}.`), line: `lift ${up} cm: ${said}` };
 			}
 			case "step_until": {
 				const kind = String(a.step) as StepKind;

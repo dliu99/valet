@@ -226,12 +226,15 @@ export async function runAgent(o: AgentOptions): Promise<AgentReport> {
 				const size = unit === "pct" ? Math.max(1, Math.min(5, num(a.size) ?? 2)) : Math.max(0.3, Math.min(2, num(a.size) ?? 1));
 				const max = Math.max(1, Math.min(10, Math.round(num(a.max_steps) ?? 5)));
 				const trace: string[] = [];
+				let spoonGoal: number | undefined;
 				let ended = `no yes after ${max} steps`;
 				for (let i = 1; i <= max; i++) {
 					let met = "";
 					if (unit === "pct") {
-						const now = await r.arm();
-						const s = await setSpoons(now.gripper_pct + (kind === "open" ? size : -size));
+						// Each step is measured from where the spoons were sent, not where they got to: stepping from where
+						// they stalled never asks for more than one step past it, and the stall goes unseen.
+						spoonGoal = (spoonGoal ?? (await r.arm()).gripper_pct) + (kind === "open" ? size : -size);
+						const s = await setSpoons(spoonGoal);
 						if (s.stalled) met = s.said;
 					} else {
 						const now = await r.arm();

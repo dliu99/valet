@@ -444,7 +444,11 @@ const JOG_KEYS = {
   q: "tilt up", e: "tilt down", z: "roll left", x: "roll right",
   1: "pan left", 2: "pan right", 3: "shoulder up", 4: "shoulder down", 5: "elbow up", 6: "elbow down", 7: "wrist up", 8: "wrist down", 9: "wrist roll left", 0: "wrist roll right",
 };
-const ONCE_KEYS = { o: [{ do: "open" }, "open the jaws"], c: [{ do: "close" }, "close the jaws"], h: [{ do: "hold" }, "torque on"], p: [{ do: "park" }, "park"] };
+/** One press of O or C moves the jaws this much of their travel; held, it repeats. Shift goes all the way. */
+const JAW_STEP_PCT = 3;
+const ONCE_KEYS = { o: [{ do: "jaws", by: JAW_STEP_PCT }, "jaws a step wider"], c: [{ do: "jaws", by: -JAW_STEP_PCT }, "jaws a step narrower"], h: [{ do: "hold" }, "torque on"], p: [{ do: "park" }, "park"] };
+const SHIFT_KEYS = { o: [{ do: "open" }, "open the jaws wide"], c: [{ do: "close" }, "close the jaws until they stop"] };
+let armBusy = false;
 const held = new Set();
 let teleTimer = null, keysOn = false;
 
@@ -485,11 +489,15 @@ window.addEventListener("blur", () => releaseAll());
 document.addEventListener("visibilitychange", () => { if (document.hidden) releaseAll(); });
 
 async function armDo(cmd, label) {
+  // One at a time: a held O or C repeats faster than the jaws move.
+  if (armBusy) return;
+  armBusy = true;
   toast(`${label}…`);
   try {
     const r = await post("/api/arm", cmd), d = await r.json();
-    toast(r.ok ? `${label}: done` : `${label}: ${d.error}`, !r.ok);
+    toast(r.ok ? `${label}: ${cmd.do === "jaws" ? `${Math.round(d.state.gripper_pct)}%` : "done"}` : `${label}: ${d.error}`, !r.ok);
   } catch (e) { toast(`${label}: ${e.message}`, true); }
+  armBusy = false;
 }
 function setKeys(on) {
   keysOn = on;
@@ -507,7 +515,7 @@ const LEGEND = [
   ["Drive (K turns the keys on; hold, several at once)", [
     [["←", "→"], "left / right", "left|right"], [["↑", "↓"], "out / in", "out|in"], [["W", "S"], "up / down", "up|down"], [["Q", "E"], "tilt up / down", "tilt up|tilt down"],
     [["Z", "X"], "roll the jaws", "roll left|roll right"], [["[", "]"], "slower / faster"],
-    [["O", "C"], "open / close jaws"], [["H"], "torque on (hold)"], [["P"], "park"],
+    [["O", "C"], "jaws a step wider / narrower (hold to repeat)"], [["⇧O", "⇧C"], "open wide / close until they stop"], [["H"], "torque on (hold)"], [["P"], "park"],
   ]],
   ["Joints", [
     [["1", "2"], "base pan", "pan left|pan right"], [["3", "4"], "shoulder", "shoulder up|shoulder down"], [["5", "6"], "elbow", "elbow up|elbow down"],
@@ -641,10 +649,10 @@ document.addEventListener("keydown", (e) => {
     if (!e.repeat) setSpeed(SPEEDS[Math.max(0, Math.min(SPEEDS.length - 1, SPEEDS.indexOf(speed) + (k === "]" ? 1 : -1)))]);
     return;
   }
-  const jog = JOG_KEYS[k], once = ONCE_KEYS[k];
+  const jog = JOG_KEYS[k], once = (e.shiftKey && SHIFT_KEYS[k]) || ONCE_KEYS[k];
   if (!jog && !once) return;
   e.preventDefault();
-  if (e.repeat) return;
+  if (e.repeat && once?.[0].do !== "jaws") return;
   if (!keysOn) { toast("The keys are off: press K to drive the arm from the keyboard"); return; }
   if (jog) press(jog);
   else if (now?.run?.live) toast(`Run #${now.run.id} is driving the arm: stop it first (Space)`, true);

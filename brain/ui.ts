@@ -122,7 +122,7 @@ export async function serveUI(opts: UIOptions): Promise<Server> {
 	});
 }
 
-type ArmCommand = { do: "hold" | "relax" | "open" | "close" | "park" };
+type ArmCommand = { do: "hold" | "relax" | "open" | "close" | "park" } | { do: "jaws"; by: number };
 
 /** Where Park takes the jaws: centred, pulled in and up, clear of anything on the desk. */
 const PARK: Motion = { kind: "to", pan_deg: 0, reach_m: 0.16, height_m: 0.14, pitch_deg: 50 };
@@ -140,6 +140,13 @@ async function command(arm: ArmClient, c: ArmCommand): Promise<{ state: ArmState
 		if (!r.ok) throw new Error(r.refused ?? r.stopped ?? "the move did not finish");
 		return { state: r.after };
 	};
+	// A step of the jaws from where they are: they go to that opening and stop there, without squeezing harder.
+	if (c.do === "jaws") {
+		const by = Number(c.by);
+		if (!Number.isFinite(by) || Math.abs(by) > 20) throw new Error("jaws: by is a step in percent of the gripper's travel, at most 20");
+		const now = await arm.state();
+		return act({ kind: "grip", to: "open", pct: Math.max(0, Math.min(100, Math.round((now.gripper_pct + by) * 10) / 10)) });
+	}
 	if (c.do === "open" || c.do === "close") return act({ kind: "grip", to: c.do, ...(c.do === "open" ? { pct: 85 } : {}) });
 	if (c.do === "park") return act(PARK);
 	throw new Error(`unknown arm command ${JSON.stringify(c)}`);

@@ -74,7 +74,7 @@ camera fills it (the side camera in the corner; click to swap), and over the pic
 (the planner thinking, the decision model answering, the arm moving), the decision model's latest
 answer with its probabilities and the picture it was shown, the planner's words and tool calls, and the
 arm's numbers. Type a task, or hold V to speak it, and press Enter: it runs as `valet agent` in a child process. K turns the keys on (arrows, W/S, Q/E, Z/X, digits for joints, O/C
-the jaws, P park; `?` lists them), Space stops the run. Speech is turned into text on this Mac by
+the jaws a step wider or narrower (Shift: all the way), P park; `?` lists them), Space stops the run. Speech is turned into text on this Mac by
 [Whistle](https://huggingface.co/Cactus-Compute/whistle) (17 MB, about 30 ms a sentence); its venv is apart, so the
 root venv's LeRobot is left alone: `cd voice && uv sync` once. cactus-compute's usage counts are turned off (`CACTUS_TELEMETRY=0`).
 

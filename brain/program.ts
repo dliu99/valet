@@ -65,17 +65,19 @@ export function makeRobot(id: string, deps: ProgramDeps, stop: AbortSignal, log:
 	};
 	const motion = async (m: Motion) => {
 		const t0 = performance.now();
+		let r: Awaited<ReturnType<ArmClient["act"]>>;
 		try {
-			const r = await deps.arm.act(m).finally(() => void (movedAt = performance.now()));
-			await deps.recorder.motion({ task: id, tick: calls, motion: m, result: r as never, error: null, ms: Math.round(performance.now() - t0) });
-			if (!r.ok && !r.stopped) throw Object.assign(new Error(`refused: ${r.refused}`), r.floor ? { floor: r.floor } : {});
-			return { result: r.ok ? "moved" : `stopped: ${r.stopped}`, arm: armSummary(r.after), info: r.info, ms: r.ms };
+			r = await deps.arm.act(m).finally(() => void (movedAt = performance.now()));
 		} catch (e) {
 			const error = e instanceof ArmError ? `${e.kind}: ${e.message}` : (e as Error).message;
 			await deps.recorder.motion({ task: id, tick: calls, motion: m, result: null, error, ms: Math.round(performance.now() - t0) });
 			if (e instanceof ArmError && e.refusal) throw new Error(`refused: ${error}`);
 			throw e;
 		}
+		// Recorded once, refused or not (a refusal used to be recorded twice, and read as two attempts).
+		await deps.recorder.motion({ task: id, tick: calls, motion: m, result: r as never, error: null, ms: Math.round(performance.now() - t0) });
+		if (!r.ok && !r.stopped) throw new Error(`refused: ${r.refused}`);
+		return { result: r.ok ? "moved" : `stopped: ${r.stopped}`, arm: armSummary(r.after), info: r.info, ms: r.ms };
 	};
 	const metres = (p: Pose) => ({
 		...(p.pan_deg !== undefined ? { pan_deg: p.pan_deg } : {}),

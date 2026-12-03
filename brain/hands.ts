@@ -39,14 +39,18 @@ const ROOM_SHIFT_CM = 1;
 const MAX_FIXES = 5;
 const MAX_SHIFT_CM = 2;
 /**
- * Coming down to whatever the thing lies on: long steps while well above any surface, short ones near one; a step
- * that gets less than this share of the way has met it. (Surfaces so far were 0.2-2.7 cm above the desk.)
+ * Coming down to whatever the thing lies on: long steps above `LOW_CM`, short ones below; then it eases off this much.
+ * Below `LOW_CM` a sideways correction would push the thing: the fingers rise `RETRY_UP_CM` to make it.
  */
+const OFF_FLOOR_CM = 0.3;
+const LOW_CM = 5;
 const STEP_HIGH_CM = 2.5;
 const STEP_LOW_CM = 1;
-const LOW_BELOW_CM = 5;
 const MET_SHARE = 0.4;
-const OFF_FLOOR_CM = 0.3;
+/** With no width known, the fingers start this wide: wider than a slice of bread and then some. */
+const WIDE_PCT = 48;
+/** A finger found over the thing low down is corrected from this far above. */
+const RETRY_UP_CM = 3;
 /**
  * The pinch is by force: armd closes until the moving finger is held this far back from where it is sent, and holds
  * there. Grips that carried a slice were held 1.3-1.7% apart. It gives up this far past first touch (11% past dug into
@@ -62,10 +66,11 @@ const FAST_DPS = 40;
 /** Fingers held this far from where they were sent are squeezing something. */
 const HELD_APART_PCT = 0.4;
 /**
- * Whether a slice lying loose on the spoons came up: moved this far aside, a finger still "covering" it is carrying it
- * (0.82-0.87 on held frames), and one left behind is no longer under the fingers.
+ * Fingers no longer held apart after the lift may still carry the slice, lying loose on the spoons: a second pinch in
+ * the air closes at most this much further and feels whether anything is there. (A look after moving aside called a
+ * slice left on the towel "still at the fingers": the other spoon had moved over it.)
  */
-const CHECK_ASIDE_CM = 8;
+const FEEL_AGAIN_PCT = 7;
 /** Letting go: this far past where the pinch first touched; then this far up before anything else. */
 const RELEASE_PAST_PCT = 3;
 const CLEAR_LIFT_CM = 6;
@@ -116,6 +121,7 @@ const shift = async (r: Robot, cm: number) => {
 export async function closeIn(r: Robot, s: Scene, t: Trace): Promise<{ ok: boolean; why: string }> {
 	let pushed: Side | null = null;
 	let stride = FIRST_SHIFT_CM;
+	let touchedOnce = false;
 	const from = await r.arm();
 	for (let look = 0; look < MAX_LOOKS; look++) {
 		const at = await r.arm();
@@ -123,10 +129,12 @@ export async function closeIn(r: Robot, s: Scene, t: Trace): Promise<{ ok: boole
 		const over = await covered(r, s);
 		if (over <= CLEAR) {
 			if (at.gripper_pct - NARROW_PCT < NARROWEST_PCT) return { ok: false, why: `nothing covered down to ${at.gripper_pct}%: the ${s.what} is not between the fingers` };
-			await r.grip("open", at.gripper_pct - NARROW_PCT);
+			// Twice as far while nothing has been covered yet: the first touch only says roughly how wide it is.
+			await r.grip("open", at.gripper_pct - (touchedOnce ? NARROW_PCT : NARROW_PCT * 2));
 			pushed = null;
 			continue;
 		}
+		touchedOnce = true;
 		const side = await whichFinger(r, s);
 		// Covered on the other side right after a long shift: it overshot. Half as far back.
 		if (pushed && side !== "both" && side !== pushed && stride > SHIFT_CM) {
@@ -163,7 +171,11 @@ async function makeClear(r: Robot, s: Scene, t: Trace): Promise<string | null> {
 		const side = await whichFinger(r, s);
 		if (side !== "left") await r.grip("open", at.gripper_pct + NARROW_PCT);
 		if (side !== "right") {
+			// Low down a sideways move drags the thing along (it did, three times in a row): up, across, and back.
+			const low = at.height_cm < LOW_CM;
+			if (low) await r.move({ height_cm: RETRY_UP_CM }, { speed_dps: FAST_DPS });
 			await shift(r, side === "both" ? -SHIFT_CM / 2 : -SHIFT_CM);
+			if (low) await r.moveTo({ height_cm: at.height_cm }, { speed_dps: 25 });
 			shifted += side === "both" ? SHIFT_CM / 2 : SHIFT_CM;
 		}
 		t.say(`${at.height_cm} cm: ${side} over it (p ${over}): ${side === "left" ? "shifted left" : side === "right" ? "opened" : "opened and shifted left"}`);
@@ -171,28 +183,41 @@ async function makeClear(r: Robot, s: Scene, t: Trace): Promise<string | null> {
 }
 
 /**
- * Lowers the open fingers to whatever the thing lies on, looking before each step: it never goes down with a finger
- * over the thing (from above the fingers look further apart than they are at the thing, so they come to cover it on
- * the way). The surface is where a step stops short, or armd refuses to go lower. Returns the height just off it.
+ * Down to whatever is underneath, a step at a time: a step that gets less than `MET_SHARE` of the way has met it, and
+ * so has one armd refuses (the desk, or the arm's reach at this tilt). Returns the height it stopped at. (armd's own
+ * contact stops were tried for this as one move: both took the arm starting to move for contact, 10 cm up.)
  */
-async function comeDownToSurface(r: Robot, s: Scene, t: Trace): Promise<{ ok: boolean; why: string; height_cm: number }> {
-	for (let n = 0; n < 14; n++) {
-		const stuck = await makeClear(r, s, t);
+async function lowerToSurface(r: Robot, t: Trace): Promise<number> {
+	for (let n = 0; n < 16; n++) {
 		const at = await r.arm();
-		if (stuck) return { ok: false, why: stuck, height_cm: at.height_cm };
-		const step = at.height_cm > LOW_BELOW_CM ? STEP_HIGH_CM : STEP_LOW_CM;
+		const step = at.height_cm > LOW_CM ? STEP_HIGH_CM : STEP_LOW_CM;
 		const m = await r.move({ height_cm: -step }, { speed_dps: 25 }).catch((e: Error) => {
 			if (!e.message.startsWith("refused")) throw e;
 			return { result: e.message.slice(0, 70), arm: at };
 		});
 		if (m.result !== "moved" || at.height_cm - m.arm.height_cm < step * MET_SHARE) {
-			if (m.result === "moved" || m.result.startsWith("stopped")) await r.move({ height_cm: OFF_FLOOR_CM }, { speed_dps: 15 }).catch(() => undefined);
-			const now = await r.arm();
-			t.say(`on the surface at ${m.arm.height_cm} cm (${m.result === "moved" ? "no headway" : m.result}); eased off to ${now.height_cm} cm`);
-			return { ok: true, why: `surface at ${m.arm.height_cm} cm`, height_cm: now.height_cm };
+			t.say(`on the surface at ${m.arm.height_cm} cm (${m.result === "moved" ? "no headway" : m.result})`);
+			return m.arm.height_cm;
 		}
 	}
-	return { ok: false, why: "no surface met on the way down", height_cm: (await r.arm()).height_cm };
+	return (await r.arm()).height_cm;
+}
+
+/**
+ * Lowers the open fingers to whatever the thing lies on: a look where it starts, half way down and a look there, then
+ * one move to the surface. From above the fingers look further apart than they are at the thing, so they can come to
+ * cover it on the way; it does not go on down with a finger over the thing. Returns the height just off the surface.
+ */
+async function comeDownToSurface(r: Robot, s: Scene, t: Trace): Promise<{ ok: boolean; why: string; height_cm: number }> {
+	for (const half of [true, false]) {
+		const stuck = await makeClear(r, s, t);
+		const at = await r.arm();
+		if (stuck) return { ok: false, why: stuck, height_cm: at.height_cm };
+		if (half) await r.move({ height_cm: -at.height_cm / 2 }, { speed_dps: 30 });
+	}
+	const met = await lowerToSurface(r, t);
+	await r.move({ height_cm: OFF_FLOOR_CM }, { speed_dps: 15 }).catch(() => undefined);
+	return { ok: true, why: `surface at ${met} cm`, height_cm: (await r.arm()).height_cm };
 }
 
 export interface Grip {
@@ -217,8 +242,8 @@ export interface PickResult {
 export interface PickOptions extends Scene {
 	/** The thing has walls close around it (it lies in a dish): fit the opening to it before going down. */
 	walled?: boolean;
-	/** Which way the fingers move to see whether a loose slice came up with them: toward clear surface. Default left. */
-	aside_cm?: number;
+	/** How wide the thing is, as the opening where a pinch first touched one like it: the fingers then start just wider. */
+	width_pct?: number;
 }
 
 /**
@@ -238,13 +263,16 @@ export async function pick(r: Robot, o: PickOptions, t: Trace): Promise<PickResu
 	const done = (ok: boolean, why: string, grip?: Grip): PickResult => (t.say(`${ok ? "picked" : "not picked"}: ${why}`), { ok, why, ...(grip ? { grip } : {}), ms: Math.round(performance.now() - t0), phases });
 	const back = async (open_pct: number) => {
 		await r.grip("open", open_pct);
-		await r.moveTo({ height_cm: start.height_cm }, { speed_dps: FAST_DPS });
+		await r.moveTo({ height_cm: start.height_cm, pitch_deg: start.pitch_deg }, { speed_dps: FAST_DPS });
 	};
-	if (o.walled) {
+	// The opening is this routine's to set: just wider than a thing whose width a pinch has felt before; fitted by
+	// sight to one with walls close around it; otherwise wide.
+	if (o.width_pct !== undefined) await r.grip("open", Math.min(100, o.width_pct + ROOM_PCT));
+	else if (o.walled) {
 		const centred = await closeIn(r, o, t);
 		await t.snap("closed in");
 		if (!centred.ok) return done(false, centred.why);
-	}
+	} else await r.grip("open", WIDE_PCT);
 	phase("centre");
 	const down = await comeDownToSurface(r, o, t);
 	phase("down");
@@ -270,21 +298,18 @@ export async function pick(r: Robot, o: PickOptions, t: Trace): Promise<PickResu
 		return (await back(open_pct), done(false, info.met === "weak" ? `at ${down.height_cm} cm the moving finger touched at ${info.touched_pct}% and closed on to ${info.closed_to_pct}% without being held back: it slid over the ${o.what}, or along the surface, not against its edge` : `at ${down.height_cm} cm the fingers closed ${MAX_CLOSE_PCT}% from ${open_pct}% without meeting the ${o.what}`));
 	t.say(`pinch at ${down.height_cm} cm: touched ${info.touched_pct}%, firm at ${info.held_pct}% (sent ${info.sent_pct}%)`);
 	await r.move({ height_cm: SLOW_LIFT_CM }, { speed_dps: SLOW_DPS });
-	const up = await r.moveTo({ height_cm: start.height_cm }, { speed_dps: FAST_DPS });
+	const up = await r.moveTo({ height_cm: start.height_cm, pitch_deg: start.pitch_deg }, { speed_dps: FAST_DPS });
 	await t.snap("lifted");
-	// Fingers still held apart are squeezing it. Fingers that have closed to where they were sent may still carry it,
-	// lying on the spoons' bowls: then the picture decides, after a move aside that leaves a slice that stayed down behind.
+	// Fingers still held apart are squeezing it. Fingers that have closed to where they were sent may still carry it
+	// lying loose on the spoons: a second pinch, in the air, feels for it.
 	const apart = r1(up.arm.gripper_pct - (info.sent_pct ?? up.arm.gripper_pct));
 	let held = apart >= HELD_APART_PCT;
 	let how = `fingers held ${apart}% apart`;
 	if (!held) {
-		const aside = o.aside_cm ?? -CHECK_ASIDE_CM;
-		await shift(r, aside);
-		const over = await covered(r, o);
-		await t.snap("moved aside to see whether it came along");
-		held = over > CLEAR;
-		how = `fingers not held apart (${apart}%); ${Math.abs(aside)} cm aside, ${held ? `the ${o.what} is still at the fingers` : `no ${o.what} at the fingers`} (p ${over})`;
-		if (!held) await shift(r, -aside);
+		const again = await r.pinch({ max_close_pct: FEEL_AGAIN_PCT, firm_pct: FIRM_PCT, past_touch_pct: FEEL_AGAIN_PCT });
+		held = again.info?.met === "firm";
+		how = `fingers not held apart after the lift (${apart}%); a second pinch in the air ${held ? `met it at ${again.info?.touched_pct}%` : "met nothing"}`;
+		await t.snap("felt again in the air");
 	}
 	phase("lift");
 	if (!held) return (await back(open_pct), done(false, `it did not come up: ${how}`));
@@ -314,20 +339,11 @@ export async function place(r: Robot, o: { to?: Spot; touched_pct: number }, t: 
 		if (over.result !== "moved") return done(false, `the carry stopped: ${over.result}`);
 	}
 	await t.snap("over the place");
-	let low = await r.arm();
-	let met = "";
-	for (let n = 0; n < 14 && !met; n++) {
-		const step = low.height_cm > LOW_BELOW_CM ? STEP_HIGH_CM : STEP_LOW_CM;
-		const m = await r.move({ height_cm: -step }, { speed_dps: 20 }).catch((e: Error) => {
-			if (!e.message.startsWith("refused")) throw e;
-			return { result: e.message.slice(0, 70), arm: low };
-		});
-		if (m.result !== "moved" || low.height_cm - m.arm.height_cm < step * MET_SHARE) met = m.result === "moved" ? "no headway" : m.result;
-		low = m.arm;
-	}
+	const height = await lowerToSurface(r, t);
+	const low = await r.arm();
 	const release = Math.min(100, o.touched_pct + RELEASE_PAST_PCT);
 	await r.grip("open", release);
 	const up = await r.move({ height_cm: CLEAR_LIFT_CM }, { speed_dps: FAST_DPS });
 	await t.snap("after letting go");
-	return done(true, `let go at ${low.height_cm} cm (${met || "step budget"}) at pan ${r1(low.pan_deg)}°, reach ${r1(low.reach_cm)} cm; fingers to ${r1(release)}%; rose to ${up.arm.height_cm} cm`, { spot: { pan_deg: low.pan_deg, reach_cm: low.reach_cm }, height_cm: low.height_cm });
+	return done(true, `let go at ${height} cm at pan ${r1(low.pan_deg)}°, reach ${r1(low.reach_cm)} cm; fingers to ${r1(release)}%; rose to ${up.arm.height_cm} cm`, { spot: { pan_deg: low.pan_deg, reach_cm: low.reach_cm }, height_cm: low.height_cm });
 }

@@ -147,7 +147,7 @@ class Mover:
                 target[:ARM_JOINTS] = self.kin.solve(target[PAN], reach, z, now.pitch_deg + d["pitch_deg"], target[ROLL], start, self.guard.limit)
             except Unreachable as e:
                 raise self._unreachable(e, target[PAN], reach, z, target[ROLL], start) from e
-        return self.move_joints(target, speed, bool(motion.get("stop_on_contact")), motion.get("contact_deg"), straight=True, watch_grip=bool(motion.get("watch_grip")))
+        return self.move_joints(target, speed, bool(motion.get("stop_on_contact")), motion.get("contact_deg"), straight=True, watch_grip=bool(motion.get("watch_grip")), explain=bool(motion.get("explain")))
 
     def to(self, motion: dict) -> Outcome:
         start = self._engaged_goal()
@@ -163,7 +163,7 @@ class Mover:
             target[:ARM_JOINTS] = self.kin.solve(target[PAN], reach, z, given.get("pitch_deg", now.pitch_deg), target[ROLL], start, self.guard.limit)
         except Unreachable as e:
             raise self._unreachable(e, target[PAN], reach, z, target[ROLL], start) from e
-        return self.move_joints(target, _number(motion, "speed_dps") or self.max_speed_dps, bool(motion.get("stop_on_contact")), motion.get("contact_deg"), straight=True, watch_grip=bool(motion.get("watch_grip")))
+        return self.move_joints(target, _number(motion, "speed_dps") or self.max_speed_dps, bool(motion.get("stop_on_contact")), motion.get("contact_deg"), straight=True, watch_grip=bool(motion.get("watch_grip")), explain=bool(motion.get("explain")))
 
     def teleop(self, command: Callable[[], dict[str, float]]) -> Outcome:
         """Drives the arm at the velocities `command()` gives each tick, as a game pad would. The jaw tips: `side` toward
@@ -255,12 +255,13 @@ class Mover:
             raise ArmdError(400, "bad_request", str(e)) from e
         return Outcome(True)
 
-    def move_joints(self, target: np.ndarray, speed_dps: float, stop_on_contact: bool = False, contact_deg=None, straight: bool = False, watch_grip: bool = False) -> Outcome:
+    def move_joints(self, target: np.ndarray, speed_dps: float, stop_on_contact: bool = False, contact_deg=None, straight: bool = False, watch_grip: bool = False, explain: bool = False) -> Outcome:
         """Eases every joint to `target` (kept inside the joint limits) at up to `speed_dps`. With `stop_on_contact`
         (the skills ask for it), a joint falling behind its goal, as when the arm presses on something, stops it.
         Easing the joints swings the jaws along a curve that can dip below both ends; with `straight`, a move whose
         curve would reach the desk takes the jaw tips along the straight line instead, and a goal that is itself too
-        low is refused with how low the tips may come there at each tilt."""
+        low is refused (with `explain`, saying how low the tips may come there at each tilt: that search takes
+        seconds, so a caller that only needs to know it cannot go lower leaves it out)."""
         start = self._engaged_goal()
         speed = min(abs(speed_dps), self.max_speed_dps) or self.max_speed_dps
         target = self._clamped(np.asarray(target, float))
@@ -271,7 +272,7 @@ class Mover:
             if line is not None and not self._into_desk(start, eased := self._eased(start, line, speed)):
                 path, hit = eased, None
         if hit:
-            if not straight:
+            if not straight or not explain:
                 return Outcome(False, refused=hit)
             if self._into_desk(start, [target]) is None:
                 return Outcome(False, refused=f"{hit} on the way there; the goal itself is clear of the desk, so go up first, then across and down")

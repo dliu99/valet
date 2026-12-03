@@ -113,13 +113,12 @@ const TOOLS: Tool[] = [
 	},
 	{
 		name: "pick_up",
-		description: "Picks up a flat, soft thing that is roughly under the open spoons, and lifts it back to this height. In code, without you: it gets both spoons clear of the thing by sight, comes down beside it to what it lies on (felt, not known), pinches its two side edges by force, and checks that it came up. Before calling: be above the thing (8 cm or more above the desk), spoons open wider than it, the thing between the spoons and the tips about half way along its sides. It does not search far: more than a few centimetres off, it fails. On failure it opens, rises and says what it felt; look, change something, and say what.",
+		description: "Picks up a flat, soft thing that is roughly under the open spoons, and lifts it back to this height. In code, without you: it gets both spoons clear of the thing by sight, comes down beside it to what it lies on (felt, not known), pinches its two side edges by force, and checks that it came up. It sets the spoons' opening itself. Before calling: be above the thing (8 cm or more above the desk), the fixed (left) spoon about 2 cm to the left of the thing's left edge, the tips about half way along its sides. It does not search far: more than a few centimetres off, it fails. On failure it opens, rises and says what it felt; look, change something, and say what.",
 		parameters: {
 			type: "object",
 			properties: {
 				what: { type: "string", description: "The thing, in a word or two as a vision model should look for it, e.g. 'bread'." },
 				walled: { type: "boolean", description: "True when it lies in something with walls close around it (a dish): the opening is then fitted to the thing first, which takes longer." },
-				aside: { type: "string", enum: ["left", "right"], description: "Which side has clear surface, for a short move aside that checks the thing came up. Default left." },
 			},
 			required: ["what"],
 		},
@@ -238,6 +237,7 @@ export async function runAgent(o: AgentOptions): Promise<AgentReport> {
 
 	/** What the spoons hold since the last pick_up, for letting it go; and the pictures the hands keep on the way. */
 	let held: import("./hands.ts").Grip | null = null;
+	const widths = new Map<string, number>();
 	const snap = async (label: string) => {
 		const frame = (await o.deps.arm.frames(["wrist"], FRAME_SIDE)).frames.wrist;
 		if (frame) await o.recorder.step({ task: "agent", step: 0, goal: o.command, what: "", skill: "agent:look", amount: null, unit: null, p: null, ok: true, why: label, result: {}, log: [], held: null, ms: 0, frame: o.recorder.saveFrame(frame).sha256, output: label });
@@ -292,8 +292,11 @@ export async function runAgent(o: AgentOptions): Promise<AgentReport> {
 				const what = String(a.what ?? "").trim();
 				if (!what) return { content: [text("pick_up needs what.")], line: "pick_up: bad arguments" };
 				const t = tracer(snap);
-				const got = await pick(r, { what, fingers: o.fingers ?? "metal spoon", walled: Boolean(a.walled), aside_cm: a.aside === "right" ? 8 : -8 }, t);
+				const width_pct = widths.get(what);
+				const got = await pick(r, { what, fingers: o.fingers ?? "metal spoon", walled: Boolean(a.walled), ...(width_pct !== undefined ? { width_pct } : {}) }, t);
 				held = got.grip ?? null;
+				// What a pinch felt is how wide these things are: the next one starts just wider than that, with no search.
+				if (got.grip) widths.set(what, got.grip.touched_pct);
 				bench("pick", got.ok, got.ms, got.why, { what, walled: Boolean(a.walled), phases: got.phases, grip: got.grip ?? null });
 				return { content: await seen(`pick_up ${what}: ${got.ok ? "ok" : "failed"} in ${(got.ms / 1000).toFixed(1)} s: ${got.why}\n${t.lines.join("\n")}`), line: `pick_up ${what}: ${got.ok ? "ok" : "failed"}: ${got.why}` };
 			}

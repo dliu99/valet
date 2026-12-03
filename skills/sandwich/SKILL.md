@@ -19,11 +19,11 @@ tool says it failed. Nothing about the desk is known in advance: look.
 ## Pick a slice up
 
 1. **Go above it.** Spoon tips 9-10 cm above the desk, pointing about 47° down (as steep as the arm reaches there),
-   wrist rolled to -97, spoons open to about 44%. Never move sideways lower than this.
-2. **Roughly over it.** The slice between the two spoons in the picture, the tips about half way along its sides.
-   The fixed (left) spoon's tip is at the middle of the picture; it comes down on the spot straight below the tip in
-   the picture, and the moving spoon lands left of where it appears. A centimetre or two off is fine; `pick_up`
-   corrects sideways and the opening, not forward and back.
+   wrist rolled to -97. Never move sideways lower than this. `pick_up` sets the spoons' opening itself.
+2. **Roughly over it.** The fixed (left) spoon about 2 cm to the left of the slice's left edge, the tips about half
+   way along the slice's sides. The fixed spoon's tip is at the middle of the picture; it comes down on the spot
+   straight below the tip in the picture. A centimetre or two off is fine; `pick_up` corrects sideways and the
+   opening, not forward and back.
 3. **`pick_up`**, with `walled: true` when the slice lies in a dish or box with walls close around it.
 4. If it fails, read what it felt, look at the picture, and change one thing before trying again:
    - "a finger is still over it": you were off to one side, or two slices lie staggered. Re-centre from above; for a
@@ -39,8 +39,8 @@ tool says it failed. Nothing about the desk is known in advance: look.
    length beyond the tips and half behind. Keep its far edge clear of anything standing there.
 2. **`set_down`** with the place's pan and reach (it carries at the height you are at: be at carrying height). To
    stack, give the pan and reach where the slice below was let go (`set_down` reports it) or picked up.
-3. Close to the base the arm cannot hold a 47° tilt low down: it lets go from as low as it reaches. Further out is
-   gentler.
+3. The arm cannot carry closer in than about 21 cm from its base at hover height (the manual's table says what it
+   reaches): choose places at least that far out.
 
 ## What has been seen on the arm
 

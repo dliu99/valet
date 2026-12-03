@@ -3,7 +3,7 @@ import { dirname } from "node:path";
 import type { AssistantMessage, ImageContent, Message, TextContent, Tool, ToolCall } from "@earendil-works/pi-ai";
 import type { Frame } from "./arm.ts";
 import type { ChatModels } from "./models.ts";
-import { pick, place, tracer } from "./hands.ts";
+import { lift, lowerToSurface, pinch, release, type Pinch } from "./hands.ts";
 import { makeRobot, type ProgramDeps } from "./program.ts";
 import type { Json } from "./decision.ts";
 import type { Recorder } from "./record.ts";
@@ -39,6 +39,8 @@ export interface AgentReport {
 }
 
 const SETTLE_MS = 800;
+/** How hard the planner thinks before each action: at "low" it acted on a first reading of the picture and rarely revised. */
+const REASONING = "medium";
 const FRAME_SIDE = 768;
 /** Pictures older than this many tool results are dropped from the conversation (text kept), to bound its size. */
 const KEEP_IMAGES = 6;
@@ -90,7 +92,7 @@ A skill is a written procedure for one kind of task. Load the one that fits with
 - move, move_to: move the spoon tips. Each returns the picture after.
 - spoons: set how far apart the spoons are. Returns the picture after, and says when they stopped early on something.
 - step_until: repeat one small step (close, open, down, up, left, right, out, in) until a fast vision model answers yes to your question about the picture, or the step count runs out, or the arm meets something. It runs without you in between, a couple of seconds a step: use it whenever you would otherwise step and look several times for one yes/no fact.
-- pick_up: picks up a flat, soft thing that is roughly under the open spoons, in code: one call from above it to holding it. set_down: carries what is held to a place and sets it down by feel. These are fast and do the fine work; your part is to bring the spoons roughly over the thing, and to look and decide when one of them says it failed.
+- lower, pinch, lift, release: what the hand feels. lower goes straight down until the spoons rest on something; pinch closes by force and says what it met; lift rises and squeezes again to tell whether the thing came up; release lets go and rises. None of them looks: where the spoons are, and whether to go on, is yours to judge from the picture each one returns.
 - check: one yes/no question to the fast vision model about the picture now, with the probability of yes.
 - choose: the fast vision model picks which of several statements best describes the picture now. It sees only the picture, not your plan: ask about what is visible, list the real alternatives, and never put the answer you hope for into the question.
 - look: the picture and the arm's state now.
@@ -112,21 +114,24 @@ const TOOLS: Tool[] = [
 		parameters: { type: "object", properties: { name: { type: "string", enum: AGENT_SKILLS.map((k) => k.name) } }, required: ["name"] },
 	},
 	{
-		name: "pick_up",
-		description: "Picks up a flat, soft thing that is roughly under the open spoons, and lifts it back to this height. In code, without you: it gets both spoons clear of the thing by sight, comes down beside it to what it lies on (felt, not known), pinches its two side edges by force, and checks that it came up. It sets the spoons' opening itself. Before calling: be above the thing (8 cm or more above the desk), the fixed (left) spoon about 2 cm to the left of the thing's left edge, the tips about half way along its sides. It does not search far: more than a few centimetres off, it fails. On failure it opens, rises and says what it felt; look, change something, and say what.",
-		parameters: {
-			type: "object",
-			properties: {
-				what: { type: "string", description: "The thing, in a word or two as a vision model should look for it, e.g. 'bread'." },
-				walled: { type: "boolean", description: "True when it lies in something with walls close around it (a dish): the opening is then fitted to the thing first, which takes longer." },
-			},
-			required: ["what"],
-		},
+		name: "lower",
+		description: "Lowers the spoons straight down until they come to rest on whatever is under them, felt through the arm, and eases off a few millimetres. Nothing about the surface needs to be known. Returns what it met and the picture. It does not look: call it only when the picture shows both spoons clear of the food (beside it, not over it), or with food held, over a clear place.",
+		parameters: { type: "object", properties: {} },
 	},
 	{
-		name: "set_down",
-		description: "Sets down what the spoons hold. With pan_deg and reach_cm it first carries it there at this height; then it lowers until the spoons meet what is under them (the desk, a dish's floor, or a stack that takes the slice off them), lets go, and rises. Be at carrying height, clear of everything, before calling.",
-		parameters: { type: "object", properties: { pan_deg: { type: "number" }, reach_cm: { type: "number" } } },
+		name: "pinch",
+		description: "Closes the spoons by force on what is between them: until the moving spoon is firmly held back, and holds there. Says what it felt: firm (something that pushes back is pinched), nothing, weak (it slid over something soft or along the surface: not a grip), or the spoons met each other. Anything but firm, it opens back. Call it with the spoons down beside the thing, one at each side edge.",
+		parameters: { type: "object", properties: {} },
+	},
+	{
+		name: "lift",
+		description: "After a firm pinch: rises to to_height_cm (slowly for the first 2 cm, then fast), then squeezes again in the air to feel whether the thing came up. Says held or not; not held, it opens back to the opening the spoons had before the pinch. Returns the picture.",
+		parameters: { type: "object", properties: { to_height_cm: { type: "number", description: "Height of the spoon tips above the desk to lift to (default 10)." } } },
+	},
+	{
+		name: "release",
+		description: "Lets go of what is held: opens the spoons just past its width and rises 4 cm. Call it once the thing rests where it should (after lower). Returns the picture.",
+		parameters: { type: "object", properties: {} },
 	},
 	{
 		name: "step_until",
@@ -188,7 +193,7 @@ const TOOLS: Tool[] = [
 ];
 
 /** The tools that move the arm or the spoons: one a turn, each with its reason. */
-const ACTIONS = new Set(["move", "move_to", "spoons", "step_until", "pick_up", "set_down"]);
+const ACTIONS = new Set(["move", "move_to", "spoons", "step_until", "lower", "pinch", "lift", "release"]);
 for (const t of TOOLS) {
 	if (!ACTIONS.has(t.name)) continue;
 	const p = t.parameters as { properties: Record<string, unknown>; required?: string[] };
@@ -235,12 +240,9 @@ export async function runAgent(o: AgentOptions): Promise<AgentReport> {
 		return { stalled, said: stalled ? `stopped early at ${g.arm.gripper_pct}%: the moving spoon met something` : `at ${g.arm.gripper_pct}%` };
 	};
 
-	/** What the spoons hold since the last pick_up, for letting it go; and the pictures the hands keep on the way. */
-	let held: import("./hands.ts").Grip | null = null;
-	const snap = async (label: string) => {
-		const frame = (await o.deps.arm.frames(["wrist"], FRAME_SIDE)).frames.wrist;
-		if (frame) await o.recorder.step({ task: "agent", step: 0, goal: o.command, what: "", skill: "agent:look", amount: null, unit: null, p: null, ok: true, why: label, result: {}, log: [], held: null, ms: 0, frame: o.recorder.saveFrame(frame).sha256, output: label });
-	};
+	/** The last pinch, and the opening the spoons had before it: what lift and release work from. */
+	let grip: Pinch | null = null;
+	let openBefore: number | undefined;
 	const bench = (leg: string, ok: boolean, ms: number, why: string, extra: Record<string, unknown>) => {
 		if (!o.bench) return;
 		mkdirSync(dirname(o.bench), { recursive: true });
@@ -287,22 +289,28 @@ export async function runAgent(o: AgentOptions): Promise<AgentReport> {
 				const s = await setSpoons(pct);
 				return { content: await seen(`Spoons sent to ${pct}%: ${s.said}.`), line: `spoons ${pct}%: ${s.said}` };
 			}
-			case "pick_up": {
-				const what = String(a.what ?? "").trim();
-				if (!what) return { content: [text("pick_up needs what.")], line: "pick_up: bad arguments" };
-				const t = tracer(snap);
-				const got = await pick(r, { what, fingers: o.fingers ?? "metal spoon", walled: Boolean(a.walled) }, t);
-				held = got.grip ?? null;
-				bench("pick", got.ok, got.ms, got.why, { what, walled: Boolean(a.walled), phases: got.phases, grip: got.grip ?? null });
-				return { content: await seen(`pick_up ${what}: ${got.ok ? "ok" : "failed"} in ${(got.ms / 1000).toFixed(1)} s: ${got.why}\n${t.lines.join("\n")}`), line: `pick_up ${what}: ${got.ok ? "ok" : "failed"}: ${got.why}` };
+			case "lower": {
+				const t1 = performance.now();
+				const low = await lowerToSurface(r);
+				return { content: await seen(`Lowered: ${low.said}.`), line: `lower: ${low.said} (${((performance.now() - t1) / 1000).toFixed(1)} s)` };
 			}
-			case "set_down": {
-				const to = num(a.pan_deg) !== undefined && num(a.reach_cm) !== undefined ? { pan_deg: num(a.pan_deg)!, reach_cm: num(a.reach_cm)! } : undefined;
-				const t = tracer(snap);
-				const put = await place(r, { ...(to ? { to } : {}), touched_pct: held?.touched_pct ?? (await r.arm()).gripper_pct + 4 }, t);
-				held = null;
-				bench("place", put.ok, put.ms, put.why, { spot: put.spot ?? null, height_cm: put.height_cm ?? null });
-				return { content: await seen(`set_down: ${put.ok ? "ok" : "failed"} in ${(put.ms / 1000).toFixed(1)} s: ${put.why}\n${t.lines.join("\n")}`), line: `set_down: ${put.ok ? "ok" : "failed"}: ${put.why}` };
+			case "pinch": {
+				openBefore = (await r.arm()).gripper_pct;
+				grip = await pinch(r);
+				return { content: await seen(`Pinch: ${grip.said}.`), line: `pinch: ${grip.met}: ${grip.said}` };
+			}
+			case "lift": {
+				if (grip?.met !== "firm") return { content: [text("Nothing is pinched: lift follows a pinch that came back firm.")], line: "lift: nothing pinched" };
+				const up = await lift(r, { to_cm: clamp(num(a.to_height_cm) ?? 10, 2, 25), open_pct: openBefore ?? 44 });
+				bench("lift", up.held, 0, up.said, { touched_pct: grip.touched_pct ?? null });
+				if (!up.held) grip = null;
+				return { content: await seen(`Lift: ${up.said}.`), line: `lift: ${up.held ? "held" : "not held"}: ${up.said}` };
+			}
+			case "release": {
+				const said = await release(r, grip?.touched_pct ?? (await r.arm()).gripper_pct);
+				bench("release", true, 0, said, {});
+				grip = null;
+				return { content: await seen(`Released: ${said}.`), line: `release: ${said}` };
 			}
 			case "step_until": {
 				const kind = String(a.step) as StepKind;
@@ -357,7 +365,7 @@ export async function runAgent(o: AgentOptions): Promise<AgentReport> {
 		if (o.signal.aborted) return { done: false, success: false, summary: "stopped from outside", turns: turn - 1 };
 		pruneImages(messages);
 		const t0 = performance.now();
-		const reply: AssistantMessage = await o.chat.models.completeSimple(model, { systemPrompt: SYSTEM, messages, tools: TOOLS }, { reasoning: "low", signal: o.signal });
+		const reply: AssistantMessage = await o.chat.models.completeSimple(model, { systemPrompt: SYSTEM, messages, tools: TOOLS }, { reasoning: REASONING, signal: o.signal });
 		if (reply.stopReason === "error") throw new Error(`the model failed: ${reply.errorMessage ?? "unknown error"}`);
 		messages.push(reply);
 		const thought = reply.content.filter((c): c is TextContent => c.type === "text").map((c) => c.text).join(" ").trim();

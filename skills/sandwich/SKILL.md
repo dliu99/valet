@@ -5,46 +5,61 @@ description: Pick up slices of bread (or other flat, soft layers) with the spoon
 
 # Moving slices with the spoons
 
-Two tools do the fine work in code and by feel: `pick_up` (from above a slice to holding it) and `set_down`
-(carry, lower until the spoons meet what is there, let go). Your part is the part they cannot do: find things in the
-picture, bring the open spoons roughly over a slice, choose where each one goes, and decide what to change when a
-tool says it failed. Nothing about the desk is known in advance: look.
+The hand feels well and sees nothing: `lower`, `pinch`, `lift` and `release` do exactly what they say, by touch.
+Everything else is your judgment from the picture: where things are, where the spoons should go, whether a pinch is
+worth making, where a slice should lie. Look, think, then act, at every step. Nothing about the desk is known in
+advance.
+
+The only grip that works: **squeeze the slice's two side edges between the spoons**, with both spoon tips down
+beside it at the surface it lies on. A spoon that comes down on the bread, or closes across its top, digs into it.
+
+## Reading the picture
+
+- The fixed (left) spoon's tip is always at the middle of the picture. It will touch down on the spot **straight
+  below its tip in the picture** (toward the bottom edge), not on what the tip covers now: the lower the spoons, the
+  closer those two are.
+- The moving (right) spoon lands down and to the left of where it appears.
+- From above, the spoons look further apart than they are at the slice. What looks like comfortable room from 10 cm
+  up is barely any at the slice. So give more room than looks necessary, and look again half way down.
+- A spoon drawn over the bread is above it. Never `lower` like that.
+- Two slices staggered on each other cannot be straddled where both lie: work at an end where only the top one is.
+- A slice leaning on something, or standing on its edge, cannot be pinched by its sides. Push it flat first (spoons
+  nearly shut, a slow sideways move at the height of its upper edge), then start again.
 
 ## Find things
 
-1. Rise to an overview (spoon tips about 18 cm up, pointing 25-30° down) and look. Pan left and right if what you
-   need is not in view. Note, for each thing the task names, roughly where it is: which way to pan, how far out.
-2. Before the first pick, say where each slice will go and in what order.
+Rise to an overview (spoon tips about 18 cm up, pointing 25-30° down) and look; pan if what you need is not in view.
+Say where each slice is, where each will go, and in what order, before the first move toward one.
 
 ## Pick a slice up
 
-1. **Go above it.** Spoon tips 9-10 cm above the desk, pointing about 47° down (as steep as the arm reaches there),
-   wrist rolled to -97. Never move sideways lower than this. `pick_up` sets the spoons' opening itself.
-2. **Roughly over it.** The fixed (left) spoon about 2 cm to the left of the slice's left edge, the tips about half
-   way along the slice's sides. The fixed spoon's tip is at the middle of the picture; it comes down on the spot
-   straight below the tip in the picture. A centimetre or two off is fine; `pick_up` corrects sideways and the
-   opening, not forward and back.
-3. **`pick_up`**, with `walled: true` when the slice lies in a dish or box with walls close around it.
-4. If it fails, read what it felt, look at the picture, and change one thing before trying again:
-   - "a finger is still over it": you were off to one side, or two slices lie staggered. Re-centre from above; for a
-     staggered pile, work at the end where only the top slice lies between the spoons.
-   - "closed without meeting it": the slice was not between the spoons. Look again from higher.
-   - "slid over it, not against its edge": the slice does not lie flat (leaning on something, or on another slice), or
-     a spoon dragged on the surface. Look closely at how it lies.
-   - "did not come up": try once more; then grip a little further along the slice.
+1. **Above it.** Tips 9-10 cm above the desk, pointing about 47° down (as steep as the arm reaches there), wrist
+   rolled to -97. Sideways moves happen at this height, never lower.
+2. **Line up.** Fixed spoon about 2 cm left of the slice's left edge; `spoons` so the moving spoon is about 2 cm
+   right of its right edge (a slice of sandwich bread is touched at about 37-40%, so 46% or so; inside a dish, no
+   wider than fits between its walls); tips about half way along the slice's sides.
+3. **Half way down, and look again** (a `move` down of 4-5 cm). Is each spoon still clear of the slice on its side?
+   Is the moving spoon inside the dish? Correct from here (small sideways moves are fine this high) or go back up.
+4. **`lower`.** Then look hard: both tips should be beside the slice's side edges, on the surface it lies on. If a
+   spoon is on the bread or on the wrong side of a wall, rise 4 cm, correct, and `lower` again. Do not pinch on a
+   doubt.
+5. **`pinch`.** Firm: go on. Weak, nothing, or the spoons met: it opened back; look at why (too high on the slice,
+   not between the spoons, slice not flat), change one thing, and say what.
+6. **`lift`** to carrying height (10 cm). Held: go on. Not held: look where the slice is now; it may have moved.
 
 ## Set it down
 
-1. **Choose the place by where the slice will lie, not where the tips are:** it lies between the spoons, half its
-   length beyond the tips and half behind. Keep its far edge clear of anything standing there.
-2. **`set_down`** with the place's pan and reach (it carries at the height you are at: be at carrying height). To
-   stack, give the pan and reach where the slice below was let go (`set_down` reports it) or picked up.
-3. The arm cannot carry closer in than about 21 cm from its base at hover height (the manual's table says what it
-   reaches): choose places at least that far out.
+1. **Choose the place from the picture, and go and look at it first:** `move_to` above it at carrying height (keep the
+   tilt and roll the slice was gripped with), and check the picture. The slice will lie between the spoons, about
+   half its length beyond the tips and half behind them. There must be clear, flat surface under all of it, and at
+   least a few centimetres between where its edges will be and anything standing (a dish, a wall, a cable). If not,
+   move and look again.
+2. **`lower`**, then **`release`**.
+3. Look: is it lying flat where you meant? If it leans on something, fix it now.
 
-## What has been seen on the arm
+To stack, set the next slice down over the one below: line up above it by eye so the held slice covers it.
 
-- The grip is by force and holds a slice gripped anywhere along its sides, even 2 cm from one end.
-- A slice let go from 3 cm up slides forward off the spoons by a few centimetres. One set down low stays put.
-- Two slices in one picture confuse the fast vision model: work with the spoons over one of them only.
-- Moving sideways below hover height pushes whatever lies there.
+## The arm's limits
+
+It cannot hold a 47° tilt low down closer than about 21 cm from its base, nor carry at 10 cm closer than about 21 cm
+(the manual's table has the rest). A move it cannot make is refused at once and nothing moves: choose again.

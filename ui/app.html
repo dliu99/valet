@@ -1,0 +1,701 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>valet</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='13' fill='%233fd6b5'/%3E%3C/svg%3E">
+<style>
+:root {
+  --bg: #07090c; --panel: rgba(13, 16, 22, .7); --panel-solid: #12161d; --line: rgba(255, 255, 255, .09); --line-2: rgba(255, 255, 255, .16);
+  --text: #e9edf2; --dim: #8e98a6; --faint: #5b6471;
+  --llm: #b49cff; --decider: #ffb547; --skill: #3fd6b5; --sam: #5cc8ff; --arm: #c3ccd8; --idle: #7d8794;
+  --ok: #4ade80; --bad: #ff6b6b; --danger: #ff5d5d;
+  --r: 12px;
+  --mono: ui-monospace, "SF Mono", Menlo, monospace;
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; background: var(--bg); color: var(--text); font: 14px/1.4 -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif; -webkit-font-smoothing: antialiased; }
+button { font: inherit; color: inherit; cursor: pointer; }
+kbd { font: 600 11px/1 var(--mono); padding: 3px 5px; border-radius: 5px; border: 1px solid var(--line-2); border-bottom-width: 2px; background: rgba(255,255,255,.04); color: var(--text); }
+.num { font-variant-numeric: tabular-nums; }
+
+#app { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; height: 100vh; height: 100dvh; }
+
+/* ---- top bar ---- */
+header { display: flex; align-items: center; gap: 8px; padding: 10px 16px 8px; min-width: 0; }
+.brand { font-weight: 700; letter-spacing: .02em; margin-right: 6px; display: flex; align-items: center; gap: 8px; }
+.brand::before { content: ""; width: 10px; height: 10px; border-radius: 50%; background: var(--skill); box-shadow: 0 0 12px var(--skill); }
+.spacer { flex: 1; }
+.chip { display: inline-flex; align-items: center; gap: 7px; height: 30px; padding: 0 11px; border-radius: 999px; border: 1px solid var(--line); background: rgba(255,255,255,.03); color: var(--dim); font-size: 12.5px; white-space: nowrap; }
+button.chip:hover { border-color: var(--line-2); color: var(--text); }
+.chip .led { width: 7px; height: 7px; border-radius: 50%; background: var(--faint); }
+.chip.good .led { background: var(--ok); box-shadow: 0 0 8px var(--ok); }
+.chip.warn .led { background: var(--decider); }
+.chip.bad { color: var(--bad); } .chip.bad .led { background: var(--bad); }
+#keysChip.on { color: var(--text); border-color: color-mix(in srgb, var(--skill) 60%, transparent); background: color-mix(in srgb, var(--skill) 14%, transparent); }
+#keysChip.on .led { background: var(--skill); box-shadow: 0 0 8px var(--skill); }
+.chip.danger { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 35%, transparent); }
+.chip.danger:hover { background: color-mix(in srgb, var(--danger) 14%, transparent); color: #fff; }
+
+/* ---- stage: the cameras and what is over them ---- */
+#stage { position: relative; margin: 0 12px; border-radius: 16px; background: #000; overflow: hidden; display: grid; place-items: center; border: 1px solid var(--line); }
+#frame { position: relative; width: 100%; height: 100%; }
+#frame > img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; display: block; }
+#boxes { position: absolute; inset: 0; pointer-events: none; }
+.box { position: absolute; border: 2px solid var(--sam); border-radius: 6px; box-shadow: 0 0 0 1px rgba(0,0,0,.35), 0 0 18px color-mix(in srgb, var(--sam) 40%, transparent); transition: opacity .6s; }
+.box span { position: absolute; left: -2px; top: -22px; font: 600 11px/1 var(--mono); padding: 4px 6px; border-radius: 5px 5px 5px 0; background: var(--sam); color: #04121c; white-space: nowrap; }
+#nofeed { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; color: var(--dim); padding: 24px; }
+#nofeed b { display: block; color: var(--text); font-size: 16px; margin-bottom: 6px; font-weight: 600; }
+
+.ov { position: absolute; z-index: 2; }
+.card { background: var(--panel); -webkit-backdrop-filter: blur(16px) saturate(150%); backdrop-filter: blur(16px) saturate(150%); border: 1px solid var(--line); border-radius: var(--r); box-shadow: 0 8px 30px rgba(0,0,0,.35); }
+
+/* who is acting */
+#actor { top: 14px; left: 14px; max-width: min(460px, calc(100% - 28px)); padding: 10px 13px; --c: var(--idle); }
+#actor .who { display: flex; align-items: center; gap: 8px; font-weight: 600; }
+#actor .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--c); flex: none; }
+#actor.live .dot { box-shadow: 0 0 0 0 var(--c); animation: pulse 1.6s infinite; }
+@keyframes pulse { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--c) 70%, transparent); } 70% { box-shadow: 0 0 0 9px transparent; } 100% { box-shadow: 0 0 0 0 transparent; } }
+#actor .kind { font: 600 10px/1 var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--c); padding: 3px 5px; border-radius: 4px; background: color-mix(in srgb, var(--c) 16%, transparent); }
+#actor .since { margin-left: auto; color: var(--dim); font-weight: 400; font-size: 12px; }
+#actor .what { margin-top: 3px; color: var(--text); }
+#actor .goal { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--line); color: var(--dim); font-size: 12.5px; display: flex; gap: 8px; }
+#actor .goal b { color: var(--text); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.k-llm { --c: var(--llm); } .k-decider { --c: var(--decider); } .k-skill { --c: var(--skill); } .k-sam { --c: var(--sam); } .k-arm { --c: var(--arm); } .k-idle { --c: var(--idle); }
+
+/* the side camera */
+#pip { top: 14px; right: 14px; width: clamp(150px, 22%, 320px); margin: 0; overflow: hidden; padding: 0; cursor: pointer; }
+#pip img { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: cover; background: #000; }
+#pip figcaption { position: absolute; left: 8px; bottom: 6px; font: 600 10px/1 var(--mono); letter-spacing: .08em; text-transform: uppercase; color: #fff; text-shadow: 0 1px 3px #000; }
+
+/* the latest decision */
+#decision { left: 14px; bottom: 62px; width: 310px; padding: 11px 13px 12px; transition: opacity .4s; }
+#decision.stale { opacity: .55; }
+.dhead { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.tag { font: 700 10px/1 var(--mono); letter-spacing: .08em; text-transform: uppercase; padding: 4px 6px; border-radius: 4px; color: #1b1203; background: var(--decider); }
+.dhead .q { font-weight: 600; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dhead .ms { color: var(--dim); font-size: 11.5px; white-space: nowrap; }
+.question { color: var(--text); margin: 2px 0 8px; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.opt { display: grid; grid-template-columns: 96px 1fr 34px; align-items: center; gap: 8px; height: 20px; color: var(--dim); font-size: 12.5px; }
+.opt .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.opt .bar { height: 6px; border-radius: 3px; background: rgba(255,255,255,.07); overflow: hidden; }
+.opt .bar i { display: block; height: 100%; border-radius: 3px; background: color-mix(in srgb, var(--decider) 45%, transparent); transition: width .5s cubic-bezier(.2,.8,.2,1); }
+.opt .p { text-align: right; font-family: var(--mono); font-size: 11.5px; }
+.opt.chosen { color: var(--text); font-weight: 600; }
+.opt.chosen .bar i { background: var(--decider); box-shadow: 0 0 10px color-mix(in srgb, var(--decider) 60%, transparent); }
+.amount { margin-top: 8px; color: var(--decider); font-weight: 600; }
+.yes { display: grid; grid-template-columns: 1fr auto; gap: 10px; align-items: center; }
+.yes .bar { height: 8px; border-radius: 4px; background: rgba(255,255,255,.07); overflow: hidden; }
+.yes .bar i { display: block; height: 100%; background: linear-gradient(90deg, var(--bad), var(--decider) 50%, var(--ok)); transition: width .5s; }
+.yes b { font: 700 13px/1 var(--mono); }
+.saw { display: flex; align-items: center; gap: 8px; margin-top: 10px; color: var(--faint); font-size: 11px; }
+.saw img { width: 72px; height: 40px; object-fit: cover; border-radius: 5px; border: 1px solid var(--line); }
+.derr { color: var(--bad); }
+
+/* the planner's words and what happened */
+#feed { right: 14px; bottom: 62px; width: 360px; max-height: calc(100% - 230px); min-height: 0; display: flex; flex-direction: column; padding: 0; }
+#feed h3 { margin: 0; padding: 10px 13px 6px; font: 700 10px/1 var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--dim); }
+#feedList { overflow-y: auto; padding: 0 13px 10px; display: flex; flex-direction: column; gap: 7px; scrollbar-width: thin; }
+.item { --c: var(--idle); display: grid; grid-template-columns: 12px 1fr; gap: 0 7px; font-size: 12.5px; color: var(--dim); }
+.item::before { content: ""; width: 7px; height: 7px; margin-top: 6px; border-radius: 2px; background: var(--c); grid-row: span 3; }
+.item.k-llm::before { border-radius: 50%; }
+.item .who { font: 600 10px/1.6 var(--mono); letter-spacing: .05em; text-transform: uppercase; color: var(--c); }
+.item .who .mark { margin-left: 6px; }
+.item .text { color: var(--text); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.item .sub { color: var(--dim); font-family: var(--mono); font-size: 11px; margin-top: 2px; }
+.item.bad .text { color: #ffb4b4; }
+.item.latest.k-llm .text { -webkit-line-clamp: 9; font-size: 13.5px; }
+.mark.ok { color: var(--ok); } .mark.bad { color: var(--bad); }
+
+/* the arm's numbers */
+#hud { left: 50%; bottom: 14px; transform: translateX(-50%); display: flex; gap: 2px; padding: 4px; border-radius: 10px; white-space: nowrap; max-width: calc(100% - 28px); overflow: hidden; }
+.g { padding: 4px 9px; display: flex; flex-direction: column; align-items: center; min-width: 58px; }
+.g span { font: 600 9.5px/1.2 var(--mono); letter-spacing: .07em; text-transform: uppercase; color: var(--faint); }
+.g b { font: 600 13px/1.3 var(--mono); }
+.g.hot b { color: var(--skill); }
+.g.off b { color: var(--danger); }
+#moving { position: absolute; left: 50%; bottom: 66px; transform: translateX(-50%); font: 600 12px/1 var(--mono); color: var(--skill); background: var(--panel); padding: 6px 10px; border-radius: 999px; border: 1px solid color-mix(in srgb, var(--skill) 40%, transparent); }
+
+#toast { left: 50%; top: 14px; transform: translateX(-50%); padding: 9px 14px; max-width: min(560px, calc(100% - 40px)); text-align: center; opacity: 0; transition: opacity .25s; pointer-events: none; z-index: 5; }
+#toast.on { opacity: 1; }
+#toast.bad { border-color: color-mix(in srgb, var(--bad) 50%, transparent); }
+
+#legend { inset: 0; display: grid; place-items: center; background: rgba(0,0,0,.45); z-index: 6; }
+#legend .card { padding: 18px 22px; width: min(620px, calc(100% - 32px)); max-height: calc(100% - 32px); overflow: auto; }
+#legend h2 { margin: 0 0 4px; font-size: 15px; }
+#legend h4 { margin: 14px 0 6px; font: 700 10px/1 var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--dim); }
+#legend .grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px 18px; }
+#legend .row { display: flex; align-items: center; gap: 8px; color: var(--dim); }
+#legend .row .keys { display: flex; gap: 3px; min-width: 62px; }
+#legend .row.held { color: var(--skill); }
+#legend .row.held kbd { border-color: var(--skill); color: var(--skill); }
+#legend p { color: var(--dim); margin: 4px 0 0; }
+
+/* ---- the task bar ---- */
+form#cmd { display: flex; align-items: center; gap: 10px; padding: 12px 16px 16px; }
+#mic { --level: 0; position: relative; flex: none; width: 48px; height: 48px; border-radius: 50%; border: 1px solid var(--line-2); background: var(--panel-solid); display: grid; place-items: center; color: var(--text); }
+#mic::after { content: ""; position: absolute; inset: -4px; border-radius: 50%; border: 2px solid var(--bad); opacity: 0; transform: scale(calc(1 + var(--level) * .35)); transition: transform .08s; }
+#mic.listening { background: var(--bad); border-color: var(--bad); color: #fff; }
+#mic.listening::after { opacity: .7; }
+#mic.thinking { color: var(--sam); border-color: var(--sam); }
+#mic.thinking svg { animation: blink 1s infinite; }
+#mic:disabled { opacity: .4; cursor: not-allowed; }
+@keyframes blink { 50% { opacity: .35; } }
+#field { flex: 1; position: relative; min-width: 0; }
+#task { width: 100%; height: 48px; border-radius: 12px; border: 1px solid var(--line-2); background: var(--panel-solid); color: var(--text); font-size: 16px; padding: 0 16px; outline: none; }
+#task:focus { border-color: color-mix(in srgb, var(--skill) 70%, transparent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--skill) 18%, transparent); }
+#task::placeholder { color: var(--faint); }
+#partial { position: absolute; left: 17px; right: 16px; top: 50%; transform: translateY(-50%); color: var(--dim); font-size: 16px; pointer-events: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-style: italic; }
+#partial:empty { display: none; }
+.seg { display: flex; padding: 3px; border-radius: 11px; border: 1px solid var(--line-2); background: var(--panel-solid); height: 48px; }
+.seg button { border: 0; background: transparent; padding: 0 12px; border-radius: 8px; color: var(--dim); font-weight: 600; font-size: 13px; }
+.seg button.on { background: rgba(255,255,255,.09); color: var(--text); }
+.small { width: 150px; height: 48px; border-radius: 12px; border: 1px solid var(--line-2); background: var(--panel-solid); color: var(--text); font-size: 14px; padding: 0 12px; outline: none; }
+.go { height: 48px; padding: 0 20px; border-radius: 12px; border: 0; font-weight: 700; display: flex; align-items: center; gap: 8px; }
+#go { background: var(--skill); color: #03140f; }
+#go:disabled { opacity: .35; cursor: not-allowed; }
+#stop { background: var(--danger); color: #fff; }
+.go kbd { background: rgba(0,0,0,.15); border-color: rgba(0,0,0,.25); color: inherit; }
+[hidden] { display: none !important; }
+
+@media (max-width: 860px) {
+  header { flex-wrap: wrap; }
+  #feed { display: none; }
+  #decision { width: min(280px, calc(100% - 28px)); bottom: 64px; }
+  #pip { width: 34%; }
+  form#cmd { flex-wrap: wrap; }
+  #field { flex-basis: calc(100% - 58px); }
+  .small { flex: 1; }
+  #hud .g.x { display: none; }
+}
+</style>
+</head>
+<body>
+<div id="app">
+  <header>
+    <div class="brand">valet</div>
+    <span id="conn" class="chip"><span class="led"></span><span>connecting…</span></span>
+    <div class="spacer"></div>
+    <button id="keysChip" class="chip" title="Drive the arm from the keyboard (K)"><span class="led"></span><span id="keysText">Keys off</span><kbd>K</kbd></button>
+    <button id="helpBtn" class="chip" title="Keys (?)">Keys help <kbd>?</kbd></button>
+    <button id="limpBtn" class="chip danger" title="Torque off: the arm goes limp and drops whatever it holds; always allowed">Torque off</button>
+  </header>
+
+  <main id="stage">
+    <div id="frame">
+      <img id="wrist" alt="wrist camera">
+      <div id="boxes"></div>
+      <div id="nofeed" hidden></div>
+    </div>
+    <div id="actor" class="ov card k-idle"></div>
+    <figure id="pip" class="ov card" hidden title="Click to swap the cameras"><img id="side" alt="side camera"><figcaption id="pipCap">side</figcaption></figure>
+    <section id="decision" class="ov card" hidden></section>
+    <section id="feed" class="ov card" hidden><h3>What happened</h3><div id="feedList"></div></section>
+    <div id="moving" class="ov" hidden></div>
+    <div id="hud" class="ov card"></div>
+    <div id="toast" class="ov card"></div>
+    <div id="legend" class="ov" hidden></div>
+  </main>
+
+  <form id="cmd" autocomplete="off">
+    <button type="button" id="mic" title="Speak a task (hold V)">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v5"/></svg>
+    </button>
+    <div id="field"><input id="task" placeholder="Tell the arm what to do  ·  / to type, hold V to speak" maxlength="500"><div id="partial"></div></div>
+    <div class="seg" id="mode">
+      <button type="button" data-mode="agent" title="Claude plans, calls skills and checks each step with the decision model (valet agent)">Agent</button>
+      <button type="button" data-mode="do" title="Jev picks every skill and how far it goes (valet do); name the object">Jev</button>
+    </div>
+    <input id="what" class="small" placeholder="object, e.g. white bottle" hidden>
+    <input id="onto" class="small" placeholder="onto (optional)" hidden>
+    <button id="go" class="go" type="submit">Go <kbd>↵</kbd></button>
+    <button id="stop" class="go" type="button" hidden>Stop <kbd>Space</kbd></button>
+  </form>
+</div>
+
+<script>
+const $ = (s) => document.querySelector(s);
+const h = (tag, attrs = {}, ...kids) => {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === "class") el.className = v; else if (k === "style") el.setAttribute("style", v);
+    else if (k.startsWith("on")) el.addEventListener(k.slice(2), v); else if (v != null && v !== false) el.setAttribute(k, v);
+  }
+  for (const kid of kids.flat(Infinity)) if (kid != null && kid !== false) el.append(kid.nodeType ? kid : document.createTextNode(String(kid)));
+  return el;
+};
+const store = { get: (k) => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch {} } };
+const post = (path, body) => fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body ?? {}) });
+const fx = (v, d = 1) => (typeof v === "number" ? v.toFixed(d) : "–");
+const p2 = (p) => (typeof p === "number" ? p.toFixed(2).replace(/^0/, "") : "–");
+const ago = (ms) => (ms < 1500 ? "now" : ms < 60000 ? `${Math.round(ms / 1000)} s` : `${Math.floor(ms / 60000)} min ${Math.round((ms % 60000) / 1000)} s`);
+const clockOf = (ms) => { const s = Math.max(0, Math.round(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
+const KIND_LABEL = { llm: "LLM", decider: "decision", skill: "skill", sam: "SAM 3", arm: "arm", idle: "" };
+
+let now = null;
+let reachable = true;
+
+// ---- toast ----
+let toastTimer = null;
+function toast(text, bad = false, ms = 3500) {
+  const t = $("#toast");
+  t.textContent = text; t.className = `ov card on${bad ? " bad" : ""}`;
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.className = "ov card"; }, ms);
+}
+
+// ---- cameras ----
+// The main view and the corner can swap; each is an MJPEG stream from the app server, closed while the tab is hidden.
+let mainCam = store.get("valet.app.cam") === "side" ? "side" : "wrist";
+const camImgs = { main: $("#wrist"), pip: $("#side") };
+function streamCams() {
+  const hidden = document.hidden;
+  const other = mainCam === "wrist" ? "side" : "wrist";
+  const want = { main: hidden ? "" : `/api/live/${mainCam}.mjpg`, pip: hidden || $("#pip").hidden ? "" : `/api/live/${other}.mjpg` };
+  for (const [slot, src] of Object.entries(want)) {
+    const img = camImgs[slot];
+    if (img.dataset.src === src) continue;
+    img.dataset.src = src;
+    if (src) img.src = `${src}?t=${Date.now()}`; else img.removeAttribute("src");
+  }
+  $("#pipCap").textContent = other;
+}
+for (const img of Object.values(camImgs)) img.addEventListener("error", () => { if (!img.dataset.src) return; delete img.dataset.src; setTimeout(streamCams, 1500); });
+document.addEventListener("visibilitychange", streamCams);
+$("#pip").addEventListener("click", () => { mainCam = mainCam === "wrist" ? "side" : "wrist"; store.set("valet.app.cam", mainCam); streamCams(); });
+
+// The overlays that belong to the picture (SAM's boxes) sit on the picture as drawn, not on the letterbox around it.
+function fit() {
+  const img = camImgs.main, stage = $("#stage"), frame = $("#frame");
+  const ar = img.naturalWidth && img.naturalHeight ? img.naturalWidth / img.naturalHeight : 16 / 9;
+  const W = stage.clientWidth, H = stage.clientHeight;
+  const w = Math.min(W, H * ar), hh = w / ar;
+  frame.style.width = `${w}px`; frame.style.height = `${hh}px`;
+}
+new ResizeObserver(fit).observe($("#stage"));
+
+// ---- what is happening ----
+const actorBox = $("#actor");
+let actorKey = null, actorSince = Date.now(), lastLive = null, taskSeen = null;
+function renderActor() {
+  const run = now?.run, a = now?.actor;
+  const live = Boolean(run?.live);
+  if (a && a.key !== actorKey) { actorKey = a.key; actorSince = Date.now(); }
+  const starting = now?.task?.running && !live;
+  const kind = starting ? "arm" : a?.kind ?? "idle";
+  actorBox.className = `ov card k-${kind}${live || starting ? " live" : ""}`;
+  const who = starting ? "starting" : a ? (a.kind === "idle" ? (live ? "done" : run ? `last run · ${a.who}` : "ready") : a.who) : "ready";
+  const what = starting ? `valet ${now.task.mode === "do" ? "do" : "agent"}: ${now.task.text}`
+    : a ? a.text : now?.armd?.error ? "armd is not answering" : "Type or speak a task below, or press K to drive with the keys.";
+  actorBox.replaceChildren(
+    h("div", { class: "who" }, h("span", { class: "dot" }), h("span", {}, who), KIND_LABEL[kind] && (live || starting) ? h("span", { class: "kind" }, KIND_LABEL[kind]) : null,
+      live ? h("span", { class: "since num" }, ago(Date.now() - actorSince)) : null),
+    h("div", { class: "what" }, what),
+    run && (live || a?.kind === "idle") ? h("div", { class: "goal" }, h("span", { class: "num" }, `#${run.id}`), h("b", {}, run.goal),
+      h("span", { class: "num" }, live ? clockOf(Date.now() - run.startedAt) : run.endedAt ? clockOf(run.endedAt - run.startedAt) : "")) : null);
+}
+
+let decisionSig = null;
+function renderDecision() {
+  const d = now?.decision, box = $("#decision");
+  box.hidden = !d;
+  if (!d) { decisionSig = null; return; }
+  box.classList.toggle("stale", !now.run?.live || Date.now() - d.t > 15000);
+  const msLine = box.querySelector(".ms");
+  const msText = `${d.ms} ms · ${ago(Date.now() - d.t)}`;
+  if (decisionSig === d.key) { if (msLine) msLine.textContent = msText; return; }
+  decisionSig = d.key;
+  const q = d.questions[0];
+  const head = h("div", { class: "dhead" }, h("span", { class: "tag" }, d.decider), h("span", { class: "q" }, d.role === "step" ? "picks the next skill" : q?.kind === "bool" ? "checks" : "chooses"), h("span", { class: "ms num" }, msText));
+  const body = [];
+  if (d.error) body.push(h("div", { class: "derr" }, d.error));
+  for (const qq of d.questions.slice(0, 2)) {
+    if (d.role !== "step") body.push(h("div", { class: "question" }, qq.text));
+    if (qq.kind === "choice" && qq.options) {
+      for (const o of qq.options) body.push(h("div", { class: `opt${o.name === qq.chosen ? " chosen" : ""}` }, h("span", { class: "name" }, o.name), h("span", { class: "bar" }, h("i", { style: `width:0%` })), h("span", { class: "p" }, p2(o.p))));
+    } else if (qq.kind === "bool") {
+      body.push(h("div", { class: "yes" }, h("span", { class: "bar" }, h("i", { style: "width:0%" })), h("b", {}, `yes ${p2(qq.p)}`)));
+    } else if (qq.p != null) body.push(h("div", { class: "yes" }, h("span", { class: "bar" }, h("i", { style: "width:0%" })), h("b", {}, `score ${p2(qq.p)}`)));
+  }
+  if (d.step) body.push(h("div", { class: "amount" }, `→ ${d.step}`));
+  if (d.frame) body.push(h("div", { class: "saw" }, h("img", { src: `/frames/${d.frame}.jpg`, alt: "" }), "the picture it was shown"));
+  box.replaceChildren(head, ...body);
+  // Bars grow from zero, so a new decision reads as one.
+  requestAnimationFrame(() => {
+    const ps = d.questions.slice(0, 2).flatMap((qq) => (qq.kind === "choice" && qq.options ? qq.options.map((o) => o.p) : [qq.p ?? 0]));
+    box.querySelectorAll(".bar i").forEach((el, i) => { el.style.width = `${Math.round((ps[i] ?? 0) * 100)}%`; });
+  });
+}
+
+let feedSig = null;
+function renderFeed() {
+  const items = now?.feed ?? [], box = $("#feed");
+  box.hidden = !items.length;
+  const sig = items.map((f) => f.key).join(",");
+  if (sig === feedSig) return;
+  feedSig = sig;
+  const lastLlm = [...items].reverse().find((f) => f.kind === "llm");
+  const list = $("#feedList");
+  list.replaceChildren(...items.map((f) => h("div", { class: `item k-${f.kind}${f.ok === false ? " bad" : ""}${f === lastLlm ? " latest" : ""}` },
+    h("span", { class: "who" }, f.who, f.ok === true ? h("span", { class: "mark ok" }, "✓") : f.ok === false ? h("span", { class: "mark bad" }, "✗") : null),
+    h("span", { class: "text" }, f.text), f.sub ? h("span", { class: "sub" }, f.sub) : null)));
+  list.scrollTop = list.scrollHeight;
+}
+
+let samSig = null, samSeen = 0;
+function renderSam() {
+  const s = now?.sam, boxes = $("#boxes");
+  const show = s && now.run?.live && mainCam === "wrist";
+  if (!show) { boxes.replaceChildren(); samSig = null; return; }
+  if (s.key !== samSig) {
+    samSig = s.key; samSeen = Date.now();
+    boxes.replaceChildren(...s.found.map((f) => h("div", { class: "box", style: `left:${f.box.left * 100}%;top:${f.box.top * 100}%;width:${(f.box.right - f.box.left) * 100}%;height:${(f.box.bottom - f.box.top) * 100}%` },
+      h("span", {}, `${f.n != null ? `${f.n} · ` : ""}${f.prompt} ${p2(f.score)}`))));
+  }
+  // The arm keeps moving after SAM looks, so the boxes fade out over a few seconds.
+  const age = Date.now() - samSeen;
+  boxes.style.opacity = age < 4000 ? "1" : age < 7000 ? String(1 - (age - 4000) / 3000) : "0";
+}
+
+function renderHud() {
+  const s = now?.armd?.state, hud = $("#hud");
+  if (!s) { hud.replaceChildren(h("div", { class: "g" }, h("span", {}, "armd"), h("b", {}, now?.armd?.error ? "not answering" : "…"))); return; }
+  const g = (label, value, cls = "") => h("div", { class: `g ${cls}` }, h("span", {}, label), h("b", { class: "num" }, value));
+  hud.replaceChildren(...[
+    g("pan", `${fx(s.pan_deg)}°`), g("reach", `${fx(s.reach_m * 100)} cm`), g("height", `${fx(s.height_m * 100)} cm`),
+    g("pitch", `${fx(s.pitch_deg, 0)}°`, "x"), g("roll", `${fx(s.roll_deg, 0)}°`, "x"),
+    g("jaws", `${fx(s.gripper_pct, 0)}%`), g("grip", s.grip, s.grip === "holding" ? "hot" : ""),
+    g("torque", s.torque ? "on" : "off", s.torque ? "" : "off"),
+    keysOn ? g("speed", `${speed} cm/s`, "hot") : null].filter(Boolean));
+}
+
+function renderConn() {
+  const c = $("#conn"), a = now?.armd;
+  if (!reachable) { c.className = "chip bad"; c.lastChild.textContent = "app server not answering"; return; }
+  if (!a) return;
+  if (a.error) { c.className = "chip bad"; c.lastChild.textContent = `armd not answering`; c.title = `${a.url}: ${a.error}`; return; }
+  const s = a.state;
+  c.className = `chip ${s.allow_motion ? "good" : "warn"}`;
+  c.lastChild.textContent = `${s.kind === "so101" ? "SO-101" : s.kind}${s.allow_motion ? "" : " · motion off"}`;
+  c.title = `armd ${a.url}${s.allow_motion ? "" : ": allow_motion = false, so it will not move"}`;
+}
+
+/** cams[cam] is null while that camera gives frames, else why it does not; absent until the server has looked. */
+function renderNoFeed() {
+  const cams = now?.armd?.cams ?? {}, box = $("#nofeed");
+  // The side camera was the main view, and it is gone: back to the wrist.
+  if (mainCam === "side" && typeof cams.side === "string" && cams.wrist === null) { mainCam = "wrist"; streamCams(); }
+  const why = now?.armd?.error ? `armd at ${now.armd.url} is not answering: ${now.armd.error}` : cams[mainCam];
+  box.hidden = !why;
+  if (why) box.replaceChildren(h("div", {}, h("b", {}, `No ${mainCam} picture`), why));
+  const pipOk = cams[mainCam === "wrist" ? "side" : "wrist"] === null;
+  if ($("#pip").hidden === pipOk) { $("#pip").hidden = !pipOk; streamCams(); }
+}
+
+function renderBar() {
+  const live = now?.run?.live, starting = now?.task?.running && !live;
+  $("#go").disabled = Boolean(live || starting);
+  $("#stop").hidden = !(live || starting);
+  $("#go").hidden = Boolean(live || starting);
+  const v = now?.voice;
+  const m = $("#mic");
+  if (mic.state === "off") {
+    m.disabled = Boolean(v && v.error && !v.loading);
+    m.title = v?.error ? `Voice is off: ${v.error}` : v?.loading ? "Whistle is loading…" : "Speak a task (hold V, or click to start and stop)";
+  }
+}
+
+/** Says when a run ends, or when a task could not start (not for what had happened before the page opened). */
+let firstLook = true;
+function notice() {
+  const run = now?.run;
+  if (firstLook && now) { firstLook = false; taskSeen = now.task?.startedAt ?? null; }
+  if (run?.live) lastLive = run.id;
+  else if (lastLive !== null && run?.id === lastLive) {
+    toast(`Run #${run.id} ${run.status}${run.summary ? `: ${run.summary}` : ""}`, run.status === "failed", 8000);
+    lastLive = null;
+  }
+  const t = now?.task;
+  if (t && t.exit && t.error && taskSeen !== t.startedAt) { taskSeen = t.startedAt; toast(t.error, true, 9000); }
+}
+
+function render() {
+  renderConn(); renderActor(); renderDecision(); renderFeed(); renderSam(); renderHud(); renderNoFeed(); renderBar(); notice(); fit();
+}
+
+async function poll() {
+  try {
+    const r = await fetch("/api/now");
+    now = await r.json(); reachable = true;
+  } catch { reachable = false; }
+  render();
+  setTimeout(poll, document.hidden ? 2000 : 400);
+}
+
+// ---- tasks ----
+let mode = store.get("valet.app.mode") === "do" ? "do" : "agent";
+function setMode(m) {
+  mode = m; store.set("valet.app.mode", m);
+  for (const b of document.querySelectorAll("#mode button")) b.classList.toggle("on", b.dataset.mode === m);
+  $("#what").hidden = $("#onto").hidden = m !== "do";
+}
+for (const b of document.querySelectorAll("#mode button")) b.addEventListener("click", () => setMode(b.dataset.mode));
+setMode(mode);
+
+$("#cmd").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const text = $("#task").value.trim();
+  if (!text) { $("#task").focus(); return; }
+  if (mode === "do" && !$("#what").value.trim()) { toast("Jev needs the object: name it in the object box", true); $("#what").focus(); return; }
+  const r = await post("/api/task", { text, mode, what: $("#what").value, to: $("#onto").value }).catch(() => null);
+  const d = r ? await r.json().catch(() => ({})) : { error: "the app server is not answering" };
+  if (!r?.ok) { toast(d.error ?? `HTTP ${r?.status}`, true); return; }
+  $("#task").value = ""; $("#task").blur();
+  toast(`Starting: ${text}`);
+});
+async function stopRun() {
+  const r = await post("/api/stop").catch(() => null);
+  const d = r ? await r.json().catch(() => ({})) : {};
+  toast(r?.ok ? "Stopping at the next arm call; the arm holds where it is" : d.error ?? "could not stop", !r?.ok);
+}
+$("#stop").addEventListener("click", stopRun);
+
+// ---- the arm by hand ----
+// As in the debug UI: every held direction adds up to one velocity, sent on each change and every 100 ms while anything
+// is held; armd eases between velocities and stops on its own if the updates stop.
+const DIRS = {
+  left: ["side", -1], right: ["side", 1], out: ["reach", 1], in: ["reach", -1], up: ["height", 1], down: ["height", -1],
+  "tilt up": ["pitch", -1], "tilt down": ["pitch", 1], "roll left": ["roll", -1], "roll right": ["roll", 1],
+  "pan left": ["shoulder_pan", -1], "pan right": ["shoulder_pan", 1], "shoulder up": ["shoulder_lift", -1], "shoulder down": ["shoulder_lift", 1],
+  "elbow up": ["elbow_flex", -1], "elbow down": ["elbow_flex", 1], "wrist up": ["wrist_flex", -1], "wrist down": ["wrist_flex", 1],
+  "wrist roll left": ["wrist_roll", -1], "wrist roll right": ["wrist_roll", 1],
+};
+const TIP_AXES = new Set(["side", "reach", "height"]);
+const TURN_PER_CM = 4;
+const SPEEDS = [2, 5, 10, 15, 20];
+let speed = SPEEDS.includes(Number(store.get("valet.jogspeed"))) ? Number(store.get("valet.jogspeed")) : 5;
+const JOG_KEYS = {
+  ArrowLeft: "left", ArrowRight: "right", ArrowUp: "out", ArrowDown: "in", w: "up", s: "down",
+  q: "tilt up", e: "tilt down", z: "roll left", x: "roll right",
+  1: "pan left", 2: "pan right", 3: "shoulder up", 4: "shoulder down", 5: "elbow up", 6: "elbow down", 7: "wrist up", 8: "wrist down", 9: "wrist roll left", 0: "wrist roll right",
+};
+const ONCE_KEYS = { o: [{ do: "open" }, "open the jaws"], c: [{ do: "close" }, "close the jaws"], h: [{ do: "hold" }, "torque on"], p: [{ do: "park" }, "park"] };
+const held = new Set();
+let teleTimer = null, keysOn = false;
+
+function teleSend() {
+  const v = { side: 0, reach: 0, height: 0 };
+  for (const d of held) { const [axis, sign] = DIRS[d]; v[axis] = (v[axis] ?? 0) + sign * speed * (TIP_AXES.has(axis) ? 1 : TURN_PER_CM); }
+  post("/api/teleop", v).then(async (r) => {
+    if (r.ok) return;
+    const d = await r.json().catch(() => ({}));
+    releaseAll(true);
+    toast(d.error ?? `HTTP ${r.status}`, true);
+  }).catch(() => {});
+  showMoving();
+}
+function showMoving() {
+  const m = $("#moving");
+  m.hidden = !held.size;
+  m.textContent = `moving ${[...held].join(" + ")} · ${speed} cm/s`;
+  for (const row of document.querySelectorAll("#legend .row[data-dir]")) row.classList.toggle("held", row.dataset.dir.split("|").some((d) => held.has(d)));
+}
+function press(dir) {
+  if (held.has(dir)) return;
+  if (now?.run?.live) { toast(`Run #${now.run.id} is driving the arm: stop it first (Space)`, true); return; }
+  held.add(dir); teleSend();
+  teleTimer ??= setInterval(teleSend, 100);
+}
+function release(dir) {
+  if (!held.delete(dir)) return;
+  teleSend();
+  if (!held.size) { clearInterval(teleTimer); teleTimer = null; }
+}
+function releaseAll(quiet = false) {
+  if (!held.size) return;
+  held.clear(); clearInterval(teleTimer); teleTimer = null;
+  if (!quiet) teleSend(); else showMoving();
+}
+window.addEventListener("blur", () => releaseAll());
+document.addEventListener("visibilitychange", () => { if (document.hidden) releaseAll(); });
+
+async function armDo(cmd, label) {
+  toast(`${label}…`);
+  try {
+    const r = await post("/api/arm", cmd), d = await r.json();
+    toast(r.ok ? `${label}: done` : `${label}: ${d.error}`, !r.ok);
+  } catch (e) { toast(`${label}: ${e.message}`, true); }
+}
+function setKeys(on) {
+  keysOn = on;
+  if (!on) releaseAll();
+  $("#keysChip").classList.toggle("on", on);
+  $("#keysText").textContent = on ? "Keys on" : "Keys off";
+  renderHud();
+}
+function setSpeed(v) { speed = v; store.set("valet.jogspeed", String(v)); if (held.size) teleSend(); renderHud(); toast(`speed ${v} cm/s`); }
+$("#keysChip").addEventListener("click", () => setKeys(!keysOn));
+$("#limpBtn").addEventListener("click", () => armDo({ do: "relax" }, "torque off"));
+
+// ---- the keys legend ----
+const LEGEND = [
+  ["Drive (K turns the keys on; hold, several at once)", [
+    [["←", "→"], "left / right", "left|right"], [["↑", "↓"], "out / in", "out|in"], [["W", "S"], "up / down", "up|down"], [["Q", "E"], "tilt up / down", "tilt up|tilt down"],
+    [["Z", "X"], "roll the jaws", "roll left|roll right"], [["[", "]"], "slower / faster"],
+    [["O", "C"], "open / close jaws"], [["H"], "torque on (hold)"], [["P"], "park"],
+  ]],
+  ["Joints", [
+    [["1", "2"], "base pan", "pan left|pan right"], [["3", "4"], "shoulder", "shoulder up|shoulder down"], [["5", "6"], "elbow", "elbow up|elbow down"],
+    [["7", "8"], "wrist", "wrist up|wrist down"], [["9", "0"], "wrist roll", "wrist roll left|wrist roll right"],
+  ]],
+  ["Task", [[["/"], "type a task"], [["V"], "hold to speak"], [["↵"], "run it"], [["Space"], "stop the run"], [["Esc"], "keys off"], [["?"], "this help"]]],
+];
+$("#legend").append(h("div", { class: "card" },
+  h("h2", {}, "Keys"),
+  h("p", {}, "Moving keys work only while the keys are on and no run is driving the arm. Torque off has no key: a limp arm drops what it holds."),
+  LEGEND.map(([title, rows]) => [h("h4", {}, title), h("div", { class: "grid" }, rows.map(([keys, what, dir]) =>
+    h("div", { class: "row", ...(dir ? { "data-dir": dir } : {}) }, h("span", { class: "keys" }, keys.map((k) => h("kbd", {}, k))), what)))])));
+$("#legend").addEventListener("click", (e) => { if (e.target === $("#legend")) $("#legend").hidden = true; });
+$("#helpBtn").addEventListener("click", () => { $("#legend").hidden = !$("#legend").hidden; });
+
+// ---- voice: Whistle on the app server ----
+// The microphone's samples go to the server as 16 kHz float32; while you speak it transcribes what it has so far, about
+// once a second, and the words show in the task box. The final words wait there for Enter.
+const WORKLET = `class Tap extends AudioWorkletProcessor {
+  constructor() { super(); this.buf = new Float32Array(4096); this.n = 0; }
+  process(inputs) {
+    const ch = inputs[0] && inputs[0][0];
+    if (ch) { if (this.n + ch.length > this.buf.length) { this.port.postMessage(this.buf.slice(0, this.n)); this.n = 0; } this.buf.set(ch, this.n); this.n += ch.length; }
+    return true;
+  }
+}
+registerProcessor("tap", Tap);`;
+const MAX_SPEECH_MS = 30000;
+const mic = { state: "off", want: false, ctx: null, stream: null, node: null, chunks: [], rate: 48000, timer: null, busy: false, started: 0, seq: 0 };
+
+function micShow() {
+  const m = $("#mic");
+  m.className = mic.state === "off" ? "" : mic.state;
+  if (mic.state === "off") m.style.setProperty("--level", "0");
+}
+async function listen() {
+  if (mic.state !== "off") return;
+  mic.want = true;
+  if (now?.voice?.error && !now.voice.loading) { toast(`Voice is off: ${now.voice.error}`, true); return; }
+  try {
+    mic.stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+    mic.ctx = new AudioContext();
+    await mic.ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([WORKLET], { type: "application/javascript" })));
+    mic.node = new AudioWorkletNode(mic.ctx, "tap");
+    mic.node.port.onmessage = (e) => {
+      mic.chunks.push(e.data);
+      let sum = 0; for (const x of e.data) sum += x * x;
+      $("#mic").style.setProperty("--level", Math.min(1, Math.sqrt(sum / e.data.length) * 8).toFixed(2));
+    };
+    mic.ctx.createMediaStreamSource(mic.stream).connect(mic.node);
+    mic.node.connect(mic.ctx.destination);
+  } catch (e) {
+    teardown();
+    toast(`Microphone: ${e.message}`, true);
+    return;
+  }
+  mic.rate = mic.ctx.sampleRate; mic.chunks = []; mic.state = "listening"; mic.started = Date.now(); mic.seq++;
+  micShow();
+  $("#partial").textContent = "listening…"; $("#task").value = "";
+  mic.timer = setInterval(() => { if (Date.now() - mic.started > MAX_SPEECH_MS) finish(); else partial(); }, 900);
+  // Let go of V before the microphone opened: stop now.
+  if (!mic.want) finish();
+}
+function teardown() {
+  clearInterval(mic.timer); mic.timer = null;
+  mic.stream?.getTracks().forEach((t) => t.stop());
+  mic.ctx?.close().catch(() => {});
+  mic.stream = mic.ctx = mic.node = null;
+}
+async function samples16k() {
+  const n = mic.chunks.reduce((a, c) => a + c.length, 0);
+  const all = new Float32Array(n);
+  let at = 0; for (const c of mic.chunks) { all.set(c, at); at += c.length; }
+  if (mic.rate === 16000 || !n) return all;
+  const off = new OfflineAudioContext(1, Math.ceil((n * 16000) / mic.rate), 16000);
+  const buf = off.createBuffer(1, n, mic.rate); buf.copyToChannel(all, 0);
+  const src = off.createBufferSource(); src.buffer = buf; src.connect(off.destination); src.start();
+  return (await off.startRendering()).getChannelData(0);
+}
+const b64 = (f32) => new Promise((resolve) => { const r = new FileReader(); r.onload = () => resolve(String(r.result).split(",")[1] ?? ""); r.readAsDataURL(new Blob([f32.buffer])); });
+async function transcribe() {
+  const pcm = await samples16k();
+  if (pcm.length < 16000 * 0.3) return { text: "" };
+  const r = await post("/api/voice", { pcm: await b64(pcm) });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.error ?? `HTTP ${r.status}`);
+  return d;
+}
+async function partial() {
+  if (mic.busy || mic.state !== "listening") return;
+  mic.busy = true;
+  const seq = mic.seq;
+  try { const d = await transcribe(); if (mic.state === "listening" && seq === mic.seq && d.text) $("#partial").textContent = d.text; } catch {}
+  mic.busy = false;
+}
+async function finish() {
+  mic.want = false;
+  if (mic.state !== "listening") return;
+  mic.state = "thinking"; micShow();
+  teardown();
+  try {
+    const d = await transcribe();
+    $("#partial").textContent = "";
+    if (d.text) {
+      $("#task").value = d.text; $("#task").focus();
+      toast(`Heard in ${d.ms} ms. Enter runs it; edit first if it is wrong.`);
+    } else toast("Didn't catch that.", true);
+  } catch (e) {
+    $("#partial").textContent = "";
+    toast(`Voice: ${e.message}`, true);
+  }
+  mic.state = "off"; micShow(); renderBar();
+}
+$("#mic").addEventListener("click", () => (mic.state === "listening" ? finish() : mic.state === "off" ? listen() : null));
+
+// ---- keys ----
+const keyOf = (e) => (e.key.length === 1 ? e.key.toLowerCase() : e.key);
+const typing = (e) => e.target.closest?.("input, textarea, select, [contenteditable]");
+document.addEventListener("keydown", (e) => {
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (typing(e)) { if (e.key === "Escape") e.target.blur(); return; }
+  const k = keyOf(e);
+  if (k === "?") { e.preventDefault(); $("#legend").hidden = !$("#legend").hidden; return; }
+  if (k === "Escape") { e.preventDefault(); setKeys(false); $("#legend").hidden = true; return; }
+  if (k === "k") { e.preventDefault(); if (!e.repeat) setKeys(!keysOn); return; }
+  if (k === "/" || k === "Enter") { e.preventDefault(); $("#task").focus(); return; }
+  if (k === " ") { e.preventDefault(); if (!e.repeat && (now?.run?.live || now?.task?.running)) stopRun(); return; }
+  if (k === "v") { e.preventDefault(); if (!e.repeat) listen(); return; }
+  if (k === "[" || k === "]") {
+    e.preventDefault();
+    if (!e.repeat) setSpeed(SPEEDS[Math.max(0, Math.min(SPEEDS.length - 1, SPEEDS.indexOf(speed) + (k === "]" ? 1 : -1)))]);
+    return;
+  }
+  const jog = JOG_KEYS[k], once = ONCE_KEYS[k];
+  if (!jog && !once) return;
+  e.preventDefault();
+  if (e.repeat) return;
+  if (!keysOn) { toast("The keys are off: press K to drive the arm from the keyboard"); return; }
+  if (jog) press(jog);
+  else if (now?.run?.live) toast(`Run #${now.run.id} is driving the arm: stop it first (Space)`, true);
+  else armDo(...once);
+});
+document.addEventListener("keyup", (e) => {
+  const k = keyOf(e);
+  if (k === "v") finish();
+  const dir = JOG_KEYS[k];
+  if (dir) release(dir);
+});
+
+streamCams();
+poll();
+fetch("/api/voice").catch(() => {});
+setInterval(() => { renderActor(); renderSam(); }, 1000);
+</script>
+</body>
+</html>

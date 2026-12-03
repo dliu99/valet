@@ -25,6 +25,8 @@ const HELP = `valet: Jev picks every step of the SO-101 from code skills, Claude
                             a vision-language model drives the arm directly: it sees the wrist picture after every
                             action and acts through general tools (move, tilt, roll, grip, locate); default
                             anthropic/claude-opus-5-5
+  valet app                 the app: the live cameras with keyboard control, what the decision model and the planner
+                            are doing over the picture, and a task typed or spoken (Whistle; \`cd voice && uv sync\`)
   valet ui                  the debug UI: every run in runs/valet.sqlite, the live arm, and buttons for torque, the
                             jaws, small moves, stopping a run and recording moves made by hand
 
@@ -35,7 +37,7 @@ const HELP = `valet: Jev picks every step of the SO-101 from code skills, Claude
   --armd <url>              armd's URL (default from [armd], http://127.0.0.1:8750)
   --config <file>           valet.toml (default: ./valet.toml if present)
   --runs <dir>              where runs are kept (default runs)
-  --port <n>                the debug UI's port (default 8760)
+  --port <n>                the app's and debug UI's port (default 8760)
   --ui                      with do: serve the debug UI while the run goes
 
 Keys (TYPESAFE_API_KEY for jev, GEMINI_API_KEY for gemini and google/..., ANTHROPIC_API_KEY) come from .env here, else from the main checkout's .env.
@@ -63,7 +65,7 @@ async function main(): Promise<number> {
 		},
 	});
 	const [cmd, arg] = positionals;
-	if (values.help || !cmd || !["do", "skill", "ui", "agent"].includes(cmd)) {
+	if (values.help || !cmd || !["do", "skill", "ui", "app", "agent"].includes(cmd)) {
 		process.stdout.write(HELP);
 		return cmd && !values.help ? 2 : 0;
 	}
@@ -78,10 +80,11 @@ async function main(): Promise<number> {
 	if (values.chat) config.decider.chat = values.chat;
 	if (values.armd) config.armdUrl = values.armd;
 
-	if (cmd === "ui") {
+	if (cmd === "ui" || cmd === "app") {
 		const store = await openStore(config.runsDir, { readOnly: true });
 		await serveUI({ store, config, chat: chatModels(config), port: config.uiPort });
-		console.log(`debug UI on http://127.0.0.1:${config.uiPort} (runs read-only; the console's buttons drive armd)`);
+		const base = `http://127.0.0.1:${config.uiPort}`;
+		console.log(cmd === "app" ? `app on ${base}/app (debug UI on ${base})` : `debug UI on ${base} (runs read-only; the console's buttons drive armd); the app is ${base}/app`);
 		return new Promise(() => {});
 	}
 

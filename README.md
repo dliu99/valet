@@ -69,6 +69,16 @@ arm directly: after every action it sees the wrist picture and the arm's state, 
 tools (move or move_to the jaw tips, tilt, roll, grip, locate things with SAM 3). No skill menu: it plans, looks and
 corrects. Runs record into the same store, so `valet ui` shows them.
 
+`valet app` serves the person's page at `http://127.0.0.1:8760/app` (the same server as `valet ui`). The live wrist
+camera fills it (the side camera in the corner; click to swap), and over the picture: who is acting in the running run
+(the planner thinking, the decision model choosing, a skill moving, SAM 3 outlining), the decision model's latest
+answer with its probabilities and the picture it was shown, the planner's words and tool calls, SAM 3's boxes, and the
+arm's numbers. Type a task, or hold V to speak it, and press Enter: it runs as `valet agent` (Agent) or `valet do`
+(Jev, with the object named) in a child process. K turns the keys on (arrows, W/S, Q/E, Z/X, digits for joints, O/C
+the jaws, P park; `?` lists them), Space stops the run. Speech is turned into text on this Mac by
+[Whistle](https://huggingface.co/Cactus-Compute/whistle) (17 MB, about 30 ms a sentence); its venv is apart, like
+`opt/`'s: `cd voice && uv sync` once. cactus-compute's usage counts are turned off (`CACTUS_TELEMETRY=0`).
+
 `valet ui` shows every step: the frame, the decider's answers, the skill and its result, and the exact wire
 request and response; any decision can be re-asked with edited state or questions, or on another decider. Its console
 stays at the top whatever run is shown: the live wrist camera and arm, who is acting in the running run (the decider

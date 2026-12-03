@@ -27,6 +27,8 @@ export interface Config {
 	localBaseUrl: string;
 	uiPort: number;
 	runsDir: string;
+	/** The valet.toml it was read from, if any. */
+	file?: string;
 }
 
 export const DEFAULTS: Config = {
@@ -66,6 +68,7 @@ export function loadConfig(path?: string): Config {
 		localBaseUrl: t.local?.base_url ?? d.localBaseUrl,
 		uiPort: t.ui?.port ?? d.uiPort,
 		runsDir: d.runsDir,
+		...(file ? { file } : {}),
 	};
 }
 

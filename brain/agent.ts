@@ -5,6 +5,7 @@ import { runSkill } from "./director.ts";
 import { factsOf, SKILLS, type Scratch } from "./skills.ts";
 import type { ChatModels } from "./models.ts";
 import { makeRobot, type ProgramDeps } from "./program.ts";
+import type { Json } from "./decision.ts";
 import type { Recorder } from "./record.ts";
 import { WRIST_CONVENTION } from "./words.ts";
 
@@ -222,6 +223,7 @@ export async function runAgent(o: AgentOptions): Promise<AgentReport> {
 		const thought = reply.content.filter((c): c is TextContent => c.type === "text").map((c) => c.text).join(" ").trim();
 		const calls = reply.content.filter((c): c is ToolCall => c.type === "toolCall");
 		const thinkMs = Math.round(performance.now() - t0);
+		await o.recorder.turn({ task: "agent", turn, model: o.model, t: Date.now(), thought, calls: calls.map((c) => ({ name: c.name, arguments: (c.arguments ?? {}) as Json })), ms: thinkMs });
 		if (!calls.length) {
 			messages.push({ role: "user", content: [text("Use the tools to act, and call done when finished.")], timestamp: Date.now() });
 			continue;

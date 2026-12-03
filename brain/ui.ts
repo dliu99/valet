@@ -2,6 +2,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFil
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import { join } from "node:path";
 import type { ConversationId } from "@earendil-works/pi-durable";
+import { alive, appRoutes, liveRun } from "./app.ts";
 import { armClient, type ArmClient, type ArmState, type Motion } from "./arm.ts";
 import { DECIDER_KINDS, type Config, type DeciderKind } from "./config.ts";
 import type { ChatModels } from "./models.ts";
@@ -31,6 +32,7 @@ export async function serveUI(opts: UIOptions): Promise<Server> {
 	const live = liveArm(config.armdUrl);
 	const teach = teacher(live.arm, join(store.runsDir, "teach"));
 	const library = skillLibrary();
+	const app = appRoutes({ store, config });
 	const deciders = new Map<DeciderKind, Promise<DecisionModel>>();
 	const decider = (kind: DeciderKind) => {
 		if (!deciders.has(kind)) deciders.set(kind, makeDecider(kind, { config, chat: opts.chat }));
@@ -40,6 +42,7 @@ export async function serveUI(opts: UIOptions): Promise<Server> {
 	const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
 	const server = createServer(async (req, res) => {
 		const send = (status: number, body: unknown, type = "application/json", cache = "no-store") => {
+			if (res.headersSent) return void res.end();
 			res.writeHead(status, { "Content-Type": type, "Cache-Control": cache });
 			res.end(type === "application/json" ? JSON.stringify(body) : (body as Buffer));
 		};
@@ -49,6 +52,7 @@ export async function serveUI(opts: UIOptions): Promise<Server> {
 			if (req.method === "POST" && !(req.headers["content-type"] ?? "").startsWith("application/json")) return send(415, { error: "POST bodies are application/json" });
 			const url = new URL(req.url ?? "/", "http://localhost");
 			const parts = url.pathname.split("/").filter(Boolean);
+			if (await app(req, res, url, send, () => readBody(req))) return;
 			if (req.method === "GET" && url.pathname === "/") return send(200, readFileSync(PAGE), "text/html; charset=utf-8");
 			if (req.method === "GET" && parts[0] === "frames" && /^[0-9a-f]{64}\.jpg$/.test(parts[1] ?? "")) {
 				const file = join(store.framesDir, parts[1]!);
@@ -148,20 +152,8 @@ async function command(arm: ArmClient, c: ArmCommand): Promise<{ state: ArmState
 	throw new Error(`unknown arm command ${JSON.stringify(c)}`);
 }
 
-const alive = (pid: number | null | undefined): boolean => {
-	if (!pid) return false;
-	try {
-		process.kill(pid, 0);
-		return true;
-	} catch {
-		return false;
-	}
-};
-
 /** The run whose process is still driving the arm, if any (a run left "running" by a killed process does not count). */
-async function runningRun(store: Store) {
-	return (await listRuns(store)).runs.find((r) => r.status === "running" && alive(r.pid)) ?? null;
-}
+const runningRun = liveRun;
 
 const TEACH_STATE_MS = 200;
 const TEACH_FRAME_MS = 1000;

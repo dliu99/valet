@@ -13,7 +13,6 @@ os.environ.setdefault("MUJOCO_GL", "cgl" if os.uname().sysname == "Darwin" else 
 
 import mujoco
 
-from .kinematics import SPOON_M
 
 ROOT = Path(__file__).resolve().parents[3]
 ARM_XML = ROOT / "sim" / "model" / "so101.xml"
@@ -24,7 +23,7 @@ CAMERA_PARTS = ("wrist_camera_lens", "wrist_camera_pcb")
 BOXES = 3
 FOODS = ("bread", "ham")
 TEXTURES = ROOT / "runs" / "sim-textures"
-# Spoons taped to the jaws (SceneSpec.spoons): a flat bowl on each, reaching SPOON_M past the jaw's tip.
+# Spoons taped to the jaws (SceneSpec.spoon_m past the fixed jaw's tip): a flat plate on each.
 SPOON_HALF_WIDTH_M = 0.012
 SPOON_OVERLAP_M = 0.01
 SPOON_RGBA = (0.78, 0.78, 0.8, 1.0)
@@ -80,7 +79,8 @@ class SceneSpec:
     target_size_m: float = 0.07
     look: Look = field(default_factory=Look)
     table_z: float = 0.0
-    spoons: bool = False
+    # Spoons taped to the jaws reach this far past the fixed jaw's tip; 0: none.
+    spoon_m: float = 0.0
 
 
 def build(scene: SceneSpec = SceneSpec()) -> mujoco.MjModel:
@@ -135,8 +135,8 @@ def build(scene: SceneSpec = SceneSpec()) -> mujoco.MjModel:
         body.add_geom(name=box_name(i), type=mujoco.mjtGeom.mjGEOM_BOX, size=[b.w / 2, b.d / 2, b.h / 2], mass=b.mass_kg,
                       rgba=list(b.rgba), friction=[b.friction, 0.01, 0.001], condim=4, solref=[0.01, 1], **({"material": b.food} if b.food else {}))
 
-    if scene.spoons:
-        _add_spoons(spec)
+    if scene.spoon_m > 0:
+        _add_spoons(spec, scene.spoon_m)
 
     world.add_camera(name=SIDE_CAMERA, pos=[0.28, -0.55, tz + 0.18], xyaxes=[1, 0, 0, 0, 0.3, 1], fovy=55)
     model = spec.compile()
@@ -144,11 +144,11 @@ def build(scene: SceneSpec = SceneSpec()) -> mujoco.MjModel:
     return model
 
 
-def _add_spoons(spec: mujoco.MjSpec) -> None:
-    """A thin plate on each jaw, in line with it, from SPOON_OVERLAP_M back from its tip to SPOON_M past it. The fixed
+def _add_spoons(spec: mujoco.MjSpec, spoon_m: float) -> None:
+    """A thin plate on each jaw, in line with it, from SPOON_OVERLAP_M back from its tip to `spoon_m` past it. The fixed
     jaw (body `gripper`) runs along its -z, the moving jaw along its -y; both close along their x."""
     like = spec.geom("fixed_jaw_box4")
-    half_len = (SPOON_M + SPOON_OVERLAP_M) / 2
+    half_len = (spoon_m + SPOON_OVERLAP_M) / 2
 
     def plate(body: str, name: str, pos: list[float], size: list[float]) -> None:
         g = spec.body(body).add_geom(name=name, type=mujoco.mjtGeom.mjGEOM_BOX, pos=pos, size=size, rgba=list(SPOON_RGBA))

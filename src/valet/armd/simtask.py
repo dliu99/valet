@@ -6,7 +6,7 @@ models, words and skills are compared on the same scenes.
   language        a coloured box and two distractors of other colours; the goal names the box to move
 
   sandwich        two slices of bread and a slice of ham lying flat, apart; the goal is a sandwich: one bread slice
-                  at the bottom, the ham on it, the other bread on top (the jaws wear spoons: serve --sim --spoons)
+                  at the bottom, the ham on it, the other bread on top (the jaws wear spoons: serve --sim --spoon-m 0.035)
 
 Placed: the named box's centre within the target's tolerance, tilted under 15°, resting on the table, jaws off it.
 Lifted: held with its bottom at least 2 cm off the table at some point. Grasped: both jaws on it at some point.

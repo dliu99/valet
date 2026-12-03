@@ -21,13 +21,13 @@ def main(argv: list[str] | None = None) -> int:
         s.add_argument("--sim", action="store_true", help="MuJoCo physics and rendered cameras: no LeRobot, no serial port")
         s.add_argument("--category", default="generalization", help="with --sim: the first episode's category (POST /sim/reset changes it)")
         s.add_argument("--seed", type=int, default=0, help="with --sim: the first episode's seed")
-        s.add_argument("--spoons", action="store_true", help="spoons taped to the jaws (as `spoons = true` in valet.toml)")
+        s.add_argument("--spoon-m", type=float, help="spoons taped to the jaws reach this far past the fixed jaw's tip, in metres (as `spoon_m` in valet.toml)")
         s.add_argument("--allow-motion", action="store_true", help="with --fake or --sim only: let motions run without editing valet.toml")
     a = p.parse_args(argv)
     config = a.config or (Path("valet.toml") if Path("valet.toml").is_file() else None)
     settings = load(config)
-    if a.spoons:
-        settings = replace(settings, spoons=True)
+    if a.spoon_m is not None:
+        settings = replace(settings, spoon_m=a.spoon_m)
     if a.allow_motion:
         if not (a.fake or a.sim):
             p.error("--allow-motion is for --fake and --sim; for the arm, set allow_motion in valet.toml")

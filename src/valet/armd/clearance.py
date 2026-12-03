@@ -15,14 +15,14 @@ FLOOR_M = 0.003
 
 
 class Clearance:
-    def __init__(self, table_z: float, spoons: bool = False):
+    def __init__(self, table_z: float, spoon_m: float = 0.0):
         import mujoco
 
         from .simscene import SceneSpec, build
 
         self.mj = mujoco
         self.table_z = table_z
-        self.model = build(SceneSpec(table_z=table_z, spoons=spoons))
+        self.model = build(SceneSpec(table_z=table_z, spoon_m=spoon_m))
         self.data = mujoco.MjData(self.model)
         self.qadr = [self.model.jnt_qposadr[mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_JOINT, j)] for j in MOTORS]
         body_names = [mujoco.mj_id2name(self.model, mujoco.mjtObj.mjOBJ_BODY, i) for i in range(self.model.nbody)]

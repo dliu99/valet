@@ -13,8 +13,6 @@ URDF_PATH = Path(__file__).resolve().parents[3] / "SO101" / "so101_new_calib.urd
 MOTORS = ("shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper")
 ARM = MOTORS[:5]
 PAN, LIFT, ELBOW, WRIST_FLEX, ROLL, GRIPPER = range(6)
-# Spoons taped to the jaws (`spoons = true`) reach this far past the fixed jaw's tip. A guess until they are fitted.
-SPOON_M = 0.035
 TIP_LINK = "gripper_frame_link"
 
 IK_POSITION_TOL_MM = 3.0

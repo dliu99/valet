@@ -48,7 +48,7 @@ function CATEGORIES_HELP() {
 }
 
 /**
- * The sandwich (category sandwich, armd started with --spoons): two placements in order, each a goal runGoal takes.
+ * The sandwich (category sandwich, armd started with --spoon-m 0.035): two placements in order, each a goal runGoal takes.
  * The second names the bread by what a person would see, so the decider tells the two slices apart.
  */
 export const SANDWICH_GOAL = "Make a sandwich: put the slice of ham on a slice of bread, then the other slice of bread on top of the ham.";

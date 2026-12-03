@@ -17,7 +17,7 @@ from .fake import DEFAULT_BOX, FakeArm
 from .fakecam import FakeCameras
 from .frames import Cameras, FileCameras, NoFrame, encode, fresh_capture, fresh_frames, turned
 from .guard import Clock, Guard, Servos
-from .kinematics import ARM, GRIPPER, MOTORS, ROLL, SPOON_M, URDF_PATH, Kinematics, Unreachable
+from .kinematics import ARM, GRIPPER, MOTORS, ROLL, URDF_PATH, Kinematics, Unreachable
 from .motion import TELEOP_TILT_AXES, TELEOP_TIP_AXES, Mover
 from .poses import PoseBook
 from .segment import DEFAULT_SIZE, SIZES, Segmenter, candidates, describe, edge_band, mask_stats, outlined
@@ -34,18 +34,18 @@ TELEOP_MAX_M_S = 0.2
 TELEOP_MAX_DEG_S = 90.0
 
 
-def _clearance(table_z: float, spoons: bool = False):
+def _clearance(table_z: float, spoon_m: float = 0.0):
     """The gripper and camera's clearance above the desk, from the arm's MuJoCo model; None without MuJoCo."""
     try:
         from .clearance import Clearance
 
-        return Clearance(table_z, spoons)
+        return Clearance(table_z, spoon_m)
     except ImportError:
         return None
 
 
 def _kinematics(settings: Settings) -> Kinematics:
-    return Kinematics(tool_m=SPOON_M if settings.spoons else 0.0)
+    return Kinematics(tool_m=settings.spoon_m)
 
 
 class Armd:
@@ -56,7 +56,7 @@ class Armd:
         self.kin = _kinematics(settings)
         self.guard = Guard(servos, clock)
         self.poses = PoseBook(poses_path)
-        self.mover = Mover(self.guard, self.kin, self.poses, settings.speed_dps, settings.table_z, _clearance(settings.table_z, settings.spoons))
+        self.mover = Mover(self.guard, self.kin, self.poses, settings.speed_dps, settings.table_z, _clearance(settings.table_z, settings.spoon_m))
         self._locator = None
         self.cameras = cameras
         self.fake = fake
@@ -358,7 +358,7 @@ def open_sim(settings: Settings, clock: Clock | None = None, poses_path: Path = 
     from .simscene import SceneSpec
 
     clock = clock or RealClock()
-    world, arm, cameras = open_world(SimSpec(scene=SceneSpec(table_z=settings.table_z, spoons=settings.spoons)), clock, _kinematics(settings), category, seed)
+    world, arm, cameras = open_world(SimSpec(scene=SceneSpec(table_z=settings.table_z, spoon_m=settings.spoon_m)), clock, _kinematics(settings), category, seed)
     return Armd(settings, arm, cameras, "sim", poses_path, clock=clock, sim=world)
 
 

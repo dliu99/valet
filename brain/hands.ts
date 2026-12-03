@@ -12,8 +12,15 @@ export interface Spot {
 	reach_cm: number;
 }
 
-/** The decision model's yes to "is a spoon covering the thing" counts from here: swept on the arm it read 0.11-0.16 clear, 0.71-0.87 covered. */
-const COVERED = 0.5;
+/**
+ * The decision model is sure no spoon is over the thing only at or below this. Swept on the arm, "is a spoon covering
+ * it" read 0.11-0.16 with clear room on both sides and 0.71-0.87 covered; the readings between (0.3-0.45) were a spoon
+ * at the crust, and a pinch from there dug the spoon into the bread. Anything above this is treated as covered.
+ */
+const CLEAR = 0.25;
+/** Room given on each side once the thing fills the gap: this much wider, shifted left by what half of that is at the tips. */
+const ROOM_PCT = 6;
+const ROOM_SHIFT_CM = 1;
 /** Closing in: one step of the opening, one shift sideways, and how many looks before giving up. */
 const NARROW_PCT = 2;
 const SHIFT_CM = 0.7;
@@ -21,7 +28,7 @@ const MAX_LOOKS = 16;
 const NARROWEST_PCT = 22;
 /** Coming down: how far between looks, and how many corrections at one height. */
 const STEP_DOWN_CM = 1.2;
-const MAX_FIXES = 4;
+const MAX_FIXES = 5;
 /** Going down to what the thing lies on: one step, and a step that gets less than this far has met it. */
 const FLOOR_STEP_CM = 0.5;
 const FLOOR_MET_CM = 0.2;
@@ -32,10 +39,17 @@ const OFF_FLOOR_CM = 0.2;
  */
 const SQUEEZE_PCT = 5;
 const DRAGGED_GAVE = 0.8;
-/** A grip is tried by rising this far while armd watches it; held, it goes on up by the rest. */
-const TEST_LIFT_CM = 2;
+/** After letting go the spoons rise this far before moving away. */
 const CLEAR_LIFT_CM = 6;
+/** Spoons held this far from where they were sent are squeezing something. */
 const HELD_APART_PCT = 0.4;
+/**
+ * Whether a slice lying on the bowls came up: moved this far aside (to the left unless the caller says otherwise), a
+ * spoon still "covering bread" is carrying it (0.82 on the one held frame so far), and a slice left behind is no longer
+ * under the spoons.
+ */
+const CHECK_ASIDE_CM = 8;
+const CARRIED = 0.5;
 /** How far past where the pinch first touched the spoons open to let go. */
 const RELEASE_PAST_PCT = 3;
 const DEG = 180 / Math.PI;
@@ -89,7 +103,7 @@ export async function closeIn(r: Robot, what: string, t: Trace): Promise<{ ok: b
 	for (let look = 0; look < MAX_LOOKS; look++) {
 		const at = await r.arm();
 		const over = await covered(r, what);
-		if (over < COVERED) {
+		if (over <= CLEAR) {
 			if (at.gripper_pct - NARROW_PCT < NARROWEST_PCT) return { ok: false, why: `nothing covered down to ${at.gripper_pct}%: the ${what} is not between the spoons` };
 			await r.grip("open", at.gripper_pct - NARROW_PCT);
 			pushed = null;
@@ -98,10 +112,11 @@ export async function closeIn(r: Robot, what: string, t: Trace): Promise<{ ok: b
 		const side = await whichSpoon(r, what);
 		// Covered on the other side right after shifting away from the first: it fills the gap. One step wider is the fit.
 		if (side === "both" || (pushed && side !== pushed)) {
-			await r.grip("open", at.gripper_pct + NARROW_PCT);
-			if (side === "both" && !pushed) await shift(r, -SHIFT_CM / 2);
+			// Plenty of room on both sides: opening moves only the right spoon, so the arm shifts left by half of it.
+			await r.grip("open", at.gripper_pct + ROOM_PCT);
+			await shift(r, -ROOM_SHIFT_CM);
 			const now = await r.arm();
-			t.say(`closed in: the ${what} fills the gap at ${at.gripper_pct}%; opened to ${now.gripper_pct}% at pan ${now.pan_deg}°`);
+			t.say(`closed in: the ${what} fills the gap at ${at.gripper_pct}%; opened to ${now.gripper_pct}% and shifted ${ROOM_SHIFT_CM} cm left for room on both sides (pan ${now.pan_deg}°)`);
 			return { ok: true, why: `centred, spoons ${now.gripper_pct}%` };
 		}
 		await shift(r, side === "left" ? -SHIFT_CM : SHIFT_CM);
@@ -117,18 +132,24 @@ export async function closeIn(r: Robot, what: string, t: Trace): Promise<{ ok: b
  * shift left; right spoon: open; both: open and shift left by half as much, which moves both off). It never goes down
  * with a spoon over the thing.
  */
+/** Moves the spoons off the thing until the decision model is sure neither is over it; why not, when it cannot. */
+async function makeClear(r: Robot, what: string, t: Trace): Promise<string | null> {
+	for (let fixes = 0; ; fixes++) {
+		const over = await covered(r, what);
+		if (over <= CLEAR) return null;
+		const at = await r.arm();
+		if (fixes >= MAX_FIXES) return `a spoon is still over the ${what}, or too close to tell, after ${MAX_FIXES} corrections at ${at.height_cm} cm (p ${over})`;
+		const side = await whichSpoon(r, what);
+		if (side !== "left") await r.grip("open", at.gripper_pct + NARROW_PCT);
+		if (side !== "right") await shift(r, side === "both" ? -SHIFT_CM / 2 : -SHIFT_CM);
+		t.say(`${at.height_cm} cm: ${side} over it (p ${over}): ${side === "left" ? "shifted left" : side === "right" ? "opened" : "opened and shifted left"}`);
+	}
+}
+
 export async function comeDownBeside(r: Robot, o: { what: string; stop_cm: number }, t: Trace): Promise<{ ok: boolean; why: string }> {
 	for (let n = 0; n < 16; n++) {
-		let fixes = 0;
-		for (;;) {
-			const over = await covered(r, o.what);
-			if (over < COVERED) break;
-			if (fixes++ >= MAX_FIXES) return { ok: false, why: `a spoon still covers the ${o.what} after ${MAX_FIXES} corrections at ${(await r.arm()).height_cm} cm (p ${over})` };
-			const side = await whichSpoon(r, o.what);
-			if (side !== "left") await r.grip("open", (await r.arm()).gripper_pct + NARROW_PCT);
-			if (side !== "right") await shift(r, side === "both" ? -SHIFT_CM / 2 : -SHIFT_CM);
-			t.say(`${(await r.arm()).height_cm} cm: ${side} over it (p ${over}): ${side === "left" ? "shifted left" : side === "right" ? "opened" : "opened and shifted left"}`);
-		}
+		const stuck = await makeClear(r, o.what, t);
+		if (stuck) return { ok: false, why: stuck };
 		const at = await r.arm();
 		if (at.height_cm <= o.stop_cm + 0.05) return { ok: true, why: `at ${at.height_cm} cm, no spoon over the ${o.what}, spoons ${at.gripper_pct}%` };
 		const m = await r.move({ height_cm: -Math.min(STEP_DOWN_CM, at.height_cm - o.stop_cm) });
@@ -153,7 +174,8 @@ async function downToFloor(r: Robot, floor_cm: number, t: Trace): Promise<number
 }
 
 export interface Grip {
-	/** The fixed spoon's tip above the desk where the grip was taken. */
+	/** Where the grip was taken: the fixed spoon's tip around the arm and above the desk. */
+	spot: Spot;
 	height_cm: number;
 	/** The opening the spoons came down with, where the pinch first touched, and where it holds. */
 	open_pct: number;
@@ -173,7 +195,7 @@ export interface PickResult {
  * pinches its two side edges lightly, and rises a little with armd watching the grip. One try: on a miss it opens,
  * rises clear and says what it felt, for the caller to look and decide.
  */
-export async function pick(r: Robot, o: { what: string; hover_cm: number; floor_cm: number }, t: Trace): Promise<PickResult> {
+export async function pick(r: Robot, o: { what: string; hover_cm: number; floor_cm: number; aside_cm?: number }, t: Trace): Promise<PickResult> {
 	const t0 = performance.now();
 	const done = (ok: boolean, why: string, grip?: Grip): PickResult => (t.say(`${ok ? "picked" : "not picked"}: ${why}`), { ok, why, ...(grip ? { grip } : {}), ms: Math.round(performance.now() - t0) });
 	const back = async (open_pct: number) => {
@@ -191,8 +213,13 @@ export async function pick(r: Robot, o: { what: string; hover_cm: number; floor_
 		return done(false, down.why);
 	}
 	const height_cm = await downToFloor(r, o.floor_cm, t);
-	const open_pct = (await r.arm()).gripper_pct;
+	// The last look, where it counts: the spoons close only when the decision model is sure neither is over the thing.
+	const stuck = await makeClear(r, o.what, t);
+	const beside = await r.arm();
+	const open_pct = beside.gripper_pct;
+	const spot = { pan_deg: beside.pan_deg, reach_cm: beside.reach_cm };
 	await t.snap("beside it, before the pinch");
+	if (stuck) return (await back(open_pct), done(false, `not pinched: ${stuck}`));
 	const p = await r.pinch({ max_close_pct: 12, squeeze_pct: SQUEEZE_PCT });
 	const info = p.info ?? {};
 	await t.snap("after the pinch");
@@ -201,15 +228,25 @@ export async function pick(r: Robot, o: { what: string; hover_cm: number; floor_
 	const gave = ((info.touched_pct ?? 0) - (info.held_pct ?? 0)) / SQUEEZE_PCT;
 	t.say(`pinch at ${height_cm} cm: touched ${info.touched_pct}%, holding ${info.held_pct}% (gave ${Math.round(gave * 100)}% of the squeeze)`);
 	if (gave >= DRAGGED_GAVE) return (await back(open_pct), done(false, `the pinch at ${height_cm} cm was hardly held back (touched ${info.touched_pct}%, closed on to ${info.held_pct}%): a spoon dragged over the ${o.what}, not against its edge`));
-	const up = await r.move({ height_cm: TEST_LIFT_CM }, { speed_dps: 12, watch_grip: true });
-	if (up.result !== "moved" || (up.info?.held_apart_end_pct ?? 0) < HELD_APART_PCT) {
-		await t.snap("lost on the first lift");
-		return (await back(open_pct), done(false, `it slipped out in the first ${TEST_LIFT_CM} cm (${up.result}; held apart ${up.info?.held_apart_end_pct}%)`));
-	}
-	const more = await r.move({ height_cm: CLEAR_LIFT_CM - TEST_LIFT_CM }, { speed_dps: 20, watch_grip: true });
+	const up = await r.moveTo({ height_cm: o.hover_cm }, { speed_dps: 15 });
 	await t.snap("lifted");
-	if (more.result !== "moved" || (more.info?.held_apart_end_pct ?? 0) < HELD_APART_PCT) return (await back(open_pct), done(false, `it slipped out higher up (${more.result}; held apart ${more.info?.held_apart_end_pct}%)`));
-	return done(true, `holding the ${o.what}: gripped at ${height_cm} cm, touched ${info.touched_pct}%, held ${more.arm.gripper_pct}%`, { height_cm, open_pct, touched_pct: info.touched_pct ?? open_pct, held_pct: more.arm.gripper_pct });
+	// Spoons still held apart are squeezing it. Spoons that have closed to where they were sent may still carry it,
+	// lying on their bowls (a slice held that way was dropped by taking this for a slip): then the picture decides,
+	// after a move aside that leaves a slice that stayed down behind.
+	const apart = r1(up.arm.gripper_pct - ((info.touched_pct ?? 0) - SQUEEZE_PCT));
+	let held = apart >= HELD_APART_PCT;
+	let how = `spoons held ${apart}% apart`;
+	if (!held) {
+		const aside = o.aside_cm ?? -CHECK_ASIDE_CM;
+		await shift(r, aside);
+		const over = await covered(r, o.what);
+		await t.snap("moved aside to see whether it came along");
+		held = over >= CARRIED;
+		how = `spoons not held apart (${apart}%); ${Math.abs(aside)} cm aside, ${held ? `the ${o.what} is still at the spoons` : `no ${o.what} at the spoons`} (p ${over})`;
+		if (!held) await shift(r, -aside);
+	}
+	if (!held) return (await back(open_pct), done(false, `it did not come up: ${how}`));
+	return done(true, `holding the ${o.what}: gripped at ${height_cm} cm, touched ${info.touched_pct}%; ${how}`, { spot, height_cm, open_pct, touched_pct: info.touched_pct ?? open_pct, held_pct: up.arm.gripper_pct });
 }
 
 export interface PlaceResult {
@@ -225,16 +262,12 @@ export interface PlaceResult {
 export async function place(r: Robot, o: { to: Spot; carry_cm: number; down_cm: number; grip: Grip }, t: Trace): Promise<PlaceResult> {
 	const t0 = performance.now();
 	const done = (ok: boolean, why: string): PlaceResult => (t.say(`${ok ? "placed" : "not placed"}: ${why}`), { ok, why, ms: Math.round(performance.now() - t0) });
-	const lost = (m: { result: string; info?: { held_apart_end_pct?: number } }) => m.result.startsWith("stopped: slip") || (m.info?.held_apart_end_pct ?? 1) < HELD_APART_PCT;
 	const now = await r.arm();
-	if (now.height_cm < o.carry_cm - 0.3) {
-		const up = await r.moveTo({ height_cm: o.carry_cm }, { speed_dps: 20, watch_grip: true });
-		if (lost(up)) return done(false, `it slipped out while rising to carry (${up.result})`);
-	}
-	const over = await r.moveTo({ pan_deg: o.to.pan_deg, reach_cm: o.to.reach_cm, height_cm: o.carry_cm }, { speed_dps: 30, watch_grip: true });
-	if (lost(over)) return done(false, `it slipped out on the way over (${over.result})`);
+	if (now.height_cm < o.carry_cm - 0.3) await r.moveTo({ height_cm: o.carry_cm }, { speed_dps: 20 });
+	const over = await r.moveTo({ pan_deg: o.to.pan_deg, reach_cm: o.to.reach_cm, height_cm: o.carry_cm }, { speed_dps: 30 });
 	if (over.result !== "moved") return done(false, `the carry stopped: ${over.result}`);
-	const low = await r.moveTo({ height_cm: o.down_cm }, { speed_dps: 15, watch_grip: true });
+	await t.snap("over the place");
+	const low = await r.moveTo({ height_cm: o.down_cm }, { speed_dps: 15 });
 	t.say(`lowered to ${low.arm.height_cm} cm (${low.result})`);
 	const release = Math.min(100, o.grip.touched_pct + RELEASE_PAST_PCT);
 	await r.grip("open", release);

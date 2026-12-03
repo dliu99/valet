@@ -129,7 +129,7 @@ async function cycleCommand(config: Config, arm: ArmClient, chat: ChatModels, o:
 	const { runCycles } = await import("./cycle.ts");
 	const c = (config.file ? (parse(readFileSync(config.file, "utf8")) as { cycle?: Record<string, any> }).cycle : undefined) ?? undefined;
 	if (!c?.a || !c?.b) throw new Error("valet cycle needs [cycle], [cycle.a] and [cycle.b] in valet.toml (see valet.example.toml)");
-	const station = (s: Record<string, any>) => ({ name: String(s.name), spot: { pan_deg: Number(s.pan_deg), reach_cm: Number(s.reach_cm) }, ...(s.container ? { container: String(s.container) } : {}), floor_cm: Number(s.floor_cm), release_cm: Number(s.release_cm), pitch_deg: Number(s.pitch_deg ?? c.pitch_deg ?? 47) });
+	const station = (s: Record<string, any>) => ({ name: String(s.name), spot: { pan_deg: Number(s.pan_deg), reach_cm: Number(s.reach_cm) }, ...(s.container ? { container: String(s.container) } : {}), floor_cm: Number(s.floor_cm), release_cm: Number(s.release_cm), aside_cm: Number(s.aside_cm ?? -8), pitch_deg: Number(s.pitch_deg ?? c.pitch_deg ?? 47) });
 	const decider = await makeDecider(config.decider.kind, { config, chat });
 	const store = await openStore(config.runsDir, { models: chat.models });
 	try {

@@ -19,6 +19,8 @@ export interface Station {
 	/** As low as the spoons go here (what the thing lies on), and where a carried thing is let go. */
 	floor_cm: number;
 	release_cm: number;
+	/** Which way, and how far, the spoons move aside to see whether a slice came up with them: toward clear desk. */
+	aside_cm: number;
 	/** The spoons' tilt for a pick here: close in and low the arm only reaches steeper tilts. */
 	pitch_deg: number;
 }
@@ -75,12 +77,11 @@ export async function runCycles(o: CycleOptions): Promise<CycleReport> {
 		const t = tracer(snap);
 		const t0 = performance.now();
 		await hover(from);
-		const got = await pick(r, { what: o.what, hover_cm: o.hover_cm, floor_cm: from.floor_cm }, t);
+		const got = await pick(r, { what: o.what, hover_cm: o.hover_cm, floor_cm: from.floor_cm, aside_cm: from.aside_cm }, t);
 		await note(cycle, `pick at ${from.name}`, got.ok, got.why, performance.now() - t0, t.lines, { grip: got.grip ?? null });
 		if (!got.ok || !got.grip) return false;
 		// The grip was taken where the corrections ended, which is where the thing is: the next visit starts there.
-		const at = await r.arm();
-		from.spot = { pan_deg: at.pan_deg, reach_cm: at.reach_cm };
+		from.spot = got.grip.spot;
 		from.release_cm = got.grip.height_cm;
 		const t1 = performance.now();
 		const t2 = tracer(snap);

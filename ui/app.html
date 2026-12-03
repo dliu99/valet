@@ -40,7 +40,8 @@ a.chip { text-decoration: none; }
 .chip.danger:hover { background: color-mix(in srgb, var(--danger) 14%, transparent); color: #fff; }
 
 /* ---- stage: the cameras and what is over them ---- */
-#stage { position: relative; margin: 0 12px; border-radius: 16px; background: #000; overflow: hidden; display: grid; place-items: center; border: 1px solid var(--line); }
+#work { display: flex; gap: 10px; min-height: 0; margin: 0 12px; }
+#stage { position: relative; flex: 1; min-width: 0; border-radius: 16px; background: #000; overflow: hidden; display: grid; place-items: center; border: 1px solid var(--line); }
 #frame { position: relative; width: 100%; height: 100%; }
 #frame > img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; display: block; }
 #nofeed { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; color: var(--dim); padding: 24px; }
@@ -93,8 +94,12 @@ a.chip { text-decoration: none; }
 .derr { color: var(--bad); }
 
 /* the planner's words and what happened */
-#feed { right: 14px; bottom: 62px; width: 360px; max-height: calc(100% - 230px); min-height: 0; display: flex; flex-direction: column; padding: 0; }
-#feed h3 { margin: 0; padding: 10px 13px 6px; font: 700 10px/1 var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--dim); }
+/* What happened: a sidebar beside the picture, not over it; closed with its × or L. */
+#feed { width: 340px; flex: none; min-height: 0; display: flex; flex-direction: column; padding: 0; border-radius: 16px; box-shadow: none; }
+#feed h3 { margin: 0; padding: 11px 13px 7px; font: 700 10px/1 var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--dim); display: flex; align-items: center; }
+#feed h3 button { margin-left: auto; border: 0; background: none; color: var(--dim); font-size: 16px; line-height: 1; padding: 0 2px; }
+#feed h3 button:hover { color: var(--text); }
+#feedList { flex: 1; }
 #feedList { overflow-y: auto; padding: 0 13px 10px; display: flex; flex-direction: column; gap: 7px; scrollbar-width: thin; }
 .item { --c: var(--idle); display: grid; grid-template-columns: 12px 1fr; gap: 0 7px; font-size: 12.5px; color: var(--dim); }
 .item::before { content: ""; width: 7px; height: 7px; margin-top: 6px; border-radius: 2px; background: var(--c); grid-row: span 3; }
@@ -171,6 +176,7 @@ form#cmd { display: flex; align-items: center; gap: 10px; padding: 12px 16px 16p
     <div class="brand">valet</div>
     <span id="conn" class="chip"><span class="led"></span><span>connecting…</span></span>
     <div class="spacer"></div>
+    <button id="feedChip" class="chip" title="Show or hide what happened in the run (L)">Log <kbd>L</kbd></button>
     <a id="traceLink" class="chip" target="_blank" hidden title="This run as one page: every turn, tool output and picture, to save or copy">Trace</a>
     <a id="devLink" class="chip" href="/dev" title="The debug UI: every step of every run, with its wire request and response">Debug</a>
     <button id="keysChip" class="chip" title="Drive the arm from the keyboard (K)"><span class="led"></span><span id="keysText">Keys off</span><kbd>K</kbd></button>
@@ -178,6 +184,7 @@ form#cmd { display: flex; align-items: center; gap: 10px; padding: 12px 16px 16p
     <button id="limpBtn" class="chip danger" title="Torque off: the arm goes limp and drops whatever it holds; always allowed">Torque off</button>
   </header>
 
+  <div id="work">
   <main id="stage">
     <div id="frame">
       <img id="wrist" alt="wrist camera">
@@ -186,12 +193,13 @@ form#cmd { display: flex; align-items: center; gap: 10px; padding: 12px 16px 16p
     <div id="actor" class="ov card k-idle"></div>
     <figure id="pip" class="ov card" hidden title="Click to swap the cameras"><img id="side" alt="side camera"><figcaption id="pipCap">side</figcaption></figure>
     <section id="decision" class="ov card" hidden></section>
-    <section id="feed" class="ov card" hidden><h3>What happened</h3><div id="feedList"></div></section>
     <div id="moving" class="ov" hidden></div>
     <div id="hud" class="ov card"></div>
     <div id="toast" class="ov card"></div>
     <div id="legend" class="ov" hidden></div>
   </main>
+  <aside id="feed" class="card" hidden><h3>What happened<button id="feedClose" title="Close (L)">×</button></h3><div id="feedList"></div></aside>
+  </div>
 
   <form id="cmd" autocomplete="off">
     <button type="button" id="mic" title="Speak a task (hold V)">
@@ -318,9 +326,14 @@ function renderDecision() {
 }
 
 let feedSig = null;
+let feedOpen = store.get("valet.app.feed") !== "closed";
+function setFeed(open) { feedOpen = open; store.set("valet.app.feed", open ? "open" : "closed"); feedSig = null; renderFeed(); }
+$("#feedChip").addEventListener("click", () => setFeed(!feedOpen));
+$("#feedClose").addEventListener("click", () => setFeed(false));
 function renderFeed() {
   const items = now?.feed ?? [], box = $("#feed");
-  box.hidden = !items.length;
+  box.hidden = !feedOpen || !items.length;
+  $("#feedChip").classList.toggle("on", feedOpen);
   const sig = items.map((f) => f.key).join(",");
   if (sig === feedSig) return;
   feedSig = sig;
@@ -524,7 +537,7 @@ const LEGEND = [
     [["1", "2"], "base pan", "pan left|pan right"], [["3", "4"], "shoulder", "shoulder up|shoulder down"], [["5", "6"], "elbow", "elbow up|elbow down"],
     [["7", "8"], "wrist", "wrist up|wrist down"], [["9", "0"], "wrist roll", "wrist roll left|wrist roll right"],
   ]],
-  ["Task", [[["/"], "type a task"], [["V"], "hold to speak"], [["↵"], "run it"], [["Space"], "stop the run"], [["Esc"], "keys off"], [["?"], "this help"]]],
+  ["Task", [[["/"], "type a task"], [["V"], "hold to speak"], [["↵"], "run it"], [["Space"], "stop the run"], [["Esc"], "keys off"], [["L"], "show or hide what happened"], [["?"], "this help"]]],
 ];
 $("#legend").append(h("div", { class: "card" },
   h("h2", {}, "Keys"),
@@ -642,6 +655,7 @@ document.addEventListener("keydown", (e) => {
   if (typing(e)) { if (e.key === "Escape") e.target.blur(); return; }
   const k = keyOf(e);
   if (k === "?") { e.preventDefault(); $("#legend").hidden = !$("#legend").hidden; return; }
+  if (k === "l") { e.preventDefault(); if (!e.repeat) setFeed(!feedOpen); return; }
   if (k === "Escape") { e.preventDefault(); setKeys(false); $("#legend").hidden = true; return; }
   if (k === "k") { e.preventDefault(); if (!e.repeat) setKeys(!keysOn); return; }
   if (k === "/" || k === "Enter") { e.preventDefault(); $("#task").focus(); return; }

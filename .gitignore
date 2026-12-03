@@ -2,10 +2,8 @@
 __pycache__/
 *.pyc
 dist/
-# Run records and frames stay local; the words the deciders read and their thresholds are tracked.
-runs/*
-!runs/prompts.json
-!runs/calibration.json
+# Run records and frames stay local.
+runs/
 # Machine-specific settings; copy valet.example.toml to start one.
 valet.toml
 node_modules/

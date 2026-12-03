@@ -75,7 +75,7 @@ button:hover { border-color: var(--accent); }
 .tabs { display: flex; gap: 6px; margin: 12px 0 0; flex-wrap: wrap; }
 .tabs button.on { border-color: var(--accent); color: var(--accent); }
 
-/* A goal run (valet do): what is happening now, the steps, one step in full, and the cards Jev reads. */
+/* A goal run: what is happening now, the steps, and one step in full. */
 h4 { margin: 14px 0 6px; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); font-weight: 600; }
 h4 small { text-transform: none; letter-spacing: 0; font-weight: 400; }
 h4:first-child { margin-top: 0; }
@@ -114,9 +114,7 @@ blockquote { margin: 0 0 8px; padding: 6px 10px; border-left: 3px solid var(--ac
 .now-line { display: flex; gap: 8px; align-items: stretch; }
 .now-line .activity { flex: 1; margin: 0; font-weight: 500; }
 .actor { padding: 8px 10px; border-radius: 8px; font: 600 12px var(--mono); white-space: nowrap; background: var(--code); color: var(--muted); }
-.actor.decider { background: var(--accent-bg); color: var(--accent); }
 .actor.llm { background: var(--claude-bg); color: var(--claude); }
-.actor.skill { background: var(--unsure-bg); color: var(--unsure); }
 .run-now { display: block; font-size: 12px; margin: 4px 0 0; color: var(--accent); }
 .controls { display: grid; gap: 6px; margin-top: 4px; }
 .ctl-row { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
@@ -160,7 +158,7 @@ figure.shot figcaption { font: 11.5px var(--mono); color: var(--muted); margin-t
 .result .why { margin: 0; font-weight: 600; color: var(--tone, var(--ink)); }
 .moves { margin: 8px 0 4px; padding-left: 20px; font-size: 12.5px; }
 .moves li { margin: 2px 0; } .moves li.bad { color: var(--no); }
-.moves code, .lib code, .opt code { font-family: var(--mono); font-size: 12.5px; }
+.moves code, .opt code { font-family: var(--mono); font-size: 12.5px; }
 .result pre { background: var(--panel); }
 .looks { margin-top: 14px; }
 .look { display: grid; grid-template-columns: minmax(0, 300px) minmax(0, 1fr); gap: 12px; padding: 10px 0; border-top: 1px solid var(--line); }
@@ -182,41 +180,23 @@ figure.shot figcaption { font: 11.5px var(--mono); color: var(--muted); margin-t
 .opt-bar i { position: absolute; inset: 0 auto 0 0; border-radius: 4px; background: var(--muted); opacity: .55; }
 .opt.chosen .opt-bar i { background: var(--accent); opacity: 1; }
 .unsure .opt.chosen .opt-bar i { background: var(--unsure); }
-.opt-bar s { position: absolute; top: -3px; bottom: -3px; width: 2px; background: var(--unsure); }
 .opt .says { font-size: 13px; color: var(--muted); }
 .opt.chosen .says { color: var(--ink); }
 .opt.end code { font-style: italic; }
-.not-offered { font-size: 12.5px; color: var(--muted); margin: 8px 0 0; }
-.not-offered code { font-family: var(--mono); }
 .legend { font-size: 12px; color: var(--muted); margin-top: 6px; }
-.legend s { display: inline-block; width: 2px; height: 10px; background: var(--unsure); vertical-align: -1px; margin: 0 4px; }
 .amount { margin-top: 14px; }
 .scale { position: relative; margin: 14px 8px 4px; height: 44px; }
 .scale-track { position: absolute; left: 0; right: 0; top: 8px; height: 6px; border-radius: 3px; background: var(--code); }
 .scale .stop { position: absolute; top: 3px; width: 2px; height: 16px; margin-left: -1px; background: var(--muted); opacity: .6; }
 .scale .marker { position: absolute; top: 0; width: 18px; height: 18px; margin-left: -9px; border-radius: 50%; background: var(--accent); border: 3px solid var(--panel); box-shadow: 0 0 0 1px var(--accent); }
 .scale .lab { position: absolute; top: 26px; font: 11.5px var(--mono); color: var(--muted); white-space: nowrap; }
-.lib-goal { display: grid; gap: 4px; margin-bottom: 10px; }
-.lib-goal b { color: var(--muted); font-weight: 600; font-size: 12px; margin-right: 6px; }
-.lib-row { display: grid; grid-template-columns: 170px minmax(0, 1.4fr) minmax(0, 1.1fr) minmax(0, 1fr); gap: 12px; padding: 8px 0; border-top: 1px solid var(--line); font-size: 13px; }
-.lib-row.th { font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); font-weight: 600; border-top: 0; padding-top: 0; }
-.lib-row.off .lib-says, .lib-row.off .lib-amount { color: var(--muted); }
-.lib-row .levels { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 3px; }
-.lib-row .levels span { font: 11.5px var(--mono); background: var(--code); border-radius: 5px; padding: 0 6px; }
-.lib-name code { font-weight: 700; }
-.lib-ready code { font-size: 12px; overflow-wrap: anywhere; }
-.lib-row .lbl { display: none; }
 .chip .noimg { display: grid; place-items: center; color: #999; font-size: 11.5px; }
 .chip.check { width: 132px; background: var(--claude-bg); }
 .chip.check .chip-n { color: var(--claude); font-weight: 700; }
-.tag.claude { background: var(--claude-bg); color: var(--claude); }
 .was { color: var(--muted); text-decoration: line-through; text-decoration-color: rgba(127, 127, 127, .6); font-size: 12.5px; margin-top: 3px; }
 .new { margin-top: 2px; }
-.edit, .hist { padding: 8px 0; border-top: 1px solid var(--line); }
+.edit { padding: 8px 0; border-top: 1px solid var(--line); }
 .edit:first-of-type { border-top: 0; }
-.hist-head { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
-.hist-head a { color: var(--accent); font-size: 12.5px; }
-.hist-title { margin-top: 18px; }
 .said { margin: 6px 0 0; color: var(--ink); font-style: italic; }
 .did { font-weight: 600; margin: 0 0 4px; }
 .err.small { font-size: 12px; overflow-wrap: anywhere; }
@@ -224,10 +204,7 @@ figure.shot figcaption { font: 11.5px var(--mono); color: var(--muted); margin-t
 .check-link { text-align: left; border-color: var(--claude); color: var(--claude); background: var(--claude-bg); }
 .check-detail .step-head h3 q { quotes: "\201C" "\201D"; }
 .check-detail { border-left: 4px solid var(--claude); }
-.lib-choice { padding: 8px 0 10px; border-top: 1px solid var(--line); }
-.lib-choice > b { color: var(--muted); font-weight: 600; font-size: 12px; margin-right: 6px; }
-.sent { color: var(--unsure); font-size: 12px; margin-top: 3px; }
-@media (max-width: 1100px) { .now { grid-template-columns: 1fr; } .lib-row { grid-template-columns: 140px minmax(0, 1fr) minmax(0, 1fr); } .lib-row .lib-ready { grid-column: 2 / -1; } .lib-row.th .lib-ready { display: none; } }
+@media (max-width: 1100px) { .now { grid-template-columns: 1fr; } }
 @media (max-width: 960px) { .step-grid { grid-template-columns: 1fr; } }
 @media (max-width: 860px) {
   .app { grid-template-columns: 1fr; } aside { position: static; height: auto; max-height: 220px; border-right: 0; border-bottom: 1px solid var(--line); }
@@ -236,8 +213,6 @@ figure.shot figcaption { font: 11.5px var(--mono); color: var(--muted); margin-t
 @media (max-width: 560px) {
   .gauges { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .look { grid-template-columns: 1fr; }
-  .lib-row { grid-template-columns: 1fr; gap: 4px; } .lib-row .lib-ready { grid-column: auto; } .lib-row.th { display: none; }
-  .lib-row .lbl { display: inline; font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); font-weight: 600; }
   .strip-head .keys { display: none; }
   .chip { width: 128px; }
   .step-head nav { margin-left: 0; }
@@ -248,7 +223,7 @@ figure.shot figcaption { font: 11.5px var(--mono); color: var(--muted); margin-t
 <body>
 <div class="app">
   <aside><h1>valet · runs</h1><div id="runs"></div></aside>
-  <main id="main"><section id="console" class="card console"></section><div id="view"><div class="empty">Pick a run. Start one with <code>npm run valet -- do "move the bottle 10 cm right" --what "bottle"</code>.</div></div></main>
+  <main id="main"><section id="console" class="card console"></section><div id="view"><div class="empty">Pick a run. Start one with <code>npm run valet -- agent "put the top slice of bread on the plate"</code>.</div></div></main>
 </div>
 <script>
 const $ = (sel, el = document) => el.querySelector(sel);
@@ -281,10 +256,7 @@ const UNSURE_WHY = /^unsure; ran nothing/;
 const store = { get: (k) => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch {} } };
 async function get(path) { const r = await fetch(path); return r.json(); }
 
-let config = { deciders: ["jev", "h2o", "chat"], decider: "jev", sure: 0.35, armd: "" };
-/** The shown run's decider's thresholds: its own from runs/calibration.json, else the director's constants. */
-const bar = () => ({ sure: config.sure, margin: config.margin, ...(config.calibration?.[detail?.run?.decider] ?? {}) });
-let library = { skills: [], error: null, file: "brain/skills.ts", mtime: 0, prompts: { texts: {}, history: [] }, defaults: {} };
+let config = { deciders: ["jev", "h2o", "chat"], decider: "h2o", armd: "" };
 let selected = Number(new URLSearchParams(location.search).get("run")) || null;
 let newestRun = null;
 let detail = null;
@@ -352,7 +324,7 @@ const stepOfTask = (task) => /\.(\d+)(\.|$)/.exec(task ?? "")?.[1];
 const lookName = (t) => (t.role === "step" ? `step ${t.tick}` : t.role === "ask" ? `a look in step ${stepOfTask(t.task) ?? t.task}` : `${t.role} ${t.task}#${t.tick ?? "-"}`);
 const isStep = (x) => x.type === "step";
 
-/** The message brain/overseer.ts sends Claude at a checkpoint: JSON text naming the checkpoint, then the pictures. */
+/** The message an older `valet do` run sent Claude at a checkpoint: JSON text naming the checkpoint, then the pictures. */
 function checkpointSent(m) {
   const content = Array.isArray(m?.content) ? m.content : [];
   const text = content.find((c) => c.type === "text")?.text;
@@ -364,9 +336,9 @@ function checkpointSent(m) {
 }
 
 /**
- * The goal in the order it happened: each step (where Jev chose, what the skill did, the looks and moves inside it) and
- * each Claude checkpoint (the note the director recorded, the message Claude was sent and its reply, and the verdict
- * kept on the run). A checkpoint Claude has been sent but not answered is pending.
+ * The goal in the order it happened: each step (a tool call of `valet agent`'s planner; in older `valet do` runs, where
+ * Jev chose, what the skill did, the looks and moves inside it) and, in those older runs, each Claude checkpoint (the
+ * note recorded, the message Claude was sent and its reply, and the verdict kept on the run).
  */
 function goalItems(d, ticks, moves) {
   const items = [], byStep = new Map(), asks = [];
@@ -429,7 +401,7 @@ function render() {
     h("div", { id: "focus" }, tab === "timeline" ? focusView() : null));
 }
 
-// ---- A goal run (valet do) ----
+// ---- A goal run (valet agent; valet do in older runs) ----
 
 function renderGoal() {
   const items = detail.goal;
@@ -439,7 +411,7 @@ function renderGoal() {
     nowPanel(),
     h("div", { class: "tabs" }, [["steps", "steps"], ["timeline", "raw timeline"]].map(([k, label]) => h("button", { class: goalTab === k ? "on" : "", onclick: () => { goalTab = k; render(); } }, label))),
     ...(goalTab === "steps"
-      ? [...stepStrip(items, shown), !shown ? h("div", { class: "card empty" }, "No steps yet: the arm is being held and the first look taken.") : isStep(shown) ? stepDetail(shown, items) : checkDetail(shown, items), libraryPanel(askedAt(shown))]
+      ? [...stepStrip(items, shown), !shown ? h("div", { class: "card empty" }, "No steps yet: the arm is being held and the first look taken.") : isStep(shown) ? stepDetail(shown, items) : checkDetail(shown, items)]
       : [timeline(), h("div", { id: "focus" }, focusView())]));
   fillLive();
   const strip = $("#strip"), on = strip && $(".chip.on", strip);
@@ -496,24 +468,20 @@ function heldText(held) {
   return [h("b", {}, held.what), g ? ` picked up at pan ${fx(g.pan_deg, 1)}°, reach ${fx(g.reach_cm, 1)} cm, height ${fx(g.height_cm, 1)} cm` : null];
 }
 
-/** Who is acting in run `d` right now: the decider choosing a step, a skill moving the arm, or the overseer LLM checking. */
+/** Who is acting in run `d` right now. A running run is `valet agent`'s: each step is recorded once its tool has run, so the planner is up next. */
 function activity(d) {
   if (!d) return { cls: "", kind: "idle", actor: "idle", text: "No run is driving the arm." };
   const run = d.run, last = d.goal.at(-1);
-  const decider = run.decider || "decider", llm = run.planner && run.planner !== "none" ? run.planner : "overseer";
-  const choosing = (n) => ({ cls: "running", kind: "decider", actor: decider, text: `Step ${n}: looking, and asking ${decider} which skill is next` });
+  const llm = run.planner && run.planner !== "none" ? run.planner : "the planner";
   if (run.status !== "running") return { cls: run.status, kind: "idle", actor: "idle", text: `Run #${d.id} ended: ${run.summary ?? run.status}` };
-  if (!last) return { cls: "running", kind: "idle", actor: "armd", text: "Starting: holding the arm and taking the first look" };
-  if (last.type === "check") return last.note ? choosing(last.n + 1) : { cls: "running", kind: "llm", actor: llm, text: `Step ${last.n}: ${llm} is checking "${last.kind}" from the pictures` };
-  if (last.tick?.error) return { cls: "failed", kind: "decider", actor: decider, text: `Step ${last.n}: the decision failed: ${last.tick.error}` };
-  if (!last.result) return { cls: "running", kind: "skill", actor: choiceOf(last) ?? "skill", text: `Step ${last.n}: running ${choiceText(last)} (${secs(Date.now() - last.tick.t - (last.tick.ms?.model ?? 0))})` };
-  return choosing(last.n + 1);
+  if (!last) return { cls: "running", kind: "llm", actor: llm, text: "Starting: holding the arm, taking the first look and planning" };
+  return { cls: "running", kind: "llm", actor: llm, text: `After step ${last.n} (${choiceText(last)}): looking at the picture and deciding the next step` };
 }
 
 function fillLive() {
   const a = activity(liveDetail);
   activityBox.className = "activity " + a.cls; activityBox.textContent = a.text;
-  actorBox.className = "actor " + a.kind; actorBox.textContent = a.kind === "llm" ? `LLM · ${a.actor}` : a.kind === "decider" ? `decider · ${a.actor}` : a.kind === "skill" ? `skill · ${a.actor}` : a.actor;
+  actorBox.className = "actor " + a.kind; actorBox.textContent = a.kind === "llm" ? `LLM · ${a.actor}` : a.actor;
   runNow.hidden = !liveRunInfo || liveRunInfo.id === selected;
   if (liveRunInfo) runNow.textContent = `show run #${liveRunInfo.id}: ${liveRunInfo.goal}`;
   stopBtn.disabled = !liveRunInfo;
@@ -587,13 +555,13 @@ function outcome(s) {
   if (s.tick?.error) return { cls: "bad", word: "error", text: `the decision failed: ${s.tick.error}` };
   const r = s.result;
   if (!r) return detail.run.status === "running" ? { cls: "running", word: "running", text: `running ${choiceText(s)}…` } : { cls: "bad", word: "no result", text: "no result was recorded for this step" };
-  if (UNSURE_WHY.test(r.why)) return { cls: "unsure", word: "unsure", text: `Jev was unsure (p ${fx(r.p)}: below ${bar().sure}, or under ${bar().margin} ahead of the next choice): nothing ran` };
+  if (UNSURE_WHY.test(r.why)) return { cls: "unsure", word: "unsure", text: `Jev was unsure (p ${fx(r.p)}): nothing ran` };
   if (r.skill === "done") return { cls: "ok", word: "done", text: r.why };
   if (r.skill === "stuck") return { cls: "bad", word: "stuck", text: r.why };
   return r.ok ? { cls: "ok", word: "ok", text: r.why } : { cls: "bad", word: "failed", text: r.why };
 }
 
-/** Code's side of a checkpoint Claude agreed with; brain/overseer.ts's ON_DISAGREE has the other side. */
+/** Code's side of a checkpoint Claude agreed with, in older `valet do` runs; the message Claude was sent has the other side. */
 const ON_AGREE = { found: "the object counts as found, and Jev goes on", gripped: "the grip counts as good, and Jev goes on", done: "the run ends: done" };
 
 function checkOutcome(c) {
@@ -674,7 +642,7 @@ function stepDetail(s, items) {
 function checkDetail(c, items) {
   const o = checkOutcome(c), i = items.indexOf(c), sent = c.ask?.sent ?? {}, v = c.doc;
   const frames = v?.frames ?? c.ask?.images ?? [], labels = sent.pictures ?? [];
-  const onNo = sent.if_you_disagree ?? config.onDisagree?.[c.kind] ?? "–";
+  const onNo = sent.if_you_disagree ?? "–";
   const did = !c.note ? (o.cls === "running" ? "waits for Claude's verdict" : "went on as Jev said")
     : /^Claude could not be asked/.test(c.note.why) ? "went on as Jev said, without Claude"
     : c.kind === "handback" ? `ended the run${v?.edited?.length ? `; Claude's rewrites of ${v.edited.join(", ")} apply from the next run` : ""}`
@@ -692,7 +660,7 @@ function checkDetail(c, items) {
         frames.length ? frames.map((sha, j) => shot({ cam: "wrist", sha256: sha }, labels[j] ?? `picture ${j + 1}`)) : h("div", { class: "m" }, "no pictures recorded")),
       h("div", {},
         h("h4", {}, "The claim Claude was asked to check"),
-        h("blockquote", {}, sent.claim ?? config.claims?.[c.kind] ?? "–"),
+        h("blockquote", {}, sent.claim ?? "–"),
         sent.why_jev_stopped ? [h("h4", {}, "Why Jev stopped"), h("p", {}, sent.why_jev_stopped)] : null,
         h("h4", {}, "Claude's verdict"),
         h("div", { class: "result" },
@@ -735,33 +703,26 @@ function shot(ref, caption) {
     h("figcaption", {}, caption ? `${caption} · ` : "", ref.cam, ref.width ? ` ${ref.width}×${ref.height}` : "", ` · ${ref.sha256.slice(0, 10)}`));
 }
 
-/** Claude's rewrite that put exactly this text in front of Jev, if one did. */
-const rewriteOf = (target, text) => (library.prompts?.history ?? []).findLast((e) => e.target === target && e.text === text);
-const rewriteTag = (e) => (e ? h("span", { class: "tag claude", title: `${e.reason}${e.run ? ` (run #${e.run}${e.checkpoint ? `, checkpoint ${e.checkpoint}` : ""})` : ""}` }, "Claude's rewrite") : null);
-const amountWords = (instructions) => /^If the next skill is "[\s\S]*?": ([\s\S]*)$/.exec(instructions ?? "")?.[1] ?? null;
-
 function choiceView(t, chosen) {
   const q = t.questions?.skill, a = t.answers?.skill;
   if (!q) return h("div", { class: "err" }, "no choice question recorded");
   const probs = a?.type === "choice" ? a.probabilities : {};
   const rows = Object.entries(q.criteria).map(([name, says]) => ({ name, says, p: probs[name] ?? 0 })).sort((x, y) => y.p - x.p);
-  const notOffered = library.skills.filter((k) => !(k.name in q.criteria));
   return h("div", {},
     h("h4", {}, "What Jev was asked"),
-    h("blockquote", {}, q.instructions, rewriteTag(rewriteOf("choice", q.instructions))),
+    h("blockquote", {}, q.instructions),
     h("div", { class: "opts" }, rows.map((row) => {
       const aq = t.questions[`amount_${row.name}`], aa = t.answers?.[`amount_${row.name}`];
       const est = aq && aa?.type === "score" ? levelAt(aq.criteria, aa.score) : null;
       return h("div", { class: `opt${row.name === chosen ? " chosen" : ""}${ENDS.has(row.name) ? " end" : ""}` },
-        h("div", { class: "opt-top" }, h("code", {}, row.name), rewriteTag(rewriteOf(row.name, row.says)), est ? h("span", { class: "opt-amt", title: `amount score ${fx(aa.score)}` }, "about ", est) : null, h("span", { class: "opt-p" }, fx(row.p))),
-        h("div", { class: "opt-bar" }, h("i", { style: `width:${row.p * 100}%` }), h("s", { style: `left:${bar().sure * 100}%` })),
+        h("div", { class: "opt-top" }, h("code", {}, row.name), est ? h("span", { class: "opt-amt", title: `amount score ${fx(aa.score)}` }, "about ", est) : null, h("span", { class: "opt-p" }, fx(row.p))),
+        h("div", { class: "opt-bar" }, h("i", { style: `width:${row.p * 100}%` })),
         h("div", { class: "says" }, row.says));
     })),
-    h("div", { class: "legend" }, a ? `confidence ${fx(a.confidence)} · ` : "no answer · ", "the", h("s"), `mark is ${bar().sure}: below it, or under ${bar().margin} ahead of the next choice, Jev is unsure and nothing runs`),
-    notOffered.length ? h("p", { class: "not-offered" }, "Not offered at this step (precondition false): ", notOffered.flatMap((k, j) => [j ? ", " : "", h("code", { title: k.ready ?? "" }, k.name)])) : null);
+    h("div", { class: "legend" }, a ? `confidence ${fx(a.confidence)}` : "no answer"));
 }
 
-/** The amount a score stands for, read from level labels such as "About 2 cm.", between levels as brain/task.ts does. */
+/** The amount a score stands for, read from level labels such as "About 2 cm.", read linearly between levels. */
 function levelAt(labels, score) {
   const levels = labels.map((l) => /(-?[\d.]+)\s*(cm|degrees|°)?/.exec(l)).map((m) => (m ? { v: Number(m[1]), unit: m[2] === "degrees" ? "°" : m[2] ?? "" } : null));
   if (levels.some((l) => !l) || score == null) return null;
@@ -776,7 +737,7 @@ function amountView(t, chosen, r) {
   const n = q.criteria.length, score = a?.type === "score" ? a.score : null, at = (i) => `left:${(Math.min(n - 1, Math.max(0, i)) / (n - 1)) * 100}%`;
   return h("div", { class: "amount" },
     h("h4", {}, "How far: what Jev was asked"),
-    h("blockquote", {}, q.instructions, rewriteTag(rewriteOf(`${chosen}.amount`, amountWords(q.instructions)))),
+    h("blockquote", {}, q.instructions),
     h("div", { class: "scale" },
       h("div", { class: "scale-track" }),
       q.criteria.map((_, i) => h("span", { class: "stop", style: at(i) })),
@@ -821,56 +782,6 @@ function lookView(t) {
         h("div", { class: "look-a" }, x.p != null ? h("span", { class: "pbar" }, h("i", { style: `width:${x.p * 100}%` })) : null, x.answer))),
       t.error ? h("div", { class: "err" }, t.error) : null,
       h("div", { class: "m" }, clock(t.t), " · ", t.ms?.model ?? "–", " ms")));
-}
-
-/**
- * The words Jev reads: brain/skills.ts's cards with Claude's rewrites (runs/prompts.json) in place, what Jev saw at the
- * shown step where that differs, and every rewrite so far.
- */
-function libraryPanel(s) {
-  const t = s?.tick, state = t?.state ?? {}, q = t?.questions ?? {}, crit = q.skill?.criteria ?? null;
-  const P0 = library.prompts ?? { texts: {}, history: [] };
-  const P = { ...P0, texts: { ...P0.texts, ...(P0.deciders?.[detail?.run?.decider]?.texts ?? {}) } };
-  const ends = Object.entries(crit ?? {}).filter(([k]) => ENDS.has(k)).map(([name, says]) => ({ name, says, amount: null, ready: null, end: true }));
-  const wording = (target, original, saw) => {
-    const now = P.texts[target] ?? original;
-    const edit = P.texts[target] != null ? rewriteOf(target, now) : null;
-    return [
-      h("div", {}, now, rewriteTag(edit)),
-      edit ? h("div", { class: "was", title: "as brain/skills.ts has it" }, original) : null,
-      s && saw != null && saw !== now ? h("div", { class: "sent" }, `Jev saw at step ${s.n}: `, saw, rewriteTag(rewriteOf(target, saw))) : null,
-    ];
-  };
-  const choice = library.defaults?.choice;
-  return h("section", { class: "card library" },
-    h("h3", {}, "What Claude wrote for Jev", h("span", { class: "m" }, `${library.file} with Claude's rewrites from ${(P.file ?? "prompts.json").split("/").slice(-2).join("/")}`, s ? `; offered, and the words Jev saw, from step ${s.n}` : "")),
-    library.error ? h("p", { class: "err" }, library.error) : null,
-    P.error ? h("p", { class: "err" }, P.error) : null,
-    h("div", { class: "lib-goal" },
-      h("div", {}, h("b", {}, "goal"), state.goal ?? detail.run.goal),
-      state.object ? h("div", {}, h("b", {}, "object"), state.object) : null,
-      state.camera ? h("div", { class: "m" }, h("b", {}, "camera"), state.camera) : null),
-    choice ? h("div", { class: "lib-choice" }, h("b", {}, "the question"), h("code", { class: "m" }, " choice"), h("div", {}, wording("choice", choice, q.skill?.instructions))) : null,
-    h("div", { class: "lib" },
-      h("div", { class: "lib-row th" }, h("div", {}, "skill"), h("div", {}, "says (the option Jev reads)"), h("div", {}, "amount question and levels"), h("div", { class: "lib-ready" }, "offered when")),
-      [...library.skills, ...ends].map((k) => {
-        const offered = crit ? k.name in crit : null;
-        const unit = k.amount?.unit === "deg" ? "°" : k.amount ? ` ${k.amount.unit}` : "";
-        return h("div", { class: "lib-row" + (offered === false ? " off" : "") },
-          h("div", { class: "lib-name" }, h("code", {}, k.name), offered === null ? null : h("div", {}, h("span", { class: "tag " + (offered ? "yes" : "no"), title: offered ? `Jev read this option at step ${s.n}, in the words shown (or as noted)` : `its precondition was false at step ${s.n}` }, offered ? "offered" : "not offered"))),
-          h("div", { class: "lib-says" }, k.end ? k.says : wording(k.name, k.says, crit?.[k.name])),
-          h("div", { class: "lib-amount" }, h("span", { class: "lbl" }, "amount "), k.amount ? [wording(`${k.name}.amount`, k.amount.says, amountWords(q[`amount_${k.name}`]?.instructions)), h("div", { class: "levels" }, k.amount.levels.map((v) => h("span", {}, `${v}${unit}`)))] : h("span", { class: "m" }, k.end ? "ends the goal" : "no amount")),
-          h("div", { class: "lib-ready" }, h("span", { class: "lbl" }, "offered when "), k.ready ? h("code", {}, k.ready) : h("span", { class: "m" }, "always")));
-      })),
-    h("h4", { class: "hist-title" }, `Claude's rewrites so far (${P.history?.length ?? 0})`, h("small", {}, " newest first; they apply from the next step and in later runs")),
-    P.history?.length ? [...P.history].reverse().map((e) => h("div", { class: "hist" },
-      h("div", { class: "hist-head" }, h("code", {}, e.target), h("span", { class: "m" }, when(e.at)),
-        e.run ? h("a", { href: `?run=${e.run}`, onclick: (ev) => { ev.preventDefault(); select(e.run); } }, `run #${e.run}`) : null,
-        e.checkpoint ? h("span", { class: "m" }, `checkpoint "${e.checkpoint}"`) : null,
-        e.run === detail.id ? h("span", { class: "tag" }, "this run") : null),
-      e.was != null ? h("div", { class: "was" }, e.was) : null,
-      h("div", { class: "new" }, e.text),
-      h("div", { class: "m" }, "reason: ", e.reason))) : h("p", { class: "m" }, "Claude has not rewritten any of Jev's words yet."));
 }
 
 document.addEventListener("keydown", (e) => {
@@ -1094,13 +1005,6 @@ function taskView(task) {
   return h("div", { class: "card" }, h("h3", {}, `goal ${task.id}`, h("span", { class: "m" }, `${task.seconds} s`)), h("p", {}, task.goal), task.notes ? h("p", { class: "meta" }, task.notes) : null);
 }
 
-async function refreshLibrary() {
-  const lib = await get("/api/skills").catch(() => null);
-  if (!lib || JSON.stringify(lib) === JSON.stringify(library)) return;
-  library = lib;
-  if (detail?.run.kind === "do") render();
-}
-
 // ---- The console: the arm as it is now and who is acting, whatever run is shown ----
 let liveRunInfo = null, liveDetail = null, liveFetchedAt = 0;
 const actorBox = h("div", { class: "actor idle" }, "idle");
@@ -1270,11 +1174,9 @@ function refreshLiveRun() {
 
 (async () => {
   config = { ...config, ...(await get("/api/config").catch(() => ({}))) };
-  await refreshLibrary();
   await refreshList();
   if (selected && !detail) refreshRun();
   setInterval(() => refreshList().catch(() => {}), 3000);
-  setInterval(() => refreshLibrary(), 10000);
   // A running run is re-read about once a second; the activity line ticks between records.
   setInterval(() => { if (detail?.run.status === "running") refreshRun().catch(() => {}); refreshLiveRun(); fillLive(); }, 1000);
   setInterval(() => { if (teachState.recording) get("/api/teach").then((t) => { teachState = t; fillTeach(); }).catch(() => {}); }, 1000);

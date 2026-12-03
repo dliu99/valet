@@ -6,7 +6,7 @@ import type { Models } from "@earendil-works/pi-ai/models";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { createRegistry, defineDoc, defineEntry, Harness, type ConversationId, type EntryRecord, type Registry } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
-import type { ArmState, Frame, Motion } from "./arm.ts";
+import type { ArmState, Frame } from "./arm.ts";
 import type { Answers, DecideCtx, DecisionModel, DecisionRequest, Exchange, ImageName, Json, JsonObject } from "./decision.ts";
 
 export const ctx = BACKGROUND_CONTEXT;
@@ -27,16 +27,12 @@ export interface TickData {
 	decider: string;
 	t: number;
 	arm: Json;
-	recent: Json;
 	state: Json;
 	questions: Json;
 	frames: FrameRef[];
 	wire: { request: Json; response: Json };
 	answers: Json;
-	reading: Json;
-	motion: Json;
-	step: string | null;
-	ms: { frames: number | null; model: number };
+	ms: { model: number };
 	usage: Json;
 	error: string | null;
 }
@@ -51,7 +47,7 @@ export interface MotionData {
 	ms: number;
 }
 
-/** One step toward a goal (brain/director.ts): the skill Jev chose, or done, stuck or unsure, and what came of it. */
+/** One tool call of the planner in `valet agent` (`skill` is `agent:<tool>`), and what came of it. */
 export interface StepData {
 	[key: string]: Json;
 	task: string;
@@ -61,7 +57,6 @@ export interface StepData {
 	skill: string;
 	amount: number | null;
 	unit: string | null;
-	/** Jev's probability for the choice; null when a person ran the skill directly. */
 	p: number | null;
 	ok: boolean;
 	why: string;
@@ -84,18 +79,6 @@ export interface TurnData {
 	ms: number;
 }
 
-/** SAM 3's boxes from one segment() or candidates() call, in u, v of the upright wrist frame (0..1). */
-export interface SamData {
-	[key: string]: Json;
-	task: string;
-	t: number;
-	prompts: string[];
-	found: { prompt: string; n: number | null; score: number; box: { left: number; top: number; right: number; bottom: number } }[];
-	/** candidates(): the frame as SAM 3 outlined and numbered it, under runs/frames; null for segment(). Absent in older records. */
-	outlined: string | null;
-	ms: number;
-}
-
 export interface LlmRequestData {
 	[key: string]: Json;
 	model: string;
@@ -109,9 +92,8 @@ export const MotionEntry = defineEntry<MotionData>("valet.motion");
 export const StepEntry = defineEntry<StepData>("valet.step");
 export const LlmRequestEntry = defineEntry<LlmRequestData>("valet.llm_request");
 export const TurnEntry = defineEntry<TurnData>("valet.turn");
-export const SamEntry = defineEntry<SamData>("valet.sam");
 
-/** "run", "ask" and "replay" are kinds of older runs, kept so their records still read. */
+/** "do" is a run of `valet agent`; "skill", "run", "ask" and "replay" are kinds of older runs, kept so their records still read. */
 export type RunKind = "do" | "skill" | "run" | "ask" | "replay";
 export type RunStatus = "running" | "done" | "stopped" | "failed";
 
@@ -125,10 +107,6 @@ export interface RunState {
 	summary: string | null;
 	planner: string;
 	decider: string;
-	/** Claude's verdicts at the checkpoints of a `do` run. */
-	checkpoints: Json[];
-	/** The planner's plan for a `do` run; null when it gave none. */
-	plan: Json;
 	/** The process running it, which the debug UI's Stop sends SIGINT (as Ctrl-C). */
 	pid: number | null;
 }
@@ -139,7 +117,7 @@ export const RunDoc = defineDoc<RunState>({
 	scope: "conversation",
 	history: "latest",
 	fork: "initial",
-	initial: () => ({ kind: "do", goal: "", startedAt: 0, endedAt: null, status: "running", summary: null, planner: "", decider: "", checkpoints: [], pid: null, plan: null }),
+	initial: () => ({ kind: "do", goal: "", startedAt: 0, endedAt: null, status: "running", summary: null, planner: "", decider: "", pid: null }),
 	checkpointWhen: () => true,
 });
 
@@ -250,22 +228,9 @@ export function fileSink(path: string): Sink {
 	};
 }
 
-/** What the caller made of the answers, kept with the decision. */
-export interface DecisionPlan {
-	reading: { action: string; p: number };
-	motion: Motion | null;
-	step: string | null;
-}
-
-export interface TickFacts {
-	arm: ArmState;
-	recent: readonly object[];
-	framesMs?: number;
-}
-
+/** What the caller knows as it asks, kept with the decision. */
 export interface RecordCtx {
-	plan?: (answers: Answers) => DecisionPlan;
-	facts?: TickFacts;
+	arm?: ArmState;
 }
 
 export class Recorder {
@@ -322,10 +287,6 @@ export class Recorder {
 		return this.sink.append(TurnEntry.kind, data);
 	}
 
-	sam(data: SamData): Promise<void> {
-		return this.sink.append(SamEntry.kind, data);
-	}
-
 	llmRequest(model: { provider: string; id: string; api: string }, body: unknown): Promise<void> {
 		return this.sink.append(LlmRequestEntry.kind, { model: `${model.provider}/${model.id}`, api: model.api, body: this.redact(body), t: Date.now() });
 	}
@@ -344,19 +305,18 @@ export function recorded(model: DecisionModel, recorder: Recorder): RecordedMode
 			let exchange: Exchange | null = null;
 			const t = Date.now();
 			const t0 = performance.now();
-			const entry = (outcome: Pick<TickData, "answers" | "reading" | "motion" | "step" | "error">): TickData => ({
+			const entry = (outcome: Pick<TickData, "answers" | "error">): TickData => ({
 				task: c.task ?? null,
 				tick: c.tick ?? null,
 				role: c.role,
 				decider: model.id,
 				t,
-				arm: (c.facts?.arm ?? null) as Json,
-				recent: (c.facts?.recent ?? []) as unknown as Json,
+				arm: (c.arm ?? null) as Json,
 				state: req.state,
 				questions: req.questions as unknown as Json,
 				frames,
 				wire: { request: recorder.redact(exchange?.request ?? null), response: recorder.redact(exchange?.response ?? null) },
-				ms: { frames: c.facts?.framesMs ?? null, model: Math.round(performance.now() - t0) },
+				ms: { model: Math.round(performance.now() - t0) },
 				usage: (exchange?.usage ?? null) as Json,
 				...outcome,
 			});
@@ -372,19 +332,10 @@ export function recorded(model: DecisionModel, recorder: Recorder): RecordedMode
 					},
 				});
 			} catch (e) {
-				await recorder.tick(entry({ answers: null, reading: null, motion: null, step: null, error: (e as Error).message }));
+				await recorder.tick(entry({ answers: null, error: (e as Error).message }));
 				throw e;
 			}
-			const plan = c.plan?.(answers);
-			await recorder.tick(
-				entry({
-					answers: answers as unknown as Json,
-					reading: (plan?.reading ?? null) as unknown as Json,
-					motion: (plan?.motion ?? null) as Json,
-					step: plan?.step ?? null,
-					error: null,
-				}),
-			);
+			await recorder.tick(entry({ answers: answers as unknown as Json, error: null }));
 			return answers;
 		},
 	};

@@ -2,7 +2,7 @@
   "name": "valet",
   "version": "0.3.0",
   "private": true,
-  "description": "The brain of valet: Jev picks every move of an SO-101 arm, Claude writes Jev's cards, armd owns the hardware.",
+  "description": "The brain of valet: a planner drives an SO-101 arm from the wrist picture, a fast decision model answers its yes/no questions, armd owns the hardware.",
   "type": "module",
   "engines": {
     "node": ">=22.19"
@@ -12,9 +12,6 @@
   },
   "scripts": {
     "valet": "node brain/cli.ts",
-    "eval": "node brain/eval.ts",
-    "calibrate": "node brain/calibrate.ts",
-    "label": "node brain/label.ts",
     "check": "tsc --noEmit"
   },
   "dependencies": {

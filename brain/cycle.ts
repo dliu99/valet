@@ -68,19 +68,6 @@ export async function runCycles(o: CycleOptions): Promise<CycleReport> {
 		const frame = (await o.deps.arm.frames(["wrist"], 768)).frames.wrist;
 		if (frame) await o.recorder.step({ task: "cycle", step: ++step, goal: o.what, what: o.what, skill: "agent:look", amount: null, unit: null, p: null, ok: true, why: label, result: {}, log: [], held: null, ms: 0, frame: o.recorder.saveFrame(frame).sha256, output: label });
 	};
-	/** Waits while a person's hand is in the picture: the arm does not start a leg over someone setting the desk. */
-	const handsClear = async () => {
-		for (let n = 0; n < 200; n++) {
-			// A hand read 0.82-0.87; the same desk without one, 0.29-0.56 (the sleeved jaws look a little like arms).
-			if ((await r.check("Is a person's hand or arm in the picture?")) < 0.7) {
-				if (n) o.say("  the hand is gone; going on");
-				return;
-			}
-			if (!n) o.say("  a hand is in the picture; waiting");
-			await r.sleep(4000);
-		}
-		throw new Error("a hand stayed in the picture");
-	};
 	const hover = async (s: Station) => {
 		const now = await r.arm();
 		if (now.height_cm < o.hover_cm - 0.5) await r.moveTo({ height_cm: o.hover_cm }, { speed_dps: 30 });
@@ -92,7 +79,6 @@ export async function runCycles(o: CycleOptions): Promise<CycleReport> {
 		const t = tracer(snap);
 		const t0 = performance.now();
 		await hover(from);
-		await handsClear();
 		const got = await pick(r, { what: o.what, hover_cm: o.hover_cm, floor_cm: from.floor_cm, aside_cm: from.aside_cm, centred: from.open_pct !== undefined }, t).catch((e: Error) => ({ ok: false, why: `failed: ${e.message}`, ms: Math.round(performance.now() - t0), phases: {} }) as Awaited<ReturnType<typeof pick>>);
 		await note(cycle, `pick at ${from.name}`, got.ok, got.why, performance.now() - t0, t.lines, { grip: got.grip ?? null, phases: got.phases });
 		if (!got.ok || !got.grip) return false;

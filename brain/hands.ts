@@ -42,22 +42,34 @@ const r1 = (v: number) => Math.round(v * 10) / 10;
 
 /** Lowers the spoons straight down until they rest on something, and eases off. What it met, and where it is now. */
 export async function lowerToSurface(r: Robot): Promise<{ height_cm: number; said: string }> {
-	for (let n = 0; n < 16; n++) {
+	let fine = 1;
+	for (let n = 0; n < 24; n++) {
 		const at = await r.arm();
-		const step = at.height_cm > LOW_CM ? STEP_HIGH_CM : STEP_LOW_CM;
+		const step = (at.height_cm > LOW_CM ? STEP_HIGH_CM : STEP_LOW_CM) * fine;
+		let refused = "";
 		const m = await r.move({ height_cm: -step }, { speed_dps: 25 }).catch((e: Error) => {
 			if (!e.message.startsWith("refused")) throw e;
-			return { result: e.message.slice(0, 90), arm: at };
+			refused = e.message.slice(0, 90);
+			return { result: "refused", arm: at };
 		});
+		// A refused step moved nothing: the desk (or the arm's reach) is less than a step away. Half the step, down to
+		// 2 mm, before calling it the lowest. (Stopping at the first refusal left the tips up to 1 cm above the desk,
+		// and a pinch from there passed over a slice lying on it, five times in a row.)
+		if (refused) {
+			if (step > 0.25) {
+				fine /= 2;
+				continue;
+			}
+			return { height_cm: at.height_cm, said: `at ${at.height_cm} cm, as low as armd lets the spoons go here (${refused}): the desk itself, or the arm's reach at this tilt` };
+		}
 		if (m.result !== "moved" || at.height_cm - m.arm.height_cm < step * MET_SHARE) {
-			const rested = m.result === "moved" || m.result.startsWith("stopped");
-			if (rested) await r.move({ height_cm: OFF_FLOOR_CM }, { speed_dps: 15 }).catch(() => undefined);
+			await r.move({ height_cm: OFF_FLOOR_CM }, { speed_dps: 15 }).catch(() => undefined);
 			const now = await r.arm();
-			return { height_cm: now.height_cm, said: rested ? `the spoons came to rest on something at ${m.arm.height_cm} cm (a step down made no headway) and eased off to ${now.height_cm} cm` : `stopped at ${now.height_cm} cm: armd lets them go no lower here (${m.result})` };
+			return { height_cm: now.height_cm, said: `the spoons came to rest on something at ${m.arm.height_cm} cm (${m.result === "moved" ? "a step down made no headway" : m.result}) and eased off to ${now.height_cm} cm` };
 		}
 	}
 	const now = await r.arm();
-	return { height_cm: now.height_cm, said: `still going down at ${now.height_cm} cm after 16 steps` };
+	return { height_cm: now.height_cm, said: `still going down at ${now.height_cm} cm after 24 steps` };
 }
 
 export interface Pinch {

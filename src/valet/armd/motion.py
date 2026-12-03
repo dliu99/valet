@@ -35,10 +35,11 @@ PINCH_TOUCH_PCT = 0.6
 PINCH_HARD_GAVE_FRACTION = 0.45
 PINCH_BACK_OFF_PCT = 1.5
 # A move that watches the grip: jaws that were held this far from where they were sent are holding something, and
-# they have lost it when they come within this much of it (or a third of the first gap) for this many ticks.
+# they have lost it when they come within this much of it for this many ticks. Not a share of the first gap: a slice
+# lifted free of what it lay on bends between the spoons and pushes back far less (4.5% fell to 1.0%, still held).
 HELD_APART_PCT = 0.5
 SLIPPED_WITHIN_PCT = 0.3
-SLIPPED_TICKS = 4
+SLIPPED_TICKS = 5
 DELTA_FIELDS = ("pan_deg", "reach_m", "height_m", "pitch_deg", "roll_deg")
 TELEOP_TIP_AXES = ("side", "reach", "height")
 TELEOP_TILT_AXES = ("pitch", "roll")
@@ -282,11 +283,10 @@ class Mover:
         # it. Watched every tick, so a lift that has lost its load stops within a few ticks instead of at the top.
         first = self.guard.read()
         apart0 = float(first.q[GRIPPER] - start[GRIPPER])
-        near = max(SLIPPED_WITHIN_PCT, apart0 / 3)
         run = [0]
 
         def slipped(r: Reading, goal: np.ndarray) -> bool:
-            run[0] = run[0] + 1 if r.q[GRIPPER] - goal[GRIPPER] < near else 0
+            run[0] = run[0] + 1 if r.q[GRIPPER] - goal[GRIPPER] < SLIPPED_WITHIN_PCT else 0
             return run[0] >= SLIPPED_TICKS
 
         holding = apart0 >= HELD_APART_PCT

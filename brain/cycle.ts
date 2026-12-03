@@ -16,8 +16,7 @@ export interface Station {
 	spot: Spot;
 	/** What it lies in, when its walls limit the spoons. */
 	container?: string;
-	/** Where the descent stops and feeling for the thing starts, as low as the spoons go here, and where a carried thing is let go. */
-	feel_from_cm: number;
+	/** As low as the spoons go here (what the thing lies on), and where a carried thing is let go. */
 	floor_cm: number;
 	release_cm: number;
 	/** The spoons' tilt for a pick here: close in and low the arm only reaches steeper tilts. */
@@ -33,7 +32,6 @@ export interface CycleOptions {
 	hover_cm: number;
 	roll_deg: number;
 	open_pct: number;
-	squeeze_pct: number;
 	label: string;
 	log: string;
 	deps: ProgramDeps;
@@ -61,6 +59,11 @@ export async function runCycles(o: CycleOptions): Promise<CycleReport> {
 		const frame = (await o.deps.arm.frames(["wrist"], 768)).frames.wrist;
 		await o.recorder.step({ task: "cycle", step: ++step, goal: `${o.what}: ${o.a.name} <-> ${o.b.name}`, what: o.what, skill: `agent:${leg.split(" ")[0]}`, amount: null, unit: null, p: null, ok, why: `cycle ${cycle} ${leg}: ${why}`, result: extra as never, log: log.splice(0), held: null, ms: Math.round(ms), frame: frame ? o.recorder.saveFrame(frame).sha256 : null, output: lines.join("\n") });
 	};
+	/** A picture kept in the run as a step of its own, so the export shows what the hands saw between the lines. */
+	const snap = async (label: string) => {
+		const frame = (await o.deps.arm.frames(["wrist"], 768)).frames.wrist;
+		if (frame) await o.recorder.step({ task: "cycle", step: ++step, goal: o.what, what: o.what, skill: "agent:look", amount: null, unit: null, p: null, ok: true, why: label, result: {}, log: [], held: null, ms: 0, frame: o.recorder.saveFrame(frame).sha256, output: label });
+	};
 	const hover = async (s: Station) => {
 		const now = await r.arm();
 		if (now.height_cm < o.hover_cm - 0.5) await r.moveTo({ height_cm: o.hover_cm }, { speed_dps: 30 });
@@ -69,18 +72,18 @@ export async function runCycles(o: CycleOptions): Promise<CycleReport> {
 	};
 	/** One leg: the thing from `from` to `to`. False when it could not be picked up or was lost on the way. */
 	const carry = async (cycle: number, from: Station, to: Station): Promise<boolean> => {
-		const t = tracer();
+		const t = tracer(snap);
 		const t0 = performance.now();
 		await hover(from);
-		const got = await pick(r, { what: o.what, ...(from.container ? { container: from.container } : {}), feel_from_cm: from.feel_from_cm, floor_cm: from.floor_cm, squeeze_pct: o.squeeze_pct }, t);
-		await note(cycle, `pick at ${from.name}`, got.ok, got.why, performance.now() - t0, t.lines, { tries: got.tries, grip: got.grip ?? null });
+		const got = await pick(r, { what: o.what, hover_cm: o.hover_cm, floor_cm: from.floor_cm }, t);
+		await note(cycle, `pick at ${from.name}`, got.ok, got.why, performance.now() - t0, t.lines, { grip: got.grip ?? null });
 		if (!got.ok || !got.grip) return false;
 		// The grip was taken where the corrections ended, which is where the thing is: the next visit starts there.
 		const at = await r.arm();
 		from.spot = { pan_deg: at.pan_deg, reach_cm: at.reach_cm };
 		from.release_cm = got.grip.height_cm;
 		const t1 = performance.now();
-		const t2 = tracer();
+		const t2 = tracer(snap);
 		const put = await place(r, { to: to.spot, carry_cm: o.hover_cm, down_cm: to.release_cm, grip: got.grip as Grip }, t2);
 		await note(cycle, `place at ${to.name}`, put.ok, put.why, performance.now() - t1, t2.lines, {});
 		return put.ok;

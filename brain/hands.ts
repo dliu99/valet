@@ -13,11 +13,12 @@ export interface Spot {
 }
 
 /**
- * The decision model is sure no spoon is over the thing only at or below this. Swept on the arm, "is a spoon covering
- * it" read 0.11-0.16 with clear room on both sides and 0.71-0.87 covered; the readings between (0.3-0.45) were a spoon
- * at the crust, and a pinch from there dug the spoon into the bread. Anything above this is treated as covered.
+ * No spoon is over the thing at or below this. On frames whose truth is known, "is a spoon covering it" read 0.17-0.45
+ * with room on both sides (higher with a second slice in view) and 0.69-0.87 with a spoon on the bread, including the
+ * frame before the pinch that dug in (0.75). A stricter line (0.25) called half the clear frames covered and sent the
+ * spoons wandering; naming which bread, or cropping to the spoon tips, read no better.
  */
-const CLEAR = 0.25;
+const CLEAR = 0.5;
 /** Room given on each side once the thing fills the gap: this much wider, shifted left by what half of that is at the tips. */
 const ROOM_PCT = 6;
 const ROOM_SHIFT_CM = 1;
@@ -186,7 +187,11 @@ async function downToFloor(r: Robot, floor_cm: number, t: Trace): Promise<number
 	for (let n = 0; n < 12; n++) {
 		const at = await r.arm();
 		if (at.height_cm <= floor_cm + 0.05) break;
-		const m = await r.move({ height_cm: -Math.min(FLOOR_STEP_CM, at.height_cm - floor_cm) }, { speed_dps: 15 });
+		// armd refusing to go lower (the desk, or the arm's reach at this tilt) is the floor too.
+		const m = await r.move({ height_cm: -Math.min(FLOOR_STEP_CM, at.height_cm - floor_cm) }, { speed_dps: 15 }).catch((e: Error) => {
+			if (!e.message.startsWith("refused")) throw e;
+			return { result: e.message.slice(0, 60), arm: at };
+		});
 		if (m.result !== "moved" || at.height_cm - m.arm.height_cm < FLOOR_MET_CM) {
 			t.say(`on the floor at ${m.arm.height_cm} cm (${m.result === "moved" ? "no headway" : m.result})`);
 			await r.move({ height_cm: OFF_FLOOR_CM }, { speed_dps: 15 });

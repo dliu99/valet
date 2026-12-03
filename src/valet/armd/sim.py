@@ -16,8 +16,8 @@ from PIL import Image, ImageFilter
 from .frames import Capture, NoFrame
 from .guard import Clock
 from .kinematics import ARM, MOTORS, Kinematics
-from .simscene import BOXES, PARKED_XY, SIDE_CAMERA, WRIST_CAMERA, BoxSpec, SceneSpec, box_name, build, mujoco
-from .simtask import CATEGORIES, Episode, Polar, episode, score
+from .simscene import BOXES, FOODS, PARKED_XY, SIDE_CAMERA, WRIST_CAMERA, BoxSpec, SceneSpec, box_name, build, mujoco
+from .simtask import CATEGORIES, Episode, Polar, episode, sandwich_score, score
 
 START_JOINTS = (0.0, -27.2, -1.0, 88.2, -90.0, 60.0)
 AMPS_PER_NM = 0.9
@@ -78,6 +78,7 @@ class SimWorld:
         self.box_geom = [mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_GEOM, box_name(i)) for i in range(BOXES)]
         self.box_qadr = [m.jnt_qposadr[mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_JOINT, box_name(i))] for i in range(BOXES)]
         self.target_geom = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_GEOM, "target")
+        self.food_mat = {f: mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_MATERIAL, f) for f in FOODS}
         for a in self.act:
             m.actuator_gainprm[a, 0] = spec.servo.kp
             m.actuator_biasprm[a, 1:3] = [-spec.servo.kp, -spec.servo.kv]
@@ -96,7 +97,12 @@ class SimWorld:
                 m.geom_size[g] = [b.w / 2, b.d / 2, b.h / 2]
                 m.geom_rbound[g] = float(np.linalg.norm(m.geom_size[g]))
                 m.geom_aabb[g] = [0, 0, 0, *m.geom_size[g]]
-                m.geom_rgba[g] = b.rgba
+                m.geom_rgba[g] = (1, 1, 1, 1) if b.food else b.rgba
+                m.geom_matid[g] = self.food_mat[b.food] if b.food else -1
+                m.geom_friction[g][0] = b.friction
+                body = self.box_body[i]
+                m.body_mass[body] = b.mass_kg
+                m.body_inertia[body] = [b.mass_kg / 12 * (b.d ** 2 + b.h ** 2), b.mass_kg / 12 * (b.w ** 2 + b.h ** 2), b.mass_kg / 12 * (b.w ** 2 + b.d ** 2)]
                 yaw = np.radians(b.yaw_deg)
                 d.qpos[self.box_qadr[i]:self.box_qadr[i] + 7] = [b.x, b.y, tz + b.h / 2, np.cos(yaw / 2), 0, 0, np.sin(yaw / 2)]
             half = ep.target_size_m / 2
@@ -200,7 +206,7 @@ class SimWorld:
             pan, reach = self.polar.of(float(p[0]), float(p[1]))
             tips[k] = {"x": round(float(p[0]), 4), "y": round(float(p[1]), 4), "z": round(float(p[2] - tz), 4), "pan_deg": round(pan, 2), "reach_m": round(reach, 4)}
         return {**ep.as_json(), "target": target, "t": round(float(d.time), 2), "objects": objects, "tips": tips,
-                "score": score(ep, objects[0], tz)}
+                "score": sandwich_score(objects, tz) if ep.category == "sandwich" else score(ep, objects[0], tz)}
 
 
 class SimArm:

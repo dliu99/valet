@@ -15,14 +15,14 @@ FLOOR_M = 0.003
 
 
 class Clearance:
-    def __init__(self, table_z: float):
+    def __init__(self, table_z: float, spoons: bool = False):
         import mujoco
 
         from .simscene import SceneSpec, build
 
         self.mj = mujoco
         self.table_z = table_z
-        self.model = build(SceneSpec(table_z=table_z))
+        self.model = build(SceneSpec(table_z=table_z, spoons=spoons))
         self.data = mujoco.MjData(self.model)
         self.qadr = [self.model.jnt_qposadr[mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_JOINT, j)] for j in MOTORS]
         body_names = [mujoco.mj_id2name(self.model, mujoco.mjtObj.mjOBJ_BODY, i) for i in range(self.model.nbody)]
@@ -32,7 +32,7 @@ class Clearance:
             if body not in BODIES:
                 continue
             # A plain int: `x in (enum, ...)` compares enum == numpy int, which is always False (the boxes, spheres
-            # and capsules on the jaws were left out of the desk check).
+            # and capsules on the jaws, and the spoons, were left out).
             t = int(self.model.geom_type[g])
             if t == mujoco.mjtGeom.mjGEOM_MESH:
                 mid = self.model.geom_dataid[g]
@@ -64,3 +64,27 @@ class Clearance:
             if z < best:
                 best, part = z, name
         return best - self.table_z, part
+
+    def closing_normal(self, q_deg: np.ndarray) -> np.ndarray:
+        """The direction the fixed jaw's inner face looks (toward the moving jaw), in the world, at `q_deg`."""
+        m, d, mj = self.model, self.data, self.mj
+        d.qpos[self.qadr] = np.radians(np.asarray(q_deg, float)[: len(self.qadr)])
+        mj.mj_kinematics(m, d)
+        return d.xmat[mj.mj_name2id(m, mj.mjtObj.mjOBJ_BODY, "gripper")].reshape(3, 3)[:, 0].copy()
+
+    def jaw_ends(self, q_deg: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """Where the fixed and the moving jaw reach to, in the world: the far end of each spoon when they are fitted,
+        else each jaw's tip. A grasp measures its opening and where to stand between these."""
+        m, d, mj = self.model, self.data, self.mj
+        d.qpos[self.qadr] = np.radians(np.asarray(q_deg, float)[: len(self.qadr)])
+        mj.mj_kinematics(m, d)
+        out = []
+        for spoon, along, tip in (("fixed_spoon", 2, "fixed_jaw_sph_tip1"), ("moving_spoon", 1, "moving_jaw_sph_tip1")):
+            g = mj.mj_name2id(m, mj.mjtObj.mjOBJ_GEOM, spoon)
+            if g < 0:
+                out.append(d.geom_xpos[mj.mj_name2id(m, mj.mjtObj.mjOBJ_GEOM, tip)].copy())
+                continue
+            end = np.zeros(3)
+            end[along] = -m.geom_size[g][along]
+            out.append(d.geom_xpos[g] + d.geom_xmat[g].reshape(3, 3) @ end)
+        return out[0], out[1]

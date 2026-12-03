@@ -84,6 +84,7 @@ A skill is a written procedure for one kind of task. Load the one that fits with
 - spoons: set how far apart the spoons are. Returns the picture after, and says when they stopped early on something.
 - step_until: repeat one small step (close, open, down, up, left, right, out, in) until a fast vision model answers yes to your question about the picture, or the step count runs out, or the arm meets something. It runs without you in between, a couple of seconds a step: use it whenever you would otherwise step and look several times for one yes/no fact.
 - check: one yes/no question to the fast vision model about the picture now, with the probability of yes.
+- choose: the fast vision model picks which of several statements best describes the picture now. It sees only the picture, not your plan: ask about what is visible, list the real alternatives, and never put the answer you hope for into the question.
 - look: the picture and the arm's state now.
 
 ## How to work
@@ -120,6 +121,11 @@ const TOOLS: Tool[] = [
 		name: "check",
 		description: "Asks the fast vision model a yes/no question about the wrist picture now (about 1 s). Returns the probability of yes.",
 		parameters: { type: "object", properties: { question: { type: "string" } }, required: ["question"] },
+	},
+	{
+		name: "choose",
+		description: "The fast vision model picks which of 2-5 statements best describes the wrist picture now, with its probability. Give alternatives that cover what could be true, including the one you fear.",
+		parameters: { type: "object", properties: { question: { type: "string" }, options: { type: "array", items: { type: "string" }, minItems: 2, maxItems: 5 } }, required: ["question", "options"] },
 	},
 	{ name: "look", description: "The current wrist picture and the arm's state.", parameters: { type: "object", properties: {} } },
 	{
@@ -192,6 +198,14 @@ export async function runAgent(o: AgentOptions): Promise<AgentReport> {
 		switch (c.name) {
 			case "look":
 				return { content: await seen("The picture now."), line: "look" };
+			case "choose": {
+				const options = (Array.isArray(a.options) ? a.options : []).map(String).slice(0, 5);
+				if (options.length < 2) return { content: [text("choose needs 2-5 options.")], line: "choose: bad arguments" };
+				const q = String(a.question ?? "");
+				const picked = await r.choose(q, Object.fromEntries(options.map((o, i) => [String(i + 1), o])));
+				const said = options[Number(picked.choice) - 1] ?? "none of them";
+				return { content: [text(`It picked: "${said}" (p ${picked.p}).`)], line: `choose "${q}": "${said}" (p ${picked.p})` };
+			}
 			case "check": {
 				const q = String(a.question ?? "");
 				const p = await r.check(q);

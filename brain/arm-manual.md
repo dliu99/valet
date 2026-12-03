@@ -29,7 +29,9 @@ nearly shut (the spoons touch), 36-39% is about one slice of sandwich bread apar
 moving spoon swings out of the picture. The spoons close **left-right**: the fixed spoon on the arm's left, the
 moving one closing in from the right.
 
-The moving spoon's tip swings back along the spoons as it opens, so the two tips are not at the same height. At roll
+The moving spoon's tip swings back along the spoons as it opens: opened about a slice wide (40%) it is about 3 cm
+nearer the base than the fixed spoon's tip (read off pictures, not measured), and the two tips are not at the same
+height. At roll
 -90 the moving (right) tip is the higher one; at roll -105 the fixed (left) tip is. They are level somewhere between.
 
 ## The camera

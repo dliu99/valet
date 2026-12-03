@@ -181,7 +181,7 @@ export function makeRobot(id: string, deps: ProgramDeps, stop: AbortSignal, log:
 			await settled();
 			const prompts = samPrompts(what);
 			const s = await deps.arm.segment(prompts);
-			await deps.recorder.sam({ task: id, t: Date.now(), prompts, found: prompts.flatMap((p) => { const r = s.results[p]; return r?.found ? [{ prompt: p, n: null, score: r.score, box: r.box }] : []; }), ms: s.ms });
+			await deps.recorder.sam({ task: id, t: Date.now(), prompts, found: prompts.flatMap((p) => { const r = s.results[p]; return r?.found ? [{ prompt: p, n: null, score: r.score, box: r.box }] : []; }), outlined: null, ms: s.ms });
 			// The head noun stands in only when it names one thing in view: among look-alikes it may be the wrong one.
 			const hit = prompts.find((p, i) => s.results[p]?.found && (i === 0 || s.results[p]!.count === 1)) ?? what;
 			return { ...(await placeMask(s.results[hit], s.frame, opts.height_cm ?? 0, (u, v, aspect, h) => deps.arm.locate(u, v, aspect, h))), frame: s.frame.sha256, ms: s.ms, prompt: hit };
@@ -196,7 +196,7 @@ export function makeRobot(id: string, deps: ProgramDeps, stop: AbortSignal, log:
 			await settled();
 			const prompts = [...new Set([...samPrompts(what), "object"])];
 			const s = await deps.arm.segment(prompts, { candidates: true });
-			await deps.recorder.sam({ task: id, t: Date.now(), prompts, found: (s.candidates ?? []).map((c) => ({ prompt: c.prompt, n: c.n, score: c.score, box: c.box })), ms: s.ms });
+			await deps.recorder.sam({ task: id, t: Date.now(), prompts, found: (s.candidates ?? []).map((c) => ({ prompt: c.prompt, n: c.n, score: c.score, box: c.box })), outlined: s.outlined ? deps.recorder.saveFrame(s.outlined).sha256 : null, ms: s.ms });
 			// One candidate at a time: armd's server queues 5 connections, and placing one mask takes 5 at once.
 			const placed = [];
 			for (const c of s.candidates ?? []) placed.push({ n: c.n, prompt: c.prompt, ...(await placeMask(c, s.frame, opts.height_cm ?? 0, (u, v, aspect, h) => deps.arm.locate(u, v, aspect, h))) });

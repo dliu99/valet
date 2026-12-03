@@ -53,7 +53,7 @@ export async function serveUI(opts: UIOptions): Promise<Server> {
 			const url = new URL(req.url ?? "/", "http://localhost");
 			const parts = url.pathname.split("/").filter(Boolean);
 			if (await app(req, res, url, send, () => readBody(req))) return;
-			if (req.method === "GET" && url.pathname === "/") return send(200, readFileSync(PAGE), "text/html; charset=utf-8");
+			if (req.method === "GET" && url.pathname === "/dev") return send(200, readFileSync(PAGE), "text/html; charset=utf-8");
 			if (req.method === "GET" && parts[0] === "frames" && /^[0-9a-f]{64}\.jpg$/.test(parts[1] ?? "")) {
 				const file = join(store.framesDir, parts[1]!);
 				return existsSync(file) ? send(200, readFileSync(file), "image/jpeg", "max-age=31536000, immutable") : send(404, { error: "no such frame" });

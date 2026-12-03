@@ -32,6 +32,7 @@ button.chip:hover { border-color: var(--line-2); color: var(--text); }
 .chip .led { width: 7px; height: 7px; border-radius: 50%; background: var(--faint); }
 .chip.good .led { background: var(--ok); box-shadow: 0 0 8px var(--ok); }
 .chip.warn .led { background: var(--decider); }
+a.chip { text-decoration: none; }
 .chip.bad { color: var(--bad); } .chip.bad .led { background: var(--bad); }
 #keysChip.on { color: var(--text); border-color: color-mix(in srgb, var(--skill) 60%, transparent); background: color-mix(in srgb, var(--skill) 14%, transparent); }
 #keysChip.on .led { background: var(--skill); box-shadow: 0 0 8px var(--skill); }
@@ -43,6 +44,7 @@ button.chip:hover { border-color: var(--line-2); color: var(--text); }
 #frame { position: relative; width: 100%; height: 100%; }
 #frame > img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; display: block; }
 #boxes { position: absolute; inset: 0; pointer-events: none; }
+#frame > #samView { transition: opacity .5s; }
 .box { position: absolute; border: 2px solid var(--sam); border-radius: 6px; box-shadow: 0 0 0 1px rgba(0,0,0,.35), 0 0 18px color-mix(in srgb, var(--sam) 40%, transparent); transition: opacity .6s; }
 .box span { position: absolute; left: -2px; top: -22px; font: 600 11px/1 var(--mono); padding: 4px 6px; border-radius: 5px 5px 5px 0; background: var(--sam); color: #04121c; white-space: nowrap; }
 #nofeed { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; color: var(--dim); padding: 24px; }
@@ -177,6 +179,7 @@ form#cmd { display: flex; align-items: center; gap: 10px; padding: 12px 16px 16p
     <div class="brand">valet</div>
     <span id="conn" class="chip"><span class="led"></span><span>connecting…</span></span>
     <div class="spacer"></div>
+    <a id="devLink" class="chip" href="/dev" title="The debug UI: every step of every run, with its wire request and response">Debug</a>
     <button id="keysChip" class="chip" title="Drive the arm from the keyboard (K)"><span class="led"></span><span id="keysText">Keys off</span><kbd>K</kbd></button>
     <button id="helpBtn" class="chip" title="Keys (?)">Keys help <kbd>?</kbd></button>
     <button id="limpBtn" class="chip danger" title="Torque off: the arm goes limp and drops whatever it holds; always allowed">Torque off</button>
@@ -185,6 +188,7 @@ form#cmd { display: flex; align-items: center; gap: 10px; padding: 12px 16px 16p
   <main id="stage">
     <div id="frame">
       <img id="wrist" alt="wrist camera">
+      <img id="samView" alt="SAM 3's outlines" hidden>
       <div id="boxes"></div>
       <div id="nofeed" hidden></div>
     </div>
@@ -286,13 +290,13 @@ function renderActor() {
   actorBox.className = `ov card k-${kind}${live || starting ? " live" : ""}`;
   const who = starting ? "starting" : a ? (a.kind === "idle" ? (live ? "done" : run ? `last run · ${a.who}` : "ready") : a.who) : "ready";
   const what = starting ? `valet ${now.task.mode === "do" ? "do" : "agent"}: ${now.task.text}`
-    : a ? a.text : now?.armd?.error ? "armd is not answering" : "Type or speak a task below, or press K to drive with the keys.";
-  actorBox.replaceChildren(
+    : a ? a.text : now?.armd?.error ? `No arm: ${now.armd.error}` : "Type or speak a task below, or press K to drive with the keys.";
+  actorBox.replaceChildren(...[
     h("div", { class: "who" }, h("span", { class: "dot" }), h("span", {}, who), KIND_LABEL[kind] && (live || starting) ? h("span", { class: "kind" }, KIND_LABEL[kind]) : null,
       live ? h("span", { class: "since num" }, ago(Date.now() - actorSince)) : null),
     h("div", { class: "what" }, what),
     run && (live || a?.kind === "idle") ? h("div", { class: "goal" }, h("span", { class: "num" }, `#${run.id}`), h("b", {}, run.goal),
-      h("span", { class: "num" }, live ? clockOf(Date.now() - run.startedAt) : run.endedAt ? clockOf(run.endedAt - run.startedAt) : "")) : null);
+      h("span", { class: "num" }, live ? clockOf(Date.now() - run.startedAt) : run.endedAt ? clockOf(run.endedAt - run.startedAt) : "")) : null].filter(Boolean));
 }
 
 let decisionSig = null;
@@ -342,24 +346,31 @@ function renderFeed() {
   list.scrollTop = list.scrollHeight;
 }
 
+/** How long SAM 3's outlined picture stays over the live camera. */
+const SAM_VIEW_MS = 2500;
 let samSig = null, samSeen = 0;
 function renderSam() {
   const s = now?.sam, boxes = $("#boxes");
   const show = s && now.run?.live && mainCam === "wrist";
-  if (!show) { boxes.replaceChildren(); samSig = null; return; }
+  const view = $("#samView");
+  if (!show) { boxes.replaceChildren(); samSig = null; view.hidden = true; return; }
   if (s.key !== samSig) {
     samSig = s.key; samSeen = Date.now();
+    // What SAM 3 saw, outlined and numbered, takes the picture's place for a moment; then the live camera is back.
+    if (s.outlined) { view.src = `/frames/${s.outlined}.jpg`; view.hidden = false; } else view.hidden = true;
     boxes.replaceChildren(...s.found.map((f) => h("div", { class: "box", style: `left:${f.box.left * 100}%;top:${f.box.top * 100}%;width:${(f.box.right - f.box.left) * 100}%;height:${(f.box.bottom - f.box.top) * 100}%` },
       h("span", {}, `${f.n != null ? `${f.n} · ` : ""}${f.prompt} ${p2(f.score)}`))));
   }
   // The arm keeps moving after SAM looks, so the boxes fade out over a few seconds.
   const age = Date.now() - samSeen;
   boxes.style.opacity = age < 4000 ? "1" : age < 7000 ? String(1 - (age - 4000) / 3000) : "0";
+  view.style.opacity = age < SAM_VIEW_MS ? "1" : "0";
+  if (age > SAM_VIEW_MS + 600) view.hidden = true;
 }
 
 function renderHud() {
   const s = now?.armd?.state, hud = $("#hud");
-  if (!s) { hud.replaceChildren(h("div", { class: "g" }, h("span", {}, "armd"), h("b", {}, now?.armd?.error ? "not answering" : "…"))); return; }
+  if (!s) { hud.replaceChildren(h("div", { class: "g" }, h("span", {}, "armd"), h("b", {}, now?.armd?.error ? "no arm" : "…"))); return; }
   const g = (label, value, cls = "") => h("div", { class: `g ${cls}` }, h("span", {}, label), h("b", { class: "num" }, value));
   hud.replaceChildren(...[
     g("pan", `${fx(s.pan_deg)}°`), g("reach", `${fx(s.reach_m * 100)} cm`), g("height", `${fx(s.height_m * 100)} cm`),
@@ -370,13 +381,14 @@ function renderHud() {
 }
 
 function renderConn() {
+  $("#devLink").href = now?.run ? `/dev?run=${now.run.id}` : "/dev";
   const c = $("#conn"), a = now?.armd;
   if (!reachable) { c.className = "chip bad"; c.lastChild.textContent = "app server not answering"; return; }
   if (!a) return;
-  if (a.error) { c.className = "chip bad"; c.lastChild.textContent = `armd not answering`; c.title = `${a.url}: ${a.error}`; return; }
+  if (a.error) { c.className = "chip bad"; c.lastChild.textContent = "no arm"; c.title = `${a.url}: ${a.error}`; return; }
   const s = a.state;
   c.className = `chip ${s.allow_motion ? "good" : "warn"}`;
-  c.lastChild.textContent = `${s.kind === "so101" ? "SO-101" : s.kind}${s.allow_motion ? "" : " · motion off"}`;
+  c.lastChild.textContent = `SO-101 · ${Object.keys(s.joints).length} servos · torque ${s.torque ? "on" : "off"}${s.allow_motion ? "" : " · motion off"}`;
   c.title = `armd ${a.url}${s.allow_motion ? "" : ": allow_motion = false, so it will not move"}`;
 }
 
@@ -385,7 +397,7 @@ function renderNoFeed() {
   const cams = now?.armd?.cams ?? {}, box = $("#nofeed");
   // The side camera was the main view, and it is gone: back to the wrist.
   if (mainCam === "side" && typeof cams.side === "string" && cams.wrist === null) { mainCam = "wrist"; streamCams(); }
-  const why = now?.armd?.error ? `armd at ${now.armd.url} is not answering: ${now.armd.error}` : cams[mainCam];
+  const why = now?.armd?.error ?? cams[mainCam];
   box.hidden = !why;
   if (why) box.replaceChildren(h("div", {}, h("b", {}, `No ${mainCam} picture`), why));
   const pipOk = cams[mainCam === "wrist" ? "side" : "wrist"] === null;

@@ -69,7 +69,7 @@ arm directly: after every action it sees the wrist picture and the arm's state, 
 tools (move or move_to the jaw tips, tilt, roll, grip, locate things with SAM 3). No skill menu: it plans, looks and
 corrects. Runs record into the same store, so `valet ui` shows them.
 
-`valet app` serves the person's page at `http://127.0.0.1:8760/app` (the same server as `valet ui`). The live wrist
+`valet app` serves the person's page at `http://127.0.0.1:8760` (the same server as `valet ui`, whose debug UI is at `/dev`). The live wrist
 camera fills it (the side camera in the corner; click to swap), and over the picture: who is acting in the running run
 (the planner thinking, the decision model choosing, a skill moving, SAM 3 outlining), the decision model's latest
 answer with its probabilities and the picture it was shown, the planner's words and tool calls, SAM 3's boxes, and the

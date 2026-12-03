@@ -14,7 +14,7 @@ import { ctx, RunDoc, RunIndex, type RunState, type SamData, type StepData, type
  * The app (ui/app.html): the person's page for the arm. The live cameras fill it; over them, who is acting in the
  * running run, the decision model's latest answers, the planner's words and SAM 3's boxes; keys drive the arm; a task
  * typed or spoken (Whistle, voice/) starts a run as `valet agent` or `valet do` in a child process.
- * Served by brain/ui.ts beside the debug UI, which keeps every record; this page shows only what is happening now.
+ * Served by brain/ui.ts at / (the debug UI, which keeps every record, is at /dev); this page shows only what is happening now.
  */
 
 const PAGE = new URL("../ui/app.html", import.meta.url);
@@ -66,7 +66,7 @@ export function appRoutes(o: AppOptions): AppRoute {
 
 	return async (req, res, url, send, body) => {
 		const path = url.pathname;
-		if (req.method === "GET" && path === "/app") {
+		if (req.method === "GET" && path === "/") {
 			send(200, readFileSync(PAGE), "text/html; charset=utf-8");
 			return true;
 		}
@@ -84,7 +84,9 @@ export function appRoutes(o: AppOptions): AppRoute {
 		if (req.method === "POST" && path === "/api/task") {
 			const t = JSON.parse(await body()) as TaskAsk;
 			const running = await liveRun(o.store);
+			const armd = await feed.state();
 			if (running) send(409, { error: `run #${running.id} is driving the arm: stop it first` });
+			else if (armd.error) send(409, { error: `no arm: ${armd.error}` });
 			else send(...tasks.start(t));
 			return true;
 		}
@@ -194,6 +196,8 @@ function cameraFeed(arm: ArmClient) {
 		while (watchers.size) {
 			const t0 = Date.now();
 			try {
+				const real = await read();
+				if (real.error) throw new Error(real.error);
 				const look = await arm.frames(CAMS, FRAME_SIDE);
 				const frames: Shot["frames"] = {};
 				for (const [cam, f] of Object.entries(look.frames)) frames[cam as Cam] = Buffer.from(f.data_b64, "base64");
@@ -207,6 +211,18 @@ function cameraFeed(arm: ArmClient) {
 		polling = false;
 	};
 	let state: { at: number; value: Promise<{ state: ArmState | null; error: string | null }> } | undefined;
+	/** The arm's state, only from an armd on the servo bus: a fake or simulated arm is no arm to this page. */
+	function read() {
+		if (!state || Date.now() - state.at > STATE_MS)
+			state = {
+				at: Date.now(),
+				value: arm.state().then(
+					(s) => (s.kind === "so101" ? { state: s, error: null } : { state: null, error: `armd is running a ${s.kind} arm, not the SO-101's servos: restart it without --${s.kind}` }),
+					(e: Error) => ({ state: null, error: e.message }),
+				),
+			};
+		return state.value;
+	}
 	return {
 		watch(fn: (s: Shot) => void): () => void {
 			watchers.add(fn);
@@ -215,17 +231,7 @@ function cameraFeed(arm: ArmClient) {
 		},
 		/** Each camera: null when it gives frames, else why not; unknown until a page has watched. */
 		cams: (): Partial<Record<Cam, string | null>> => (shot.at ? Object.fromEntries(CAMS.map((c) => [c, shot.frames[c] ? null : (shot.missing[c] ?? "no frame")])) : {}),
-		state() {
-			if (!state || Date.now() - state.at > STATE_MS)
-				state = {
-					at: Date.now(),
-					value: arm.state().then(
-						(s) => ({ state: s, error: null }),
-						(e: Error) => ({ state: null, error: e.message }),
-					),
-				};
-			return state.value;
-		},
+		state: read,
 	};
 }
 

@@ -91,6 +91,8 @@ export interface SamData {
 	t: number;
 	prompts: string[];
 	found: { prompt: string; n: number | null; score: number; box: { left: number; top: number; right: number; bottom: number } }[];
+	/** candidates(): the frame as SAM 3 outlined and numbered it, under runs/frames; null for segment(). Absent in older records. */
+	outlined: string | null;
 	ms: number;
 }
 

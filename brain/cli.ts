@@ -84,7 +84,7 @@ async function main(): Promise<number> {
 		const store = await openStore(config.runsDir, { readOnly: true });
 		await serveUI({ store, config, chat: chatModels(config), port: config.uiPort });
 		const base = `http://127.0.0.1:${config.uiPort}`;
-		console.log(cmd === "app" ? `app on ${base}/app (debug UI on ${base})` : `debug UI on ${base} (runs read-only; the console's buttons drive armd); the app is ${base}/app`);
+		console.log(cmd === "app" ? `app on ${base} (debug UI on ${base}/dev)` : `debug UI on ${base}/dev (runs read-only; the console's buttons drive armd); the app is ${base}`);
 		return new Promise(() => {});
 	}
 
@@ -111,7 +111,7 @@ async function doGoal(text: string | undefined, what: string | undefined, to: st
 		if (withUI) {
 			// A standing `valet ui` already shows this run: it reads the same store.
 			const served = await serveUI({ store, config, chat, port: config.uiPort }).catch((e: NodeJS.ErrnoException) => (e.code === "EADDRINUSE" ? null : Promise.reject(e)));
-			console.log(served ? `debug UI on http://127.0.0.1:${config.uiPort}` : `debug UI already serving on http://127.0.0.1:${config.uiPort}`);
+			console.log(served ? `debug UI on http://127.0.0.1:${config.uiPort}/dev` : `debug UI already serving on http://127.0.0.1:${config.uiPort}/dev`);
 		}
 		console.log(`run #${id}: ${text}\nobject ${what}${to ? `, onto ${to}` : ""}, decider ${decider.id}, armd ${arm.url}`);
 		void follow(store, id);
@@ -138,7 +138,7 @@ async function agentCommand(command: string | undefined, modelSpec: string, conf
 		const id = await startRun(store, { pid: process.pid, kind: "do", goal: command, planner: modelSpec, decider: `agent:${modelSpec}` });
 		if (withUI) {
 			const served = await serveUI({ store, config, chat, port: config.uiPort }).catch((e: NodeJS.ErrnoException) => (e.code === "EADDRINUSE" ? null : Promise.reject(e)));
-			console.log(served ? `debug UI on http://127.0.0.1:${config.uiPort}` : `debug UI already serving on http://127.0.0.1:${config.uiPort}`);
+			console.log(served ? `debug UI on http://127.0.0.1:${config.uiPort}/dev` : `debug UI already serving on http://127.0.0.1:${config.uiPort}/dev`);
 		}
 		console.log(`run #${id}: ${command}
 agent ${modelSpec}, armd ${arm.url}`);

@@ -21,7 +21,7 @@ ky_m = 0.32
 window = { center_x = 0.47, center_y = 0.62, width = 0.08, height = 0.12 }
 
 [decider]                               # who picks each step: one line picks the model
-kind = "jev"                            # jev (TYPESAFE_API_KEY) | gemini (GEMINI_API_KEY) | h2o (local) | chat
+kind = "h2o"                            # h2o (local, the default) | jev (TYPESAFE_API_KEY) | gemini (GEMINI_API_KEY) | chat
 base_url = ""                           # empty: the default; h2o: http://127.0.0.1:8741/v1
 # model = "jev-latest"                  # jev: jev-latest; gemini: gemini-decision-1; h2o: h2o-lightning-4b
 # resolution = "low"                    # gemini: image detail, low | medium | high | ultra_high

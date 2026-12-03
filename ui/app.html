@@ -63,7 +63,9 @@ a.chip { text-decoration: none; }
 #actor .since { margin-left: auto; color: var(--dim); font-weight: 400; font-size: 12px; }
 #actor .what { margin-top: 3px; color: var(--text); }
 #actor .goal { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--line); color: var(--dim); font-size: 12.5px; display: flex; gap: 8px; }
-#actor .goal b { color: var(--text); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#actor .goal { cursor: pointer; }
+#actor .goal b { color: var(--text); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0; }
+#actor .goal.open b { white-space: normal; overflow: visible; }
 .k-llm { --c: var(--llm); } .k-decider { --c: var(--decider); } .k-skill { --c: var(--skill); } .k-sam { --c: var(--sam); } .k-arm { --c: var(--arm); } .k-idle { --c: var(--idle); }
 
 /* the side camera */
@@ -280,6 +282,8 @@ new ResizeObserver(fit).observe($("#stage"));
 
 // ---- what is happening ----
 const actorBox = $("#actor");
+/** The task under the actor is one line until clicked; then all of it shows. */
+let goalOpen = false;
 let actorKey = null, actorSince = Date.now(), lastLive = null, taskSeen = null;
 function renderActor() {
   const run = now?.run, a = now?.actor;
@@ -295,7 +299,7 @@ function renderActor() {
     h("div", { class: "who" }, h("span", { class: "dot" }), h("span", {}, who), KIND_LABEL[kind] && (live || starting) ? h("span", { class: "kind" }, KIND_LABEL[kind]) : null,
       live ? h("span", { class: "since num" }, ago(Date.now() - actorSince)) : null),
     h("div", { class: "what" }, what),
-    run && (live || a?.kind === "idle") ? h("div", { class: "goal" }, h("span", { class: "num" }, `#${run.id}`), h("b", {}, run.goal),
+    run && (live || a?.kind === "idle") ? h("div", { class: `goal${goalOpen ? " open" : ""}`, title: goalOpen ? "Click to shorten" : "Click for the whole task", onclick: () => { goalOpen = !goalOpen; renderActor(); } }, h("span", { class: "num" }, `#${run.id}`), h("b", {}, run.goal),
       h("span", { class: "num" }, live ? clockOf(Date.now() - run.startedAt) : run.endedAt ? clockOf(run.endedAt - run.startedAt) : "")) : null].filter(Boolean));
 }
 

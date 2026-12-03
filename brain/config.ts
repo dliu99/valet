@@ -36,7 +36,7 @@ export interface Config {
 export const DEFAULTS: Config = {
 	armdUrl: "http://127.0.0.1:8750",
 	viewpoints: { wrist: "on the gripper, looking along the jaws", side: "fixed, beside the table" },
-	decider: { kind: "jev", baseUrl: "", model: "", chat: "anthropic/claude-opus-5-5", resolution: "low", attentionMode: "two-way" },
+	decider: { kind: "h2o", baseUrl: "", model: "", chat: "anthropic/claude-opus-5-5", resolution: "low", attentionMode: "two-way" },
 	overseer: "anthropic/claude-opus-5-5",
 	localBaseUrl: LOCAL_BASE_URL,
 	uiPort: 8760,

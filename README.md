@@ -33,9 +33,9 @@ scores a decider on the labelled steps.
 
 | `[decider] kind` / `--decider` | model | needs |
 | --- | --- | --- |
-| `jev` (default) | TypeSafe Jev, System One wire | `TYPESAFE_API_KEY` |
+| `h2o` (default) | h2o-lightning-4b on this Mac, System One wire at :8741; `attention_mode` two-way (default) or one-way | `cd ../h2o-lightning-mlx && MODEL=model FACADE_IDLE_UNLOAD_S=0 ./serve.sh` (bf16, ~10 GB) |
+| `jev` | TypeSafe Jev, System One wire | `TYPESAFE_API_KEY` |
 | `gemini` | Gemini Decision 1 (Decisions API); `resolution` sets image detail | `GEMINI_API_KEY` |
-| `h2o` | h2o-lightning-4b on this Mac, System One wire at :8741; `attention_mode` two-way (default) or one-way | `cd ../h2o-lightning-mlx && MODEL=model FACADE_IDLE_UNLOAD_S=0 ./serve.sh` (bf16, ~10 GB) |
 | `chat` + `chat = "<p/m>"` / `--chat` | any chat model with images, asked for JSON probabilities, thinking off | its key |
 
 h2o reads every question in its own pass over the whole prompt, so valet sends it a 320 px wrist frame and

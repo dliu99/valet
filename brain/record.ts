@@ -64,6 +64,9 @@ export interface StepData {
 	log: string[];
 	held: Json;
 	ms: number;
+	/** `valet agent`: the picture the tool returned to the planner (under runs/frames), and all the tool told it. Absent in older records. */
+	frame: string | null;
+	output: string;
 }
 
 /** One turn of the planner in `valet agent`, recorded as its reply arrives, before the tools it called run. */

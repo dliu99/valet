@@ -3,6 +3,7 @@ import { createServer, type IncomingMessage, type Server } from "node:http";
 import { join } from "node:path";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import { alive, appRoutes, liveRun } from "./app.ts";
+import { exportRun } from "./export.ts";
 import { armClient, type ArmClient, type ArmState, type Motion } from "./arm.ts";
 import { DECIDER_KINDS, type Config, type DeciderKind } from "./config.ts";
 import type { ChatModels } from "./models.ts";
@@ -93,6 +94,8 @@ export async function serveUI(opts: UIOptions): Promise<Server> {
 				const body = JSON.parse(await readBody(req)) as { do: "start" | "stop" };
 				return send(200, body.do === "start" ? teach.start() : teach.stop());
 			}
+			// The whole run as one page, pictures inlined: to read, save or hand on.
+			if (req.method === "GET" && parts[0] === "api" && parts[1] === "runs" && parts[3] === "export") return send(200, (await exportRun(store, Number(parts[2]))).html, "text/html; charset=utf-8");
 			if (req.method === "GET" && parts[0] === "api" && parts[1] === "runs" && parts[2]) return send(200, await runDetail(store, frames, Number(parts[2]) as ConversationId));
 			if (req.method === "POST" && url.pathname === "/api/reask") {
 				const body = JSON.parse(await readBody(req)) as { run: number; entry: string; state?: DecisionRequest["state"]; questions?: DecisionRequest["questions"]; decider: DeciderKind };

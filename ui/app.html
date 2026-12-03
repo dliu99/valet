@@ -171,6 +171,7 @@ form#cmd { display: flex; align-items: center; gap: 10px; padding: 12px 16px 16p
     <div class="brand">valet</div>
     <span id="conn" class="chip"><span class="led"></span><span>connecting…</span></span>
     <div class="spacer"></div>
+    <a id="traceLink" class="chip" target="_blank" hidden title="This run as one page: every turn, tool output and picture, to save or copy">Trace</a>
     <a id="devLink" class="chip" href="/dev" title="The debug UI: every step of every run, with its wire request and response">Debug</a>
     <button id="keysChip" class="chip" title="Drive the arm from the keyboard (K)"><span class="led"></span><span id="keysText">Keys off</span><kbd>K</kbd></button>
     <button id="helpBtn" class="chip" title="Keys (?)">Keys help <kbd>?</kbd></button>
@@ -345,6 +346,8 @@ function renderHud() {
 
 function renderConn() {
   $("#devLink").href = now?.run ? `/dev?run=${now.run.id}` : "/dev";
+  $("#traceLink").hidden = !now?.run;
+  if (now?.run) $("#traceLink").href = `/api/runs/${now.run.id}/export`;
   const c = $("#conn"), a = now?.armd;
   if (!reachable) { c.className = "chip bad"; c.lastChild.textContent = "app server not answering"; return; }
   if (!a) return;

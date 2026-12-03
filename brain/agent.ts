@@ -109,7 +109,7 @@ A skill is a written procedure for one kind of task. Load the one that fits with
 
 ## How to work
 
-- **Before every tool call, write two short sentences: what you see in the picture that matters, and why this action follows.** A tool call with no words is a mistake.
+- **One action a turn.** Every tool that moves the arm or the spoons takes "because": what you see in the picture that matters, and why this action follows. A second action in the same reply is not run: its picture did not exist when you chose it.
 - Start with a short plan. Carry it out one small move at a time near the food.
 - After every step, compare the picture with what you expected. When they differ, say why and change the plan: never repeat an attempt that failed without changing something and saying what.
 - Call done when the command is carried out (or when you are sure it cannot be), with a short summary.`;
@@ -206,6 +206,15 @@ const TOOLS: Tool[] = [
 	},
 ];
 
+/** The tools that move the arm or the spoons: one a turn, each with its reason. */
+const ACTIONS = new Set(["move", "move_to", "spoons", "step_until", "come_down_beside", "pinch", "lift"]);
+for (const t of TOOLS) {
+	if (!ACTIONS.has(t.name)) continue;
+	const p = t.parameters as { properties: Record<string, unknown>; required?: string[] };
+	p.properties.because = { type: "string", description: "What you see in the picture that matters, and why this action follows from it. One or two sentences." };
+	p.required = [...(p.required ?? []), "because"];
+}
+
 const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
 const clampCm = (v: number | undefined) => (v === undefined ? undefined : Math.max(-MAX_MOVE_CM, Math.min(MAX_MOVE_CM, v)));
 const image = (f: Frame | { data_b64: string }): ImageContent => ({ type: "image", data: f.data_b64, mimeType: "image/jpeg" });
@@ -227,7 +236,13 @@ export async function runAgent(o: AgentOptions): Promise<AgentReport> {
 		if (!look.frames.wrist) throw new Error(`no wrist frame (${look.missing.wrist ?? "missing"})`);
 		return look.frames.wrist;
 	};
-	const seen = async (lead: string) => [text(`${lead}\n${await state()}`), image(await picture())];
+	/** The picture last shown to the planner, kept under runs/frames so a run can be read back with what it saw. */
+	let shown: string | null = null;
+	const seen = async (lead: string) => {
+		const frame = await picture();
+		shown = o.recorder.saveFrame(frame).sha256;
+		return [text(`${lead}\n${await state()}`), image(frame)];
+	};
 	/** Sends the spoons to an opening; closing that stops short of it has met something. */
 	/** Where the spoons were last sent: held apart from it, they are pressing on something. */
 	let spoonsSent: number | undefined;
@@ -286,7 +301,7 @@ export async function runAgent(o: AgentOptions): Promise<AgentReport> {
 				if (!what || stop === undefined) return { content: [text("come_down_beside needs what and stop_height_cm.")], line: "come_down_beside: bad arguments" };
 				const step = clamp(num(a.step_cm) ?? 0.8, 0.3, 2);
 				/** Corrects at this height until no spoon covers the thing (and the right one is inside the container); why not, when it cannot. */
-				const clear = async (): Promise<{ fixes: string[]; why: string | null }> => {
+				const clear = async (): Promise<{ fixes: string[]; why: string | null; tight?: string }> => {
 					const fixes: string[] = [];
 					let widened = false;
 					let narrowed = false;
@@ -296,38 +311,43 @@ export async function runAgent(o: AgentOptions): Promise<AgentReport> {
 							if (!container) return { fixes, why: null };
 							const out = await r.check(`Is the right-hand metal spoon outside the ${container}, beyond its right wall?`);
 							if (out < OUTSIDE) return { fixes, why: null };
-							if (widened || i >= MAX_FIXES) return { fixes, why: `the right spoon looks outside the ${container} (p ${out})${widened ? `, and narrower it covers the ${what}: the gap on that side is too small from here` : ""}` };
+							if (widened) return { fixes, why: null, tight: `the right spoon looks outside the ${container} (p ${out}) and, narrower, at the ${what}'s edge` };
+							if (i >= MAX_FIXES) return { fixes, why: `the right spoon looks outside the ${container} (p ${out})` };
 							await setSpoons((await r.arm()).gripper_pct - WIDEN_PCT);
 							narrowed = true;
 							fixes.push(`narrowed ${WIDEN_PCT}% (right spoon outside, p ${out})`);
 							continue;
 						}
 						if (i >= MAX_FIXES) return { fixes, why: `a spoon still covers the ${what} (p ${over})` };
-						const which = await r.choose(`Two metal spoons reach up from the bottom of the picture. Which spoon, if any, covers part of the ${what}?`, {
-							left: `The left-hand spoon covers part of the ${what}.`,
-							right: `The right-hand spoon covers part of the ${what}.`,
-							neither: `Neither spoon covers the ${what}: it lies between them.`,
+						// Only the two spoons to choose from: offered "neither" as well, it took that for a spoon at the crust and the descent stopped.
+						const which = await r.choose(`Two metal spoons reach up from the bottom of the picture, and one of them covers or touches part of the ${what}. Which one?`, {
+							left: `The left-hand spoon.`,
+							right: `The right-hand spoon.`,
 						});
 						if (which.choice === "left") {
 							const now = await r.arm();
 							await r.move({ pan_deg: -(SHIFT_CM / Math.max(now.reach_cm, 5)) * (180 / Math.PI) });
 							fixes.push(`shifted ${SHIFT_CM} cm left (left spoon over it, p ${over})`);
 						} else if (which.choice === "right") {
-							if (narrowed) return { fixes, why: `the right spoon covers the ${what} (p ${over}), and wider it is outside the ${container}: the gap on that side is too small from here` };
+							if (narrowed) return { fixes, why: null, tight: `the right spoon is at the ${what}'s edge (p ${over}) and, wider, looks outside the ${container}` };
 							await setSpoons((await r.arm()).gripper_pct + WIDEN_PCT);
 							widened = true;
 							fixes.push(`opened ${WIDEN_PCT}% (right spoon over it, p ${over})`);
 						} else return { fixes, why: `a spoon seems to cover the ${what} (p ${over}) but the vision model cannot say which` };
 					}
 				};
+				// The vision model reads a spoon at the crust as covering it: in a gap as narrow as a spoon there is no
+				// opening it calls clear. From there the spoons go straight down as they are.
+				let tight = "";
 				const trace: string[] = [];
 				let ended = "";
 				for (let n = 0; n < 30 && !ended; n++) {
-					const c = await clear();
+					const c = tight ? { fixes: [], why: null } : await clear();
 					const now = await r.arm();
-					trace.push(`${now.height_cm} cm: ${c.fixes.join("; ") || "clear"}`);
+					if (c.tight) tight = `a tight fit from ${now.height_cm} cm (${c.tight}); straight down from there without corrections`;
+					trace.push(`${now.height_cm} cm: ${c.fixes.join("; ") || (tight ? "straight down" : "clear")}`);
 					if (c.why) ended = `could not get clear at ${now.height_cm} cm: ${c.why}`;
-					else if (now.height_cm <= stop + 0.05) ended = `at ${now.height_cm} cm with no spoon over the ${what}`;
+					else if (now.height_cm <= stop + 0.05) ended = tight ? `at ${now.height_cm} cm; ${tight}` : `at ${now.height_cm} cm with no spoon over the ${what}`;
 					else {
 						const m = await r.move({ height_cm: -Math.min(step, now.height_cm - stop) });
 						if (m.result !== "moved") ended = `the arm met something at ${m.arm.height_cm} cm (${m.result})`;
@@ -422,6 +442,7 @@ export async function runAgent(o: AgentOptions): Promise<AgentReport> {
 	};
 
 	const messages: Message[] = [{ role: "user", content: [text(`Command: ${o.command}`), ...(await seen("The picture now."))], timestamp: Date.now() }];
+	await o.recorder.step({ task: "agent", step: 0, goal: o.command, what: "", skill: "agent:start", amount: null, unit: null, p: null, ok: true, why: "the picture the planner started from", result: {}, log: [], held: null, ms: 0, frame: shown, output: await state() });
 	const maxTurns = o.maxTurns ?? 60;
 	for (let turn = 1; turn <= maxTurns; turn++) {
 		if (o.signal.aborted) return { done: false, success: false, summary: "stopped from outside", turns: turn - 1 };
@@ -433,22 +454,32 @@ export async function runAgent(o: AgentOptions): Promise<AgentReport> {
 		const thought = reply.content.filter((c): c is TextContent => c.type === "text").map((c) => c.text).join(" ").trim();
 		const calls = reply.content.filter((c): c is ToolCall => c.type === "toolCall");
 		const thinkMs = Math.round(performance.now() - t0);
-		await o.recorder.turn({ task: "agent", turn, model: o.model, t: Date.now(), thought, calls: calls.map((c) => ({ name: c.name, arguments: (c.arguments ?? {}) as Json })), ms: thinkMs });
+		await o.recorder.turn({ task: "agent", turn, model: o.model, t: Date.now(), thought: thought || calls.map((c) => String((c.arguments as Record<string, unknown> | undefined)?.because ?? "")).filter(Boolean).join(" "), calls: calls.map((c) => ({ name: c.name, arguments: (c.arguments ?? {}) as Json })), ms: thinkMs });
 		if (!calls.length) {
 			messages.push({ role: "user", content: [text("Use the tools to act, and call done when finished.")], timestamp: Date.now() });
 			continue;
 		}
+		let acted = false;
 		for (const c of calls) {
 			const t1 = performance.now();
 			let res: Awaited<ReturnType<typeof call>>;
+			shown = null;
+			const because = String((c.arguments as Record<string, unknown> | undefined)?.because ?? "").trim();
 			try {
-				res = await call(c);
+				// One action a turn, and each with its reason: a second action sent with the first was decided before
+				// its picture existed (a move down and a pinch in one reply closed the spoons unseen).
+				if (ACTIONS.has(c.name) && acted) res = { content: [text("Not run: one action a turn. Look at the picture the first action returned, then decide this one.")], line: `${c.name}: not run (one action a turn)` };
+				else if (ACTIONS.has(c.name) && !because) res = { content: [text("Not run: give `because`: what you see in the picture that matters, and why this action follows.")], line: `${c.name}: not run (no reason given)` };
+				else {
+					if (ACTIONS.has(c.name)) acted = true;
+					res = await call(c);
+				}
 			} catch (e) {
 				res = { content: [text(`Failed: ${(e as Error).message}`)], line: `${c.name} failed: ${(e as Error).message}` };
 			}
 			const ms = Math.round(performance.now() - t1);
 			o.say?.(`  turn ${turn} [model ${thinkMs} ms, tool ${ms} ms] ${res.line}${thought ? `  — ${thought.slice(0, 160)}` : ""}`);
-			await o.recorder.step({ task: "agent", step: turn, goal: o.command, what: "", skill: `agent:${c.name}`, amount: null, unit: null, p: null, ok: !res.line.includes("failed"), why: `${res.line}${thought ? ` | ${thought}` : ""}`, result: (c.arguments ?? {}) as never, log: log.splice(0), held: null, ms: thinkMs + ms });
+			await o.recorder.step({ task: "agent", step: turn, goal: o.command, what: "", skill: `agent:${c.name}`, amount: null, unit: null, p: null, ok: !res.line.includes("failed"), why: `${res.line}${thought || because ? ` | ${thought || because}` : ""}`, result: (c.arguments ?? {}) as never, log: log.splice(0), held: null, ms: thinkMs + ms, frame: shown, output: res.content.flatMap((x) => (x.type === "text" ? [x.text] : [])).join("\n") });
 			messages.push({ role: "toolResult", toolCallId: c.id, toolName: c.name, content: res.content, isError: false, timestamp: Date.now() } as Message);
 			if (res.end) return { ...res.end, turns: turn };
 		}

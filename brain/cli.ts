@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { join } from "node:path";
 import { parseArgs } from "node:util";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import { runAgent } from "./agent.ts";
@@ -20,6 +21,9 @@ const HELP = `valet: a planner drives the SO-101's spoons from the wrist picture
                             are doing over the picture, and a task typed or spoken (Whistle; \`cd voice && uv sync\`)
   valet ui                  the debug UI: every run in runs/valet.sqlite, the live arm, and buttons for torque, the
                             jaws, small moves, stopping a run and recording moves made by hand
+
+  valet export <run>        a run as files to read or hand on: runs/exports/run-<n>/trace.html (one page with every
+                            turn, tool output and picture), trace.md with frames/, and trace.json (--out <dir>)
 
   --decider <kind>          who answers the agent's checks: jev | gemini | h2o | chat (default from [decider], h2o)
   --chat <p/m>              with --decider chat: the chat model, e.g. anthropic/claude-haiku-5-5, local/<ollama model>
@@ -43,12 +47,13 @@ async function main(): Promise<number> {
 			runs: { type: "string" },
 			port: { type: "string" },
 			ui: { type: "boolean" },
+			out: { type: "string" },
 			model: { type: "string" },
 			help: { type: "boolean", short: "h" },
 		},
 	});
 	const [cmd, arg] = positionals;
-	if (values.help || !cmd || !["agent", "app", "ui"].includes(cmd)) {
+	if (values.help || !cmd || !["agent", "app", "ui", "export"].includes(cmd)) {
 		process.stdout.write(HELP);
 		return cmd && !values.help ? 2 : 0;
 	}
@@ -63,6 +68,17 @@ async function main(): Promise<number> {
 	if (values.chat) config.decider.chat = values.chat;
 	if (values.armd) config.armdUrl = values.armd;
 
+	if (cmd === "export") {
+		if (!arg || !Number.isInteger(Number(arg))) throw new Error("valet export <run number> [--out <dir>]");
+		const store = await openStore(config.runsDir, { readOnly: true });
+		try {
+			const { writeExport } = await import("./export.ts");
+			console.log(await writeExport(store, Number(arg), values.out ?? join(config.runsDir, "exports", `run-${arg}`)));
+		} finally {
+			await store.close();
+		}
+		return 0;
+	}
 	if (cmd === "ui" || cmd === "app") {
 		const store = await openStore(config.runsDir, { readOnly: true });
 		await serveUI({ store, config, chat: chatModels(config), port: config.uiPort });

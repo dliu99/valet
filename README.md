@@ -16,6 +16,10 @@ cp valet.example.toml valet.toml                          # port, robot_id, allo
 npm install
 ```
 
+armd refuses a move that would put the gripper, the jaws or the wrist camera into the desk, and places points of the
+wrist picture on the desk (`POST /locate`). Both read the arm's own model (`SO101/mujoco`) through MuJoCo:
+`uv pip install -e '.[mujoco]'`. Without it armd still runs, with no desk check.
+
 SAM 3 masks (`POST /segment`, `segment()` in programs) need mlx-vlm; the `sam` extra in `pyproject.toml`
 says what to install without disturbing LeRobot. The model (1.7 GB) loads on the first request.
 
@@ -123,12 +127,6 @@ On h2o the same search gained nothing beyond noise (h2o is deterministic, so one
 A local reflection LM goes through `--reflection openai/<model> --reflection-base http://127.0.0.1:11434/v1`. Ornith
 answered blank on most proposals even with `--reflection-extra '{"think": false}'`: it still reasons until the
 8k-context model runs out of tokens.
-
-## Sim and bench
-
-`valet-armd serve --sim --allow-motion` runs armd on MuJoCo physics and rendered cameras instead of the bus
-(`uv pip install -e '.[sim]'`). `npm run bench` runs `valet do` on its seeded scenes and scores each episode from
-the sim's ground truth; see [sim/README.md](sim/README.md).
 
 ## Checks
 

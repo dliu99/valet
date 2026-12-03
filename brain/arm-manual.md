@@ -85,11 +85,3 @@ The picture lags the arm by about 0.7 s (the tools wait for it).
   move. Open only once it has touched (check the picture), then rise before moving sideways. A tall object on a narrow
   end (a bottle on its cap) tips if let go above the desk.
 - After closing, check the grip reads `holding`; after lifting, check the object rides with the jaws.
-
-## Flat things and the spoons (sandwich layers)
-
-With spoons fitted to the jaws, flat things (a slice of bread or meat) are picked by `slide_under`: level spoons,
-opened up-down, the lower one skims in just above the desk from the base side, then they close gently and lift.
-It needs the slice about 28 cm or more out (level jaws). To stack: `find_target` the stack, `carry_to_target`, then
-`place_on_stack` (down to a light touch, open, back off). Stack in the order asked (bread, meat, bread), and check the
-picture after each layer that it landed on the stack.

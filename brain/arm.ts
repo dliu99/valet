@@ -5,7 +5,7 @@ export type Grip = "open" | "holding" | "jammed" | "empty" | "unknown";
 
 export interface ArmState {
 	t: number;
-	kind: "so101" | "fake" | "sim";
+	kind: "so101" | "fake";
 	allow_motion: boolean;
 	joints: { shoulder_pan: number; shoulder_lift: number; elbow_flex: number; wrist_flex: number; wrist_roll: number; gripper: number };
 	tip: { x: number; y: number; z: number };
@@ -148,19 +148,6 @@ export interface ArmClient {
 	locate(u: number, v: number, aspect: number, heightM: number, joints?: Record<string, number>): Promise<Located>;
 	triangulate(a: Ray, b: Ray): Promise<Triangulated>;
 	segment(prompts: string[], opts?: SegmentOptions): Promise<Segmentation>;
-	/** Where both jaws (the spoons, when fitted) reach to: now, or with the tips at `pose` and the gripper at `pct`. */
-	jaws(body: { pose?: { pan_deg?: number; reach_m?: number; height_m?: number; pitch_deg?: number; roll_deg?: number }; pct?: number }): Promise<Jaws>;
-}
-
-type Placed3 = { pan_deg: number; reach_m: number; height_m: number };
-export interface Jaws {
-	fixed: Placed3;
-	moving: Placed3;
-	gap_m: number;
-	/** Which way the fixed jaw's inner face looks across the table, from the arm's line out to the jaws, counter-clockwise. */
-	face_deg: number;
-	/** The hand's lowest point there, above the desk, and which part it is. */
-	lowest: { height_m: number; part: string };
 }
 
 export function armClient(url: string, timeoutMs = 15_000): ArmClient {
@@ -193,7 +180,7 @@ export function armClient(url: string, timeoutMs = 15_000): ArmClient {
 		url,
 		state: () => call("GET", "/state"),
 		frames: (cams, maxSide) => call("POST", "/frames", maxSide ? { cams, max_side: maxSide } : { cams }),
-		// A slow move (a held slice re-tilted at 12°/s) outlasts the default wait.
+		// A slow move (set_down lowers at 12°/s) outlasts the default wait.
 		act: (motion) => call("POST", "/act", { motion }, Math.max(timeoutMs, ACT_TIMEOUT_MS)),
 		hold: () => call("POST", "/hold"),
 		relax: () => call("POST", "/relax"),
@@ -201,7 +188,6 @@ export function armClient(url: string, timeoutMs = 15_000): ArmClient {
 		poses: () => call("GET", "/poses"),
 		locate: (u, v, aspect, heightM, joints) => call("POST", "/locate", { u, v, aspect, height_m: heightM, ...(joints ? { joints } : {}) }),
 		triangulate: (a, b) => call("POST", "/triangulate", { a, b }),
-		jaws: (body) => call("POST", "/jaws", body),
 		segment: (prompts, opts = {}) => {
 			const { maxSide, ...rest } = opts;
 			return call("POST", "/segment", { prompts, ...rest, ...(maxSide ? { max_side: maxSide } : {}) }, Math.max(timeoutMs, SEGMENT_TIMEOUT_MS));

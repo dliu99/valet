@@ -16,7 +16,7 @@
   go-ahead, and look at the run in `valet ui`.
 - Do not write unit tests, in Python or TypeScript, and do not add test files, test doubles,
   fixtures or a test runner. Verify a change by running the real thing (armd over HTTP with
-  `--fake`, the sim, or the arm with the person's go-ahead).
+  `--fake`, or the arm with the person's go-ahead).
 - The overseer and the chat decider go through pi-ai. Jev and h2o are still called on System One's
   wire format directly (`brain/deciders/systemone.ts`). Every decision is recorded with its exact wire request and
   response. Keep it that way: the debug UI and replay depend on it.

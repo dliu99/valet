@@ -1,7 +1,7 @@
-"""Where each camera model puts the cap seen in earlier views, against where the grasp found the bottle."""
+"""Where the camera model puts the cap seen in earlier views, against where the grasp found the bottle."""
 import numpy as np
 from valet.armd.kinematics import Kinematics
-from valet.armd.locate import REAL_CAMERA, Camera, Locator
+from valet.armd.locate import Locator
 
 views = [  # joints (pan, lift, elbow, flex, roll), cap-centre pixel read off the frame
     ((13.8, 1.23, -34.15, 85.23, -97.8), (0.42, 0.585)),
@@ -11,7 +11,7 @@ views = [  # joints (pan, lift, elbow, flex, roll), cap-centre pixel read off th
     ((7.74, -50.11, -1.27, 93.49, -97.8), (0.515, 0.33)),
 ]
 kin = Kinematics()
-models = {"sim": Locator(kin, 0.0), "fit": Locator(kin, 0.0, REAL_CAMERA)}
+models = {"fit": Locator(kin, 0.0)}
 for H in (0.07, 0.08, 0.09, 0.10):
     for name, loc in models.items():
         out = []

@@ -12,8 +12,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# `uv pip install -e '.[sim]'` (not `uv sync`, which drops the hand-installed LeRobot)
-sim = ["mujoco>=3.3"]
+# MuJoCo loads the arm's own model (SO101/mujoco), which the desk guard and the wrist camera's rays read:
+# `uv pip install -e '.[mujoco]'` (not `uv sync`, which drops the hand-installed LeRobot)
+mujoco = ["mujoco>=3.3"]
 # SAM 3 for POST /segment, through mlx-vlm on Apple silicon. mlx-vlm's own requirements pull in
 # opencv-python over LeRobot's opencv-python-headless (and a web server, datasets, mlx-audio), none
 # of which SAM 3 needs, so into the LeRobot venv install only what it imports:

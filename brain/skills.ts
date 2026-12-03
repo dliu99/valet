@@ -92,7 +92,7 @@ const freshGrip = (f: Facts) => f.gripper === "holding" && !f.object_held && !f.
  * would go so low that part of the gripper or the camera meets the desk, the lowest height armd says that tilt allows
  * there (level jaws stop about 3 cm up, steep ones about 1 cm).
  */
-export async function goTo(r: Robot, pose: Parameters<Robot["moveTo"]>[0], o: Parameters<Robot["moveTo"]>[1] = {}, tries = 2): Promise<Awaited<ReturnType<Robot["moveTo"]>>> {
+async function goTo(r: Robot, pose: Parameters<Robot["moveTo"]>[0], o: Parameters<Robot["moveTo"]>[1] = {}, tries = 2): Promise<Awaited<ReturnType<Robot["moveTo"]>>> {
 	try {
 		return await r.moveTo(pose, o);
 	} catch (e) {
@@ -237,7 +237,7 @@ export const GRASP = {
 	line_up_max_cm: 4,
 	/**
 	 * Claude's line-up moves may take the jaws at most this far from where find_object put the object. With the object
-	 * out of the wrist view at grip height, Claude kept asking for "out" until descend was refused at 45 cm (sim bench).
+	 * out of the wrist view at grip height, Claude kept asking for "out" until descend was refused at 45 cm.
 	 */
 	line_up_max_drift_cm: 5,
 	/** Things the jaws must never come down on; descend asks about each first. */
@@ -250,20 +250,19 @@ export const GRASP = {
 	/**
 	 * How far the fixed jaw's inner face sits from the object's near side while the jaws come down, room for find's
 	 * scatter. Close first steps the fixed jaw in by this much, so the object is not left for the moving jaw to push
-	 * across the gap: hinged above it, that jaw lands on a short object's top edge, tips it and stalls (sim).
+	 * across the gap: hinged above it, that jaw lands on a short object's top edge, tips it and stalls.
 	 */
 	clearance_cm: 1.5,
 	/** Close steps the fixed jaw in only with the jaws this close to where approach and descend put them. */
 	step_in_within_cm: 0.7,
 	/**
-	 * How far past the clearance the step goes, so the jaw meets the object's side when the measured width reads wide
-	 * (0.3-0.6 cm on sim boxes). Sim, 20 seeds with SAM's find: stepping 0 past lifted 3, 0.5 past lifted 10.
+	 * How far past the clearance the step goes, so the jaw meets the object's side when the measured width reads wide.
 	 */
 	step_past_cm: 0.5,
 	/**
 	 * The object's half-width when find could not measure it (the white bottle's). The mask's left and right extremes
-	 * are the top's corners, so find measures it on the plane of the object's measured top, not mid-height (where a sim
-	 * box of 2.6 read 4.4-4.5).
+	 * are the top's corners, so find measures it on the plane of the object's measured top, not mid-height (where it
+	 * reads wide).
 	 */
 	radius_cm: 3.2,
 	/** Two views' rays to the mask's top cross at the object's top when they miss by at most this and meet at least this steeply. */
@@ -278,9 +277,7 @@ export const GRASP = {
 	radius_range_cm: [1, 5] as const,
 	/**
 	 * The jaw tips stop no lower than this below the object's measured top. Deeper, the open moving jaw, hinged above
-	 * the object, swings down onto its top edge, pushes it over and stalls there before the fixed jaw touches it: in the
-	 * sim, boxes 6-9 cm tall with the tips at 4 cm lifted 0 of 20; with the tips 2 cm below the top, 14 of 20 (true
-	 * width, fixed jaw at the side). With measured sizes and the step in, 2.5 lifted 10 of 20 and 2 lifted 8.
+	 * the object, swings down onto its top edge, pushes it over and stalls there before the fixed jaw touches it.
 	 */
 	top_in_jaws_cm: 2.5,
 	/** ...and at least this far below it, so the jaws close on the object's side rather than over its top. */
@@ -300,20 +297,6 @@ export const GRASP = {
 	set_down_dps: 12,
 	set_down_contact_deg: 3,
 	set_down_floor_cm: 0.5,
-	/**
-	 * Spoons on the jaws (not yet fitted; every number here is a guess to set once they are): the roll that opens them
-	 * up-down with level jaws, how far apart, how high the lower spoon skims, how far short of the edge it starts and
-	 * how far under it goes (as a fraction of the half-width), how slowly it slides, and a flat thing's default half-width.
-	 */
-	spoon_roll_deg: 0,
-	spoon_open_pct: 60,
-	spoon_skim_cm: 0.8,
-	spoon_gap_cm: 2,
-	spoon_under_frac: 0.6,
-	spoon_slide_dps: 15,
-	spoon_lift_cm: 3,
-	spoon_back_cm: 6,
-	flat_half_cm: 5,
 	roll_limit_deg: 175,
 	/** The decision model's yes counts at this probability or more, and its no at this or less; between, Claude looks. */
 	jev_sure_yes: 0.8,
@@ -353,9 +336,8 @@ function atHeight([a, b]: readonly Placed[], h: number): Spot | null {
 
 /**
  * An upright object's height and half-width, from the views find took of it. The mask's topmost point is the top's far
- * edge in each view, so two views' rays to it cross at the top's height (they missed by at most 0.3 cm on sim boxes,
- * and read within 0.5 cm of the true height). The mask's leftmost and rightmost points are the top's corners, so their
- * gap on the top's plane is the width; on a fixed mid-height plane a box of 5.2 read 8.1-8.8. Undefined when no pair of
+ * edge in each view, so two views' rays to it cross at the top's height. The mask's leftmost and rightmost points are
+ * the top's corners, so their gap on the top's plane is the width; on a fixed mid-height plane it reads wide. Undefined when no pair of
  * views crosses cleanly or the numbers fall outside GRASP's ranges.
  */
 async function measure(r: Robot, seen: readonly Sighting[]): Promise<{ size?: Size; top_cm?: number }> {
@@ -1007,58 +989,6 @@ export const SKILLS: readonly Skill[] = [
 		run: async (r, a) => {
 			const m = await goBy(r, { height_cm: -(a.amount ?? 2) });
 			return { ok: true, why: `jaw tips at ${m.arm.height_cm} cm: ${m.result}` };
-		},
-	},
-	{
-		name: "slide_under",
-		planned: true,
-		says: "For a flat thing lying on the desk (a slice of bread or meat): spoons level and opened up-down, the lower spoon slides in just above the desk from the base side until it is under the thing, then the upper spoon closes gently on top and it lifts a little.",
-		ready: (f) => f.object_located && !f.object_held,
-		run: async (r, a, s) => {
-			await letGo(r, s);
-			const axis = s.target!;
-			const half = s.size?.radius_cm ?? GRASP.flat_half_cm;
-			const tried: string[] = [];
-			for (const pitch_deg of GRASP.side_pitches) {
-				// Lower spoon's tip: just short of the near edge, then in until it reaches past the middle.
-				const start = { pan_deg: axis.pan_deg, reach_cm: r1(axis.reach_cm - half - GRASP.spoon_gap_cm), height_cm: GRASP.spoon_skim_cm };
-				const under = { ...start, reach_cm: r1(axis.reach_cm + half * GRASP.spoon_under_frac) };
-				try {
-					await goTo(r, { height_cm: Math.max((await r.arm()).height_cm, GRASP.clear_cm) });
-					await r.moveTo({ ...start, height_cm: GRASP.clear_cm, pitch_deg, roll_deg: GRASP.spoon_roll_deg });
-					await r.grip("open", GRASP.spoon_open_pct);
-					await r.moveTo({ ...start, pitch_deg });
-					const slid = await r.moveTo({ ...under, pitch_deg }, { speed_dps: GRASP.spoon_slide_dps });
-					const g = await r.grip("close");
-					s.closed_at = spotOf(g.arm);
-					if (g.grip === "empty") return { ok: false, why: `slid under and closed on nothing (${slid.result}): the spoon missed it` };
-					await goBy(r, { height_cm: GRASP.spoon_lift_cm });
-					s.held = { what: a.what, grasp: spotOf(g.arm), roll_deg: g.arm.roll_deg, side: true };
-					s.pitch_deg = pitch_deg;
-					return { ok: true, why: `slid under at ${pitch_deg}° (${slid.result}), closed (${g.grip}) and lifted ${GRASP.spoon_lift_cm} cm` };
-				} catch (e) {
-					if (!String((e as Error).message).startsWith("refused")) throw e;
-					tried.push(`${pitch_deg}°`);
-				}
-			}
-			return { ok: false, why: `no level-enough tilt reaches the near edge (${tried.join(", ")}); it may be too close to the base` };
-		},
-	},
-	{
-		name: "place_on_stack",
-		planned: true,
-		says: "With a layer held over the stack (or the spot) the goal names: set it down until it touches, open, and rise clear.",
-		ready: (f) => f.object_held,
-		run: async (r, _a, s) => {
-			const from = await r.arm();
-			const m = await goTo(r, { height_cm: GRASP.set_down_floor_cm }, { speed_dps: GRASP.set_down_dps, contact_deg: GRASP.set_down_contact_deg });
-			const touched = m.result !== "moved";
-			await r.grip("open", GRASP.spoon_open_pct);
-			s.held = undefined;
-			s.set_down = true;
-			await goBy(r, { reach_cm: -GRASP.spoon_back_cm });
-			await goTo(r, { height_cm: Math.max(from.height_cm, GRASP.clear_cm) });
-			return { ok: touched, why: touched ? `set down at ${m.arm.height_cm} cm (${m.result}), opened and backed off` : `went down to ${m.arm.height_cm} cm without touching, opened anyway` };
 		},
 	},
 	{

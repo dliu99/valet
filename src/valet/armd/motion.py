@@ -308,7 +308,7 @@ class Mover:
                 q[:ARM_JOINTS] = self.kin.solve(pan, reach, self.table_z + h, p, roll, like, self.guard.limit)
             except Unreachable:
                 return False
-            return self.clearance.lowest(q)[0] >= FLOOR_M
+            return self._lowest(q)[0] >= FLOOR_M
 
         out = []
         for p in sorted({*FLOOR_PITCHES, round(pitch)}):
@@ -326,6 +326,14 @@ class Mover:
             out.append({"pitch_deg": float(p), "height_m": round(hi, 3)})
         return out
 
+    def _lowest(self, q: np.ndarray) -> tuple[float, str]:
+        """How high above the desk the hand's lowest point is, and which part it is. Spoons taped to the jaws are not
+        in the arm's model, so their tips (the point the kinematics place) are counted here."""
+        low = self.clearance.lowest(q)
+        if self.kin.tool_m > 0:
+            low = min(low, (float(self.kin.pose(q).xyz[2]) - self.table_z, "the spoon tips"))
+        return low
+
     def _into_desk(self, start: np.ndarray, path: list[np.ndarray]) -> str | None:
         """Why the path would drive part of the gripper or the camera into the desk, or None. A path that starts that
         low may go no lower. The servos are sent each goal plus the Guard's correction for the last pose's sag, which
@@ -337,8 +345,8 @@ class Mover:
         comp = self.guard.comp if np.any(self.guard.comp) else None
 
         def lowest(q: np.ndarray) -> tuple[float, str]:
-            a = self.clearance.lowest(q)
-            return a if comp is None else min(a, self.clearance.lowest(q + comp))
+            a = self._lowest(q)
+            return a if comp is None else min(a, self._lowest(q + comp))
 
         start_z, _ = lowest(start)
         floor = min(FLOOR_M, start_z - 0.001)

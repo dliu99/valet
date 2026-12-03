@@ -1,7 +1,7 @@
 """Where a point of the upright wrist image lies on a horizontal plane.
 
-The camera is the sim's fit to the real wrist camera (mount, field of view, barrel distortion), posed by
-MuJoCo at the arm's joints. The fit was made on 16:9 frames.
+The camera is a fit to the real wrist camera (mount, field of view, barrel distortion), posed by the arm's MuJoCo
+model at the arm's joints. The fit was made on 16:9 frames.
 """
 
 from __future__ import annotations
@@ -14,41 +14,39 @@ import numpy as np
 from .frames import wrist_upright_turn_deg
 from .kinematics import MOTORS, Kinematics
 
-SIM_BARREL_K1 = -0.205
-
-
 @dataclass(frozen=True)
 class Camera:
+    # Where the lens sits on the gripper, in the gripper body's frame.
+    pos: tuple[float, float, float]
     fovy_deg: float
     quat: tuple[float, float, float, float]
     barrel_k1: float
 
 
 # The real wrist camera, fitted so table features seen from seven poses land within 0.6 cm of each other
-# (tools/calib.py). The sim renders with its own camera, which the sim's Locator keeps.
-REAL_CAMERA = Camera(46.6, (0.978327, -0.205435, -0.003679, 0.025671), 0.5722)
+# (tools/calib.py).
+REAL_CAMERA = Camera((0.00831, 0.05303, -0.03891), 46.6, (0.978327, -0.205435, -0.003679, 0.025671), 0.5722)
 MIN_RAY_DOWN = 0.05
 MIN_TRIANGULATION_DEG = 5.0
 
 
 class Locator:
-    def __init__(self, kin: Kinematics, table_z: float, camera: Camera | None = None):
+    def __init__(self, kin: Kinematics, table_z: float, camera: Camera = REAL_CAMERA):
         import mujoco
 
-        from .simscene import WRIST_CAMERA, SceneSpec, build
+        from .armmodel import WRIST_CAMERA, build
 
         self.mujoco = mujoco
         self.kin = kin
         self.table_z = table_z
-        self.model = build(SceneSpec(table_z=table_z))
+        self.model = build()
         self.data = mujoco.MjData(self.model)
         self.qadr = [self.model.jnt_qposadr[mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_JOINT, j)] for j in MOTORS]
         self.cam = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_CAMERA, WRIST_CAMERA)
-        self.barrel_k1 = SIM_BARREL_K1
-        if camera is not None:
-            self.model.cam_fovy[self.cam] = camera.fovy_deg
-            self.model.cam_quat[self.cam] = camera.quat
-            self.barrel_k1 = camera.barrel_k1
+        self.model.cam_pos[self.cam] = camera.pos
+        self.model.cam_fovy[self.cam] = camera.fovy_deg
+        self.model.cam_quat[self.cam] = camera.quat
+        self.barrel_k1 = camera.barrel_k1
 
     def ray(self, q_deg: np.ndarray, u: float, v: float, aspect: float) -> tuple[np.ndarray, np.ndarray]:
         w, h = 2.0 * aspect, 2.0

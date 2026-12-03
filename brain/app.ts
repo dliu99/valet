@@ -211,7 +211,7 @@ function cameraFeed(arm: ArmClient) {
 		polling = false;
 	};
 	let state: { at: number; value: Promise<{ state: ArmState | null; error: string | null }> } | undefined;
-	/** The arm's state, only from an armd on the servo bus: a fake or simulated arm is no arm to this page. */
+	/** The arm's state, only from an armd on the servo bus: a fake arm is no arm to this page. */
 	function read() {
 		if (!state || Date.now() - state.at > STATE_MS)
 			state = {

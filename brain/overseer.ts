@@ -52,8 +52,8 @@ export interface Verdict {
 }
 
 export interface Plan {
-	/** How to grip: from above, from the side, or a flat thing slid under. */
-	grasp: "top" | "side" | "flat" | "none";
+	/** How to grip: from above or from the side. */
+	grasp: "top" | "side" | "none";
 	/** The special-purpose skills the goal needs (they are offered to the decider only when named here). */
 	skills: string[];
 	/** The steps in order, in a sentence or two, for the decider to read. */
@@ -93,7 +93,7 @@ export function overseerExtension(svc: OverseerServices): Extension {
 				parameters: {
 					type: "object",
 					properties: {
-						grasp: { type: "string", enum: ["top", "side", "flat", "none"], description: "how to grip: from above, from the side with level jaws, a flat thing slid under, or no grip" },
+						grasp: { type: "string", enum: ["top", "side", "none"], description: "how to grip: from above, from the side with level jaws, or no grip" },
 						skills: { type: "array", items: { type: "string" }, description: "the special-purpose skills (planned: true) the goal needs; the others are always offered" },
 						steps: { type: "string", description: "the steps in order, in a sentence or two" },
 					},

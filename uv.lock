@@ -934,21 +934,21 @@ dependencies = [
 ]
 
 [package.optional-dependencies]
+mujoco = [
+    { name = "mujoco" },
+]
 sam = [
     { name = "mlx-vlm", marker = "sys_platform == 'darwin'" },
-]
-sim = [
-    { name = "mujoco" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "mlx-vlm", marker = "sys_platform == 'darwin' and extra == 'sam'", specifier = ">=0.8,<0.9" },
-    { name = "mujoco", marker = "extra == 'sim'", specifier = ">=3.3" },
+    { name = "mujoco", marker = "extra == 'mujoco'", specifier = ">=3.3" },
     { name = "numpy", specifier = ">=2" },
     { name = "pillow", specifier = ">=11" },
 ]
-provides-extras = ["sim", "sam"]
+provides-extras = ["mujoco", "sam"]
 
 [[package]]
 name = "websockets"

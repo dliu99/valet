@@ -21,6 +21,8 @@ export interface Station {
 	release_cm: number;
 	/** Which way, and how far, the spoons move aside to see whether a slice came up with them: toward clear desk. */
 	aside_cm: number;
+	/** Set once the spoons have put the thing down here: the opening they hover with to pick it up again without closing in. */
+	open_pct?: number;
 	/** The spoons' tilt for a pick here: close in and low the arm only reaches steeper tilts. */
 	pitch_deg: number;
 }
@@ -66,10 +68,23 @@ export async function runCycles(o: CycleOptions): Promise<CycleReport> {
 		const frame = (await o.deps.arm.frames(["wrist"], 768)).frames.wrist;
 		if (frame) await o.recorder.step({ task: "cycle", step: ++step, goal: o.what, what: o.what, skill: "agent:look", amount: null, unit: null, p: null, ok: true, why: label, result: {}, log: [], held: null, ms: 0, frame: o.recorder.saveFrame(frame).sha256, output: label });
 	};
+	/** Waits while a person's hand is in the picture: the arm does not start a leg over someone setting the desk. */
+	const handsClear = async () => {
+		for (let n = 0; n < 200; n++) {
+			// A hand read 0.82-0.87; the same desk without one, 0.29-0.56 (the sleeved jaws look a little like arms).
+			if ((await r.check("Is a person's hand or arm in the picture?")) < 0.7) {
+				if (n) o.say("  the hand is gone; going on");
+				return;
+			}
+			if (!n) o.say("  a hand is in the picture; waiting");
+			await r.sleep(4000);
+		}
+		throw new Error("a hand stayed in the picture");
+	};
 	const hover = async (s: Station) => {
 		const now = await r.arm();
 		if (now.height_cm < o.hover_cm - 0.5) await r.moveTo({ height_cm: o.hover_cm }, { speed_dps: 30 });
-		await r.grip("open", o.open_pct);
+		await r.grip("open", s.open_pct ?? o.open_pct);
 		await r.moveTo({ pan_deg: s.spot.pan_deg, reach_cm: s.spot.reach_cm, height_cm: o.hover_cm, pitch_deg: s.pitch_deg, roll_deg: o.roll_deg }, { speed_dps: 40 });
 	};
 	/** One leg: the thing from `from` to `to`. False when it could not be picked up or was lost on the way. */
@@ -77,16 +92,19 @@ export async function runCycles(o: CycleOptions): Promise<CycleReport> {
 		const t = tracer(snap);
 		const t0 = performance.now();
 		await hover(from);
-		const got = await pick(r, { what: o.what, hover_cm: o.hover_cm, floor_cm: from.floor_cm, aside_cm: from.aside_cm }, t);
-		await note(cycle, `pick at ${from.name}`, got.ok, got.why, performance.now() - t0, t.lines, { grip: got.grip ?? null });
+		await handsClear();
+		const got = await pick(r, { what: o.what, hover_cm: o.hover_cm, floor_cm: from.floor_cm, aside_cm: from.aside_cm, centred: from.open_pct !== undefined }, t).catch((e: Error) => ({ ok: false, why: `failed: ${e.message}`, ms: Math.round(performance.now() - t0), phases: {} }) as Awaited<ReturnType<typeof pick>>);
+		await note(cycle, `pick at ${from.name}`, got.ok, got.why, performance.now() - t0, t.lines, { grip: got.grip ?? null, phases: got.phases });
 		if (!got.ok || !got.grip) return false;
 		// The grip was taken where the corrections ended, which is where the thing is: the next visit starts there.
 		from.spot = got.grip.spot;
 		from.release_cm = got.grip.height_cm;
 		const t1 = performance.now();
 		const t2 = tracer(snap);
-		const put = await place(r, { to: to.spot, carry_cm: o.hover_cm, down_cm: to.release_cm, grip: got.grip as Grip }, t2);
+		const put = await place(r, { to: to.spot, carry_cm: o.hover_cm, down_cm: to.release_cm, grip: got.grip as Grip }, t2).catch((e: Error) => ({ ok: false, why: `failed: ${e.message}`, ms: 0 }));
 		await note(cycle, `place at ${to.name}`, put.ok, put.why, performance.now() - t1, t2.lines, {});
+		// The spoons set it down between them: the next pick here starts with the opening that had room around it.
+		if (put.ok) to.open_pct = got.grip.open_pct;
 		return put.ok;
 	};
 	let done = 0;

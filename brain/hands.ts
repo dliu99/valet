@@ -188,6 +188,8 @@ export interface PickResult {
 	why: string;
 	grip?: Grip;
 	ms: number;
+	/** Seconds spent in each part, to see where a pick's time goes. */
+	phases: Record<string, number>;
 }
 
 /**
@@ -195,18 +197,29 @@ export interface PickResult {
  * pinches its two side edges lightly, and rises a little with armd watching the grip. One try: on a miss it opens,
  * rises clear and says what it felt, for the caller to look and decide.
  */
-export async function pick(r: Robot, o: { what: string; hover_cm: number; floor_cm: number; aside_cm?: number }, t: Trace): Promise<PickResult> {
+export async function pick(r: Robot, o: { what: string; hover_cm: number; floor_cm: number; aside_cm?: number; centred?: boolean }, t: Trace): Promise<PickResult> {
 	const t0 = performance.now();
-	const done = (ok: boolean, why: string, grip?: Grip): PickResult => (t.say(`${ok ? "picked" : "not picked"}: ${why}`), { ok, why, ...(grip ? { grip } : {}), ms: Math.round(performance.now() - t0) });
+	const phases: Record<string, number> = {};
+	let mark = t0;
+	const phase = (name: string) => {
+		phases[name] = r1((performance.now() - mark) / 1000);
+		mark = performance.now();
+	};
+	const done = (ok: boolean, why: string, grip?: Grip): PickResult => (t.say(`${ok ? "picked" : "not picked"}: ${why}`), { ok, why, ...(grip ? { grip } : {}), ms: Math.round(performance.now() - t0), phases });
 	const back = async (open_pct: number) => {
 		await r.grip("open", open_pct);
 		await r.moveTo({ height_cm: o.hover_cm }, { speed_dps: 30 });
 	};
-	const centred = await closeIn(r, o.what, t);
-	await t.snap("closed in");
-	if (!centred.ok) return done(false, centred.why);
+	// The spoons put the thing here themselves, with this opening: centred already, unless the first look says otherwise.
+	if (!o.centred || (await covered(r, o.what)) > CLEAR) {
+		const centred = await closeIn(r, o.what, t);
+		await t.snap("closed in");
+		if (!centred.ok) return done(false, centred.why);
+	}
+	phase("centre");
 	const down = await comeDownBeside(r, { what: o.what, stop_cm: o.floor_cm + 1.5 }, t);
 	t.say(`came down: ${down.why}`);
+	phase("down");
 	if (!down.ok) {
 		await t.snap("could not come down clear");
 		await r.moveTo({ height_cm: o.hover_cm }, { speed_dps: 30 });
@@ -219,10 +232,12 @@ export async function pick(r: Robot, o: { what: string; hover_cm: number; floor_
 	const open_pct = beside.gripper_pct;
 	const spot = { pan_deg: beside.pan_deg, reach_cm: beside.reach_cm };
 	await t.snap("beside it, before the pinch");
+	phase("floor");
 	if (stuck) return (await back(open_pct), done(false, `not pinched: ${stuck}`));
 	const p = await r.pinch({ max_close_pct: 12, squeeze_pct: SQUEEZE_PCT });
 	const info = p.info ?? {};
 	await t.snap("after the pinch");
+	phase("pinch");
 	if (p.result !== "moved") return (await back(open_pct), done(false, `the pinch was stopped: ${p.result}`));
 	if (info.met !== "soft") return (await back(open_pct), done(false, info.met === "hard" ? `at ${height_cm} cm the moving spoon met something hard at ${info.touched_pct}%` : `at ${height_cm} cm the spoons closed 12% from ${open_pct}% without meeting the ${o.what}`));
 	const gave = ((info.touched_pct ?? 0) - (info.held_pct ?? 0)) / SQUEEZE_PCT;
@@ -245,6 +260,7 @@ export async function pick(r: Robot, o: { what: string; hover_cm: number; floor_
 		how = `spoons not held apart (${apart}%); ${Math.abs(aside)} cm aside, ${held ? `the ${o.what} is still at the spoons` : `no ${o.what} at the spoons`} (p ${over})`;
 		if (!held) await shift(r, -aside);
 	}
+	phase("lift");
 	if (!held) return (await back(open_pct), done(false, `it did not come up: ${how}`));
 	return done(true, `holding the ${o.what}: gripped at ${height_cm} cm, touched ${info.touched_pct}%; ${how}`, { spot, height_cm, open_pct, touched_pct: info.touched_pct ?? open_pct, held_pct: up.arm.gripper_pct });
 }
@@ -267,7 +283,16 @@ export async function place(r: Robot, o: { to: Spot; carry_cm: number; down_cm: 
 	const over = await r.moveTo({ pan_deg: o.to.pan_deg, reach_cm: o.to.reach_cm, height_cm: o.carry_cm }, { speed_dps: 30 });
 	if (over.result !== "moved") return done(false, `the carry stopped: ${over.result}`);
 	await t.snap("over the place");
-	const low = await r.moveTo({ height_cm: o.down_cm }, { speed_dps: 15 });
+	// Close in and low the arm cannot hold this tilt: let go from the lowest height it reaches here instead.
+	let low: Awaited<ReturnType<Robot["moveTo"]>> | undefined;
+	for (let up = 0; !low && up <= 2.4; up += 0.8) {
+		try {
+			low = await r.moveTo({ height_cm: o.down_cm + up }, { speed_dps: 15 });
+		} catch (e) {
+			if (!String((e as Error).message).startsWith("refused")) throw e;
+		}
+	}
+	if (!low) return done(false, `the arm cannot lower to ${o.down_cm}-${o.down_cm + 2.4} cm here at this tilt`);
 	t.say(`lowered to ${low.arm.height_cm} cm (${low.result})`);
 	const release = Math.min(100, o.grip.touched_pct + RELEASE_PAST_PCT);
 	await r.grip("open", release);

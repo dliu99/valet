@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import base64
-import math
 import hashlib
 import io
 import threading
@@ -17,7 +16,7 @@ from .fake import DEFAULT_BOX, FakeArm
 from .fakecam import FakeCameras
 from .frames import Cameras, FileCameras, NoFrame, encode, fresh_capture, fresh_frames, turned
 from .guard import Clock, Guard, Servos
-from .kinematics import ARM, GRIPPER, MOTORS, ROLL, URDF_PATH, Kinematics, Unreachable
+from .kinematics import ARM, GRIPPER, MOTORS, ROLL, URDF_PATH, Kinematics
 from .motion import TELEOP_TILT_AXES, TELEOP_TIP_AXES, Mover
 from .poses import PoseBook
 from .segment import DEFAULT_SIZE, SIZES, Segmenter, candidates, describe, edge_band, mask_stats, outlined
@@ -25,7 +24,6 @@ from .settings import Settings
 
 POSES_FILE = Path("runs/armd/poses.json")
 FAKE_POSES_FILE = Path("runs/armd/fake/poses.json")
-SIM_POSES_FILE = Path("runs/armd/sim/poses.json")
 BOX_FIELDS = ("x", "y", "w", "d", "h")
 
 
@@ -34,12 +32,12 @@ TELEOP_MAX_M_S = 0.2
 TELEOP_MAX_DEG_S = 90.0
 
 
-def _clearance(table_z: float, spoon_m: float = 0.0):
+def _clearance(table_z: float):
     """The gripper and camera's clearance above the desk, from the arm's MuJoCo model; None without MuJoCo."""
     try:
         from .clearance import Clearance
 
-        return Clearance(table_z, spoon_m)
+        return Clearance(table_z)
     except ImportError:
         return None
 
@@ -50,17 +48,16 @@ def _kinematics(settings: Settings) -> Kinematics:
 
 class Armd:
     def __init__(self, settings: Settings, servos: Servos, cameras: Cameras, kind: str, poses_path: Path,
-                 clock: Clock | None = None, fake: FakeArm | None = None, sim=None):
+                 clock: Clock | None = None, fake: FakeArm | None = None):
         self.settings = settings
         self.kind = kind
         self.kin = _kinematics(settings)
         self.guard = Guard(servos, clock)
         self.poses = PoseBook(poses_path)
-        self.mover = Mover(self.guard, self.kin, self.poses, settings.speed_dps, settings.table_z, _clearance(settings.table_z, settings.spoon_m))
+        self.mover = Mover(self.guard, self.kin, self.poses, settings.speed_dps, settings.table_z, _clearance(settings.table_z))
         self._locator = None
         self.cameras = cameras
         self.fake = fake
-        self.sim = sim
         self.segmenter = Segmenter()
         self._motion = threading.Lock()
         self._teleop_lock = threading.Lock()
@@ -103,46 +100,9 @@ class Armd:
         return self._locator.locate(q, u, v, aspect, height)
 
     def _new_locator(self):
-        from .locate import REAL_CAMERA, Locator
+        from .locate import Locator
 
-        return Locator(self.kin, self.settings.table_z, None if self.kind == "sim" else REAL_CAMERA)
-
-    def jaws(self, body: dict) -> dict:
-        """Where the two jaws (the spoons, when fitted) reach to, around the arm: at the live joints, or with the jaw
-        tips at `pose` ({pan_deg, reach_m, height_m, pitch_deg, roll_deg}, as /act's `to`) and the gripper at `pct`.
-        A grasp works out how wide to open and where to stand from this, since the moving jaw swings on a hinge."""
-        if self.mover.clearance is None:
-            raise ArmdError(501, "no_model", "the arm's MuJoCo model is not loaded (no MuJoCo)")
-        q = (self.guard.goal if self.guard.goal is not None else self.guard.read().q).copy()
-        try:
-            pose = body.get("pose")
-            if pose:
-                now = self.kin.pose(q)
-                pan, roll = float(pose.get("pan_deg", q[0])), float(pose.get("roll_deg", q[ROLL]))
-                if abs(roll) > self.guard.limit["wrist_roll"]:
-                    raise Unreachable(f"the wrist turns {self.guard.limit['wrist_roll']:.0f}° either way, not {roll:.0f}°")
-                reach = float(pose.get("reach_m", now.reach_m))
-                z = self.settings.table_z + float(pose["height_m"]) if "height_m" in pose else float(now.xyz[2])
-                q[0], q[ROLL] = pan, roll
-                q[:ROLL] = self.kin.solve(pan, reach, z, float(pose.get("pitch_deg", now.pitch_deg)), roll, q, self.guard.limit)[:ROLL]
-            if "pct" in body:
-                q[GRIPPER] = float(body["pct"])
-        except Unreachable as e:
-            raise ArmdError(422, "unreachable", str(e)) from e
-        except (TypeError, ValueError) as e:
-            raise ArmdError(400, "bad_request", "body is {pose?: {pan_deg, reach_m, height_m, pitch_deg, roll_deg}, pct?}") from e
-        if self._locator is None:
-            self._locator = self._new_locator()
-        # The desk check of a move uses the same MuJoCo state: one at a time.
-        with self._motion:
-            fixed, moving = self.mover.clearance.jaw_ends(q)
-            lowest, part = self.mover.clearance.lowest(q)
-            n = self.mover.clearance.closing_normal(q)
-        # The face's direction across the table, from the arm's line out to the jaws (counter-clockwise from above).
-        out = fixed[:2] - self.kin.pan_axis_xy
-        face_deg = math.degrees(math.atan2(n[1], n[0]) - math.atan2(out[1], out[0]))
-        return {"face_deg": round((face_deg + 180) % 360 - 180, 1),"fixed": self._locator.place(fixed), "moving": self._locator.place(moving), "gap_m": round(float(np.linalg.norm(moving - fixed)), 4),
-                "lowest": {"height_m": round(float(lowest), 4), "part": part}}
+        return Locator(self.kin, self.settings.table_z)
 
     def triangulate(self, body: dict) -> dict:
         if self._locator is None:
@@ -307,35 +267,10 @@ class Armd:
             self.mover.forget_grip()
         return fake.truth()
 
-    def sim_truth(self) -> dict:
-        return self._sim().truth()
-
-    def sim_reset(self, body: dict) -> dict:
-        """A benchmark episode by category and seed (simtask.py); the arm goes back to its start pose, holding."""
-        from .simtask import CATEGORIES, episode
-
-        world = self._sim()
-        category, seed = body.get("category", CATEGORIES[0]), body.get("seed", 0)
-        if category not in CATEGORIES or isinstance(seed, bool) or not isinstance(seed, int):
-            raise ArmdError(400, "bad_request", f"body is {{category, seed}}: category one of {list(CATEGORIES)}, seed an integer")
-        ep = episode(category, seed, world.polar)
-        self.guard.interrupt("sim reset")
-        with self._motion:
-            world.reset(ep)
-            self.guard.goal = None
-            self.guard.hold()
-            self.mover.forget_grip()
-        return world.truth()
-
     def close(self) -> None:
         close = getattr(self.guard.servos, "close", None)
         if close:
             close()
-
-    def _sim(self):
-        if self.sim is None:
-            raise ArmdError(404, "not_found", "sim mode only")
-        return self.sim
 
     def _fake(self) -> FakeArm:
         if self.fake is None:
@@ -350,16 +285,6 @@ def open_fake(settings: Settings, clock: Clock | None = None, poses_path: Path =
     kin = Kinematics()
     arm = FakeArm(kin, clock, settings.table_z, replace(DEFAULT_BOX, z=settings.table_z + DEFAULT_BOX.h / 2))
     return Armd(settings, arm, FakeCameras(kin, arm), "fake", poses_path, clock=clock, fake=arm)
-
-
-def open_sim(settings: Settings, clock: Clock | None = None, poses_path: Path = SIM_POSES_FILE, category: str = "generalization", seed: int = 0) -> Armd:
-    from .guard import RealClock
-    from .sim import SimSpec, open_world
-    from .simscene import SceneSpec
-
-    clock = clock or RealClock()
-    world, arm, cameras = open_world(SimSpec(scene=SceneSpec(table_z=settings.table_z, spoon_m=settings.spoon_m)), clock, _kinematics(settings), category, seed)
-    return Armd(settings, arm, cameras, "sim", poses_path, clock=clock, sim=world)
 
 
 def open_so101(settings: Settings, poses_path: Path = POSES_FILE) -> Armd:

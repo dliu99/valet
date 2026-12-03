@@ -15,15 +15,13 @@ export interface SystemOneOptions {
 	timeoutMs?: number;
 	/** h2o only: sent as `attention_mode`; a server that does not run that mode answers 400. */
 	attentionMode?: "one-way" | "two-way";
-	askAmountAfterChoice?: boolean;
 }
 
 export function systemOne(opts: SystemOneOptions): DecisionModel {
 	const url = new URL("systemone", opts.baseUrl.replace(/\/*$/, "/"));
 	return {
 		id: opts.id,
-		caps: { maxSide: opts.maxSide ?? 640, askAmountAfterChoice: opts.askAmountAfterChoice },
-		wire: (req) => wireRequest(opts.model, req, opts.attentionMode),
+		caps: { maxSide: opts.maxSide ?? 640 },
 		async decide(req, ctx) {
 			const request = wireRequest(opts.model, req, opts.attentionMode);
 			const headers: Record<string, string> = { "Content-Type": "application/json", ...IMAGE_OPT_IN };

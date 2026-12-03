@@ -9,7 +9,7 @@ dependencies = [
 ]
 
 [tool.uv.sources]
-# valet_sim as these results were measured; main has since replaced it with armd's --sim
+# valet_sim as these results were measured; main has since removed the simulator
 valet-sim = { git = "https://github.com/dliu99/valet", rev = "681bdebaa6123f68718e8bbeb3ba6664dd7fd6b7", subdirectory = "sim" }
 
 [build-system]

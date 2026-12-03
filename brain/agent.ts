@@ -1,14 +1,17 @@
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
+import { dirname } from "node:path";
 import type { AssistantMessage, ImageContent, Message, TextContent, Tool, ToolCall } from "@earendil-works/pi-ai";
 import type { Frame } from "./arm.ts";
 import type { ChatModels } from "./models.ts";
+import { lift, lowerToSurface, pinch, release, type Pinch } from "./hands.ts";
 import { makeRobot, type ProgramDeps } from "./program.ts";
+import type { Json } from "./decision.ts";
 import type { Recorder } from "./record.ts";
-import { WRIST_CONVENTION } from "./words.ts";
 
 /**
- * A vision-language model drives the arm directly: it sees the wrist picture and the arm's state after every action,
- * and acts through a few general tools (move the jaw tips, tilt, roll, grip, locate things with SAM 3). No skill
- * menu, no task programs: the model plans, looks and corrects; the harness only executes and shows the result.
+ * A planner drives the arm: it knows the body from the arm manual (brain/arm-manual.md), moves the spoon tips and
+ * sets the spoons' opening in small steps, asks the fast decision model yes/no questions about the picture for instant
+ * feedback, and sees the wrist picture after every action, re-planning when a step does not go as expected.
  */
 
 export interface AgentOptions {
@@ -20,6 +23,10 @@ export interface AgentOptions {
 	recorder: Recorder;
 	signal: AbortSignal;
 	maxTurns?: number;
+	/** What the hand's two fingers are, as the decision model should look for one ("metal spoon"). */
+	fingers?: string;
+	/** Where each pick_up and set_down is logged, a line each (runs/bench.jsonl): what the hands are tuned against. */
+	bench?: string;
 	/** Called with a one-line account of each turn, for the terminal. */
 	say?: (line: string) => void;
 }
@@ -32,37 +39,128 @@ export interface AgentReport {
 }
 
 const SETTLE_MS = 800;
+/** How hard the planner thinks before each action: at "low" it acted on a first reading of the picture and rarely revised. */
+const REASONING = "medium";
 const FRAME_SIDE = 768;
 /** Pictures older than this many tool results are dropped from the conversation (text kept), to bound its size. */
 const KEEP_IMAGES = 6;
 const MAX_MOVE_CM = 10;
 
-const SYSTEM = `You control a real SO-101 robot arm (5 joints and a gripper) on a desk, through tools, to carry out a person's command.
+/** How sure the decision model must be for step_until to take its yes. */
+const SURE = 0.7;
+/** A spoon that stops this far short of the opening it was sent to has met something. */
+const STALL_PCT = 2;
+const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 
-How the arm is described:
-- The jaw tips' position: pan_deg (rotation about the base; positive is the arm's right), reach_cm (horizontal distance from the base axis), height_cm (above the desk). pitch_deg is how far the jaws point down below horizontal (0 level, 90 straight down); roll_deg is the wrist's turn about the jaws' axis (about ±175° from its middle; a half turn with level jaws turns a held object upside down).
-- The arm reaches about 14-40 cm out. Level jaws (pitch 0-10°) only reach from about 26 cm out; close in, the jaws must point steeply down.
-- The gripper: 0% closed, about 85% wide open (the jaw tips then about 10 cm apart). When the jaws close on something, the grip reads "holding".
-- The wrist camera rides on the gripper, looking along the jaws. ${WRIST_CONVENTION}
-- Position estimates from the camera (locate) can be off by 2-3 cm, and the arm's own height reading by about 1 cm. Trust what you see in the picture over the numbers, and correct in small steps.
+const MANUAL = readFileSync(new URL("./arm-manual.md", import.meta.url), "utf8");
 
-How to work:
-- Act, then look at the picture the tool returns, then correct. Prefer several small moves you can check over one large one.
-- Before closing the jaws, check in the picture that the object is between them. After lifting, check it rides with the jaws.
-- Moves stop by themselves if the arm presses on something (the result says so).
+/**
+ * Agent skills (the SKILL.md convention): each folder under skills/ has a SKILL.md whose front matter gives a name and
+ * a description. The planner is shown only those; it loads a skill's body when the task calls for it.
+ */
+interface AgentSkill {
+	name: string;
+	description: string;
+	body: string;
+}
+function loadSkills(): AgentSkill[] {
+	const dir = new URL("../skills/", import.meta.url);
+	if (!existsSync(dir)) return [];
+	return readdirSync(dir, { withFileTypes: true }).flatMap((d) => {
+		const file = new URL(`${d.name}/SKILL.md`, dir);
+		if (!d.isDirectory() || !existsSync(file)) return [];
+		const m = /^---\n([\s\S]*?)\n---\n([\s\S]*)$/.exec(readFileSync(file, "utf8"));
+		const field = (k: string) => new RegExp(`^${k}:\\s*(.+)$`, "m").exec(m?.[1] ?? "")?.[1]?.trim();
+		const [name, description] = [field("name"), field("description")];
+		return m && name && description ? [{ name, description, body: m[2]!.trim() }] : [];
+	});
+}
+const AGENT_SKILLS = loadSkills();
+
+const SYSTEM = `You plan and drive a real SO-101 robot arm on a desk to carry out a person's command.
+
+${MANUAL}
+
+## Skills
+
+${AGENT_SKILLS.map((k) => `- ${k.name}: ${k.description}`).join("\n") || "(none)"}
+
+A skill is a written procedure for one kind of task. Load the one that fits with the skill tool before you move anything, and follow it.
+
+## Your tools
+
+- move, move_to: move the spoon tips. Each returns the picture after.
+- spoons: set how far apart the spoons are. Returns the picture after, and says when they stopped early on something.
+- step_until: repeat one small step (close, open, down, up, left, right, out, in) until a fast vision model answers yes to your question about the picture, or the step count runs out, or the arm meets something. It runs without you in between, a couple of seconds a step: use it whenever you would otherwise step and look several times for one yes/no fact.
+- lower, pinch, lift, release: what the hand feels. lower goes straight down until the spoons rest on something; pinch closes by force and says what it met; lift rises and squeezes again to tell whether the thing came up; release lets go and rises. None of them looks: where the spoons are, and whether to go on, is yours to judge from the picture each one returns.
+- check: one yes/no question to the fast vision model about the picture now, with the probability of yes.
+- choose: the fast vision model picks which of several statements best describes the picture now. It sees only the picture, not your plan: ask about what is visible, list the real alternatives, and never put the answer you hope for into the question.
+- look: the picture and the arm's state now.
+
+## How to work
+
+- **One action a turn.** Every tool that moves the arm or the spoons takes "because": what you see in the picture that matters, and why this action follows. A second action in the same reply is not run: its picture did not exist when you chose it.
+- Start with a short plan. Carry it out one small move at a time near the food.
+- After every step, compare the picture with what you expected. When they differ, say why and change the plan: never repeat an attempt that failed without changing something and saying what.
 - Call done when the command is carried out (or when you are sure it cannot be), with a short summary.`;
 
+const STEPS = { close: "pct", open: "pct", down: "cm", up: "cm", left: "cm", right: "cm", out: "cm", in: "cm" } as const;
+type StepKind = keyof typeof STEPS;
+
 const TOOLS: Tool[] = [
-	{ name: "look", description: "The current wrist picture and the arm's state.", parameters: { type: "object", properties: {} } },
 	{
-		name: "locate",
-		description:
-			"Outlines things in the wrist picture with SAM 3 (by name, and anything object-like), numbered on the picture, with each outline's estimated position on the desk (pan_deg, reach_cm of its centre and of its base nearest the camera) and size. Estimates can be 2-3 cm off.",
-		parameters: { type: "object", properties: { what: { type: "string", description: "What to look for, e.g. 'white bottle'." } }, required: ["what"] },
+		name: "skill",
+		description: `Loads a skill's full instructions. Skills: ${AGENT_SKILLS.map((k) => k.name).join(", ") || "none"}.`,
+		parameters: { type: "object", properties: { name: { type: "string", enum: AGENT_SKILLS.map((k) => k.name) } }, required: ["name"] },
 	},
 	{
+		name: "lower",
+		description: "Lowers the spoons straight down until they come to rest on whatever is under them, felt through the arm, and eases off a few millimetres. Nothing about the surface needs to be known. Returns what it met and the picture. It does not look: call it only when the picture shows both spoons clear of the food (beside it, not over it), or with food held, over a clear place.",
+		parameters: { type: "object", properties: {} },
+	},
+	{
+		name: "pinch",
+		description: "Closes the spoons by force on what is between them: until the moving spoon is firmly held back, and holds there. Says what it felt: firm (something that pushes back is pinched), nothing, weak (it slid over something soft or along the surface: not a grip), or the spoons met each other. Anything but firm, it opens back. Call it with the spoons down beside the thing, one at each side edge.",
+		parameters: { type: "object", properties: {} },
+	},
+	{
+		name: "lift",
+		description: "After a firm pinch: rises to to_height_cm (slowly for the first 2 cm, then fast), then squeezes again in the air to feel whether the thing came up. Says held or not; not held, it opens back to the opening the spoons had before the pinch. Returns the picture.",
+		parameters: { type: "object", properties: { to_height_cm: { type: "number", description: "Height of the spoon tips above the desk to lift to (default 10)." } } },
+	},
+	{
+		name: "release",
+		description: "Lets go of what is held: opens the spoons just past its width and rises 4 cm. Call it once the thing rests where it should (after lower). Returns the picture.",
+		parameters: { type: "object", properties: {} },
+	},
+	{
+		name: "step_until",
+		description: `Repeats one small step until the fast vision model answers yes (probability ${SURE} or more) to a yes/no question about the wrist picture, asked after every step. step: close or open (the spoons, by size percent), or down, up, left, right, out, in (the spoon tips, by size cm). Stops early when the arm or a spoon meets something. Returns each step's probability and the picture at the end.`,
+		parameters: {
+			type: "object",
+			properties: {
+				step: { type: "string", enum: Object.keys(STEPS) },
+				size: { type: "number", description: "One step: percent for close/open (1-5), cm for the others (0.3-2)." },
+				question: { type: "string", description: "Yes/no, about what the picture shows, e.g. 'Is the slice of bread squeezed between the two spoons?'" },
+				max_steps: { type: "integer", description: "At most this many steps (1-10)." },
+			},
+			required: ["step", "size", "question", "max_steps"],
+		},
+	},
+	{
+		name: "check",
+		description: "Asks the fast vision model a yes/no question about the wrist picture now (about 1 s). Returns the probability of yes.",
+		parameters: { type: "object", properties: { question: { type: "string" } }, required: ["question"] },
+	},
+	{
+		name: "choose",
+		description: "The fast vision model picks which of 2-5 statements best describes the wrist picture now, with its probability. Give alternatives that cover what could be true, including the one you fear.",
+		parameters: { type: "object", properties: { question: { type: "string" }, options: { type: "array", items: { type: "string" }, minItems: 2, maxItems: 5 } }, required: ["question", "options"] },
+	},
+	{ name: "look", description: "The current wrist picture and the arm's state.", parameters: { type: "object", properties: {} } },
+	{
 		name: "move",
-		description: `Moves the jaw tips relative to where they are, holding tilt and roll unless given: right_cm (the arm's right; negative is left), out_cm (away from the base; negative is in), up_cm (negative is down), tilt_deg (positive points the jaws further down), roll_deg (turns the wrist). Each distance at most ${MAX_MOVE_CM} cm. Returns the picture after.`,
+		description: `Moves the spoon tips relative to where they are, holding tilt and roll unless given: right_cm (the arm's right; negative is left), out_cm (away from the base; negative is in), up_cm (negative is down), tilt_deg (positive points the spoons further down), roll_deg (turns the wrist). Each distance at most ${MAX_MOVE_CM} cm. Returns the picture after.`,
 		parameters: {
 			type: "object",
 			properties: {
@@ -76,16 +174,16 @@ const TOOLS: Tool[] = [
 	},
 	{
 		name: "move_to",
-		description: "Moves the jaw tips to an absolute position; any field left out stays as it is. Returns the picture after.",
+		description: "Moves the spoon tips to an absolute position; any field left out stays as it is. Returns the picture after.",
 		parameters: {
 			type: "object",
 			properties: { pan_deg: { type: "number" }, reach_cm: { type: "number" }, height_cm: { type: "number" }, pitch_deg: { type: "number" }, roll_deg: { type: "number" } },
 		},
 	},
 	{
-		name: "grip",
-		description: "Opens the jaws (to pct, default 85) or closes them until they stop on something. Returns what the grip reads and the picture after.",
-		parameters: { type: "object", properties: { action: { type: "string", enum: ["open", "close"] }, pct: { type: "number" } }, required: ["action"] },
+		name: "spoons",
+		description: "Sets how far apart the spoons are, as a percentage of the gripper's travel (0 shut, 100 fully open). It goes to that opening and stops there: it does not squeeze harder on what is between them. Returns the picture after.",
+		parameters: { type: "object", properties: { pct: { type: "number" } }, required: ["pct"] },
 	},
 	{
 		name: "done",
@@ -93,6 +191,15 @@ const TOOLS: Tool[] = [
 		parameters: { type: "object", properties: { success: { type: "boolean" }, summary: { type: "string" } }, required: ["success", "summary"] },
 	},
 ];
+
+/** The tools that move the arm or the spoons: one a turn, each with its reason. */
+const ACTIONS = new Set(["move", "move_to", "spoons", "step_until", "lower", "pinch", "lift", "release"]);
+for (const t of TOOLS) {
+	if (!ACTIONS.has(t.name)) continue;
+	const p = t.parameters as { properties: Record<string, unknown>; required?: string[] };
+	p.properties.because = { type: "string", description: "What you see in the picture that matters, and why this action follows from it. One or two sentences." };
+	p.required = [...(p.required ?? []), "because"];
+}
 
 const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
 const clampCm = (v: number | undefined) => (v === undefined ? undefined : Math.max(-MAX_MOVE_CM, Math.min(MAX_MOVE_CM, v)));
@@ -115,7 +222,32 @@ export async function runAgent(o: AgentOptions): Promise<AgentReport> {
 		if (!look.frames.wrist) throw new Error(`no wrist frame (${look.missing.wrist ?? "missing"})`);
 		return look.frames.wrist;
 	};
-	const seen = async (lead: string) => [text(`${lead}\n${await state()}`), image(await picture())];
+	/** The picture last shown to the planner, kept under runs/frames so a run can be read back with what it saw. */
+	let shown: string | null = null;
+	const seen = async (lead: string) => {
+		const frame = await picture();
+		shown = o.recorder.saveFrame(frame).sha256;
+		return [text(`${lead}\n${await state()}`), image(frame)];
+	};
+	/** Sends the spoons to an opening; closing that stops short of it has met something. */
+	/** Where the spoons were last sent: held apart from it, they are pressing on something. */
+	let spoonsSent: number | undefined;
+	const setSpoons = async (pct: number) => {
+		const to = Math.max(0, Math.min(100, pct));
+		spoonsSent = to;
+		const g = await r.grip("open", to);
+		const stalled = g.arm.gripper_pct - to > STALL_PCT;
+		return { stalled, said: stalled ? `stopped early at ${g.arm.gripper_pct}%: the moving spoon met something` : `at ${g.arm.gripper_pct}%` };
+	};
+
+	/** The last pinch, and the opening the spoons had before it: what lift and release work from. */
+	let grip: Pinch | null = null;
+	let openBefore: number | undefined;
+	const bench = (leg: string, ok: boolean, ms: number, why: string, extra: Record<string, unknown>) => {
+		if (!o.bench) return;
+		mkdirSync(dirname(o.bench), { recursive: true });
+		appendFileSync(o.bench, `${JSON.stringify({ t: new Date().toISOString(), leg, ok, s: Math.round(ms / 100) / 10, why, ...extra })}\n`);
+	};
 
 	/** Runs one tool call; returns its result content and a one-line account. */
 	const call = async (c: ToolCall): Promise<{ content: (TextContent | ImageContent)[]; line: string; end?: AgentReport }> => {
@@ -123,16 +255,18 @@ export async function runAgent(o: AgentOptions): Promise<AgentReport> {
 		switch (c.name) {
 			case "look":
 				return { content: await seen("The picture now."), line: "look" };
-			case "locate": {
-				const what = String(a.what ?? "");
-				const found = await r.candidates(what);
-				const lines = found.candidates.map(
-					(k) =>
-						`${k.n} (${k.prompt}, score ${k.score}): centre ${k.centre ? `pan ${k.centre.pan_deg}°, reach ${k.centre.reach_cm} cm` : "off the desk plane"}; base ${k.foot ? `pan ${k.foot.pan_deg}°, reach ${k.foot.reach_cm} cm` : "?"}; ${k.whole ? "whole" : `cut off at the ${k.touches.join(", ")} edge`}`,
-				);
-				const content: (TextContent | ImageContent)[] = [text(lines.length ? `Outlines for "${what}":\n${lines.join("\n")}\n${await state()}` : `SAM outlined nothing whole for "${what}".\n${await state()}`)];
-				if (found.outlined) content.push(image(found.outlined));
-				return { content, line: `locate ${what}: ${found.candidates.length} outlines` };
+			case "choose": {
+				const options = (Array.isArray(a.options) ? a.options : []).map(String).slice(0, 5);
+				if (options.length < 2) return { content: [text("choose needs 2-5 options.")], line: "choose: bad arguments" };
+				const q = String(a.question ?? "");
+				const picked = await r.choose(q, Object.fromEntries(options.map((o, i) => [String(i + 1), o])));
+				const said = options[Number(picked.choice) - 1] ?? "none of them";
+				return { content: [text(`It picked: "${said}" (p ${picked.p}).`)], line: `choose "${q}": "${said}" (p ${picked.p})` };
+			}
+			case "check": {
+				const q = String(a.question ?? "");
+				const p = await r.check(q);
+				return { content: [text(`p(yes) = ${p}`)], line: `check "${q}": ${p}` };
 			}
 			case "move": {
 				const d = { right: clampCm(num(a.right_cm)), out: clampCm(num(a.out_cm)), up: clampCm(num(a.up_cm)), tilt: num(a.tilt_deg), roll: num(a.roll_deg) };
@@ -146,10 +280,74 @@ export async function runAgent(o: AgentOptions): Promise<AgentReport> {
 				const m = await r.moveTo(Object.fromEntries(Object.entries(p).filter(([, v]) => v !== undefined)));
 				return { content: await seen(`Moved: ${m.result}.`), line: `move_to ${JSON.stringify(a)}: ${m.result}` };
 			}
-			case "grip": {
-				const to = a.action === "close" ? "close" : "open";
-				const g = await r.grip(to, to === "open" ? (num(a.pct) ?? 85) : undefined);
-				return { content: await seen(`Gripper ${to}: ${g.result}; the grip reads ${g.grip}.`), line: `grip ${to}: ${g.grip}` };
+			case "skill": {
+				const k = AGENT_SKILLS.find((x) => x.name === a.name);
+				return k ? { content: [text(k.body)], line: `skill ${k.name}: loaded` } : { content: [text(`No skill ${String(a.name)}.`)], line: `skill ${String(a.name)}: unknown` };
+			}
+			case "spoons": {
+				const pct = Math.max(0, Math.min(100, num(a.pct) ?? 0));
+				const s = await setSpoons(pct);
+				return { content: await seen(`Spoons sent to ${pct}%: ${s.said}.`), line: `spoons ${pct}%: ${s.said}` };
+			}
+			case "lower": {
+				const t1 = performance.now();
+				const low = await lowerToSurface(r);
+				return { content: await seen(`Lowered: ${low.said}.`), line: `lower: ${low.said} (${((performance.now() - t1) / 1000).toFixed(1)} s)` };
+			}
+			case "pinch": {
+				openBefore = (await r.arm()).gripper_pct;
+				grip = await pinch(r);
+				return { content: await seen(`Pinch: ${grip.said}.`), line: `pinch: ${grip.met}: ${grip.said}` };
+			}
+			case "lift": {
+				if (grip?.met !== "firm") return { content: [text("Nothing is pinched: lift follows a pinch that came back firm.")], line: "lift: nothing pinched" };
+				const up = await lift(r, { to_cm: clamp(num(a.to_height_cm) ?? 10, 2, 25), open_pct: openBefore ?? 44 });
+				bench("lift", up.held, 0, up.said, { touched_pct: grip.touched_pct ?? null });
+				if (!up.held) grip = null;
+				return { content: await seen(`Lift: ${up.said}.`), line: `lift: ${up.held ? "held" : "not held"}: ${up.said}` };
+			}
+			case "release": {
+				const said = await release(r, grip?.touched_pct ?? (await r.arm()).gripper_pct);
+				bench("release", true, 0, said, {});
+				grip = null;
+				return { content: await seen(`Released: ${said}.`), line: `release: ${said}` };
+			}
+			case "step_until": {
+				const kind = String(a.step) as StepKind;
+				const unit = STEPS[kind];
+				const question = String(a.question ?? "");
+				if (!unit || !question) return { content: [text("step_until needs a step and a question.")], line: "step_until: bad arguments" };
+				const size = unit === "pct" ? Math.max(1, Math.min(5, num(a.size) ?? 2)) : Math.max(0.3, Math.min(2, num(a.size) ?? 1));
+				const max = Math.max(1, Math.min(10, Math.round(num(a.max_steps) ?? 5)));
+				const trace: string[] = [];
+				let spoonGoal: number | undefined;
+				let ended = `no yes after ${max} steps`;
+				for (let i = 1; i <= max; i++) {
+					let met = "";
+					if (unit === "pct") {
+						// Each step is measured from where the spoons were sent, not where they got to: stepping from where
+						// they stalled never asks for more than one step past it, and the stall goes unseen.
+						spoonGoal = (spoonGoal ?? (await r.arm()).gripper_pct) + (kind === "open" ? size : -size);
+						const s = await setSpoons(spoonGoal);
+						if (s.stalled) met = s.said;
+					} else {
+						const now = await r.arm();
+						const pan = kind === "left" || kind === "right" ? ((kind === "right" ? size : -size) / Math.max(now.reach_cm, 5)) * (180 / Math.PI) : 0;
+						const m = await r.move({ ...(pan ? { pan_deg: pan } : {}), ...(kind === "out" || kind === "in" ? { reach_cm: kind === "out" ? size : -size } : {}), ...(kind === "up" || kind === "down" ? { height_cm: kind === "up" ? size : -size } : {}) });
+						if (m.result !== "moved") met = m.result;
+					}
+					const p = await r.check(question);
+					trace.push(`step ${i}: p(yes) ${p}${met ? ` (${met})` : ""}`);
+					if (p >= SURE) {
+						ended = `yes after ${i} step${i > 1 ? "s" : ""} (p ${p})`;
+						break;
+					}
+					if (met) {
+						ended = `stopped after ${i} step${i > 1 ? "s" : ""}: ${met}`;
+						break;
+					}
+				}
+				return { content: await seen(`${kind} ${size} ${unit} at a time until "${question}": ${ended}.\n${trace.join("\n")}`), line: `step_until ${kind} ${size} ${unit} "${question}": ${ended}` };
 			}
 			case "done": {
 				const report = { done: true, success: Boolean(a.success), summary: String(a.summary ?? ""), turns: 0 };
@@ -161,32 +359,44 @@ export async function runAgent(o: AgentOptions): Promise<AgentReport> {
 	};
 
 	const messages: Message[] = [{ role: "user", content: [text(`Command: ${o.command}`), ...(await seen("The picture now."))], timestamp: Date.now() }];
+	await o.recorder.step({ task: "agent", step: 0, goal: o.command, what: "", skill: "agent:start", amount: null, unit: null, p: null, ok: true, why: "the picture the planner started from", result: {}, log: [], held: null, ms: 0, frame: shown, output: await state() });
 	const maxTurns = o.maxTurns ?? 60;
 	for (let turn = 1; turn <= maxTurns; turn++) {
 		if (o.signal.aborted) return { done: false, success: false, summary: "stopped from outside", turns: turn - 1 };
 		pruneImages(messages);
 		const t0 = performance.now();
-		const reply: AssistantMessage = await o.chat.models.completeSimple(model, { systemPrompt: SYSTEM, messages, tools: TOOLS }, { reasoning: "low", signal: o.signal });
+		const reply: AssistantMessage = await o.chat.models.completeSimple(model, { systemPrompt: SYSTEM, messages, tools: TOOLS }, { reasoning: REASONING, signal: o.signal });
 		if (reply.stopReason === "error") throw new Error(`the model failed: ${reply.errorMessage ?? "unknown error"}`);
 		messages.push(reply);
 		const thought = reply.content.filter((c): c is TextContent => c.type === "text").map((c) => c.text).join(" ").trim();
 		const calls = reply.content.filter((c): c is ToolCall => c.type === "toolCall");
 		const thinkMs = Math.round(performance.now() - t0);
+		await o.recorder.turn({ task: "agent", turn, model: o.model, t: Date.now(), thought: thought || calls.map((c) => String((c.arguments as Record<string, unknown> | undefined)?.because ?? "")).filter(Boolean).join(" "), calls: calls.map((c) => ({ name: c.name, arguments: (c.arguments ?? {}) as Json })), ms: thinkMs });
 		if (!calls.length) {
 			messages.push({ role: "user", content: [text("Use the tools to act, and call done when finished.")], timestamp: Date.now() });
 			continue;
 		}
+		let acted = false;
 		for (const c of calls) {
 			const t1 = performance.now();
 			let res: Awaited<ReturnType<typeof call>>;
+			shown = null;
+			const because = String((c.arguments as Record<string, unknown> | undefined)?.because ?? "").trim();
 			try {
-				res = await call(c);
+				// One action a turn, and each with its reason: a second action sent with the first was decided before
+				// its picture existed (a move down and a pinch in one reply closed the spoons unseen).
+				if (ACTIONS.has(c.name) && acted) res = { content: [text("Not run: one action a turn. Look at the picture the first action returned, then decide this one.")], line: `${c.name}: not run (one action a turn)` };
+				else if (ACTIONS.has(c.name) && !because) res = { content: [text("Not run: give `because`: what you see in the picture that matters, and why this action follows.")], line: `${c.name}: not run (no reason given)` };
+				else {
+					if (ACTIONS.has(c.name)) acted = true;
+					res = await call(c);
+				}
 			} catch (e) {
 				res = { content: [text(`Failed: ${(e as Error).message}`)], line: `${c.name} failed: ${(e as Error).message}` };
 			}
 			const ms = Math.round(performance.now() - t1);
 			o.say?.(`  turn ${turn} [model ${thinkMs} ms, tool ${ms} ms] ${res.line}${thought ? `  — ${thought.slice(0, 160)}` : ""}`);
-			await o.recorder.step({ task: "agent", step: turn, goal: o.command, what: "", skill: `agent:${c.name}`, amount: null, unit: null, p: null, ok: !res.line.includes("failed"), why: `${res.line}${thought ? ` | ${thought}` : ""}`, result: (c.arguments ?? {}) as never, log: log.splice(0), held: null, ms: thinkMs + ms });
+			await o.recorder.step({ task: "agent", step: turn, goal: o.command, what: "", skill: `agent:${c.name}`, amount: null, unit: null, p: null, ok: !res.line.includes("failed"), why: `${res.line}${thought || because ? ` | ${thought || because}` : ""}`, result: (c.arguments ?? {}) as never, log: log.splice(0), held: null, ms: thinkMs + ms, frame: shown, output: res.content.flatMap((x) => (x.type === "text" ? [x.text] : [])).join("\n") });
 			messages.push({ role: "toolResult", toolCallId: c.id, toolName: c.name, content: res.content, isError: false, timestamp: Date.now() } as Message);
 			if (res.end) return { ...res.end, turns: turn };
 		}

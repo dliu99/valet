@@ -1,0 +1,6 @@
+[project]
+name = "valet-voice"
+version = "0.1.0"
+description = "Speech to text for the valet app: Whistle (Cactus-Compute/whistle) behind a stdin/stdout worker"
+requires-python = ">=3.12,<3.13"
+dependencies = ["cactus-compute==4.3.1"]

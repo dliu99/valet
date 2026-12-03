@@ -1,19 +1,16 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import { join } from "node:path";
 import type { ConversationId } from "@earendil-works/pi-durable";
+import { alive, appRoutes, liveRun } from "./app.ts";
+import { exportRun } from "./export.ts";
 import { armClient, type ArmClient, type ArmState, type Motion } from "./arm.ts";
 import { DECIDER_KINDS, type Config, type DeciderKind } from "./config.ts";
 import type { ChatModels } from "./models.ts";
 import { makeDecider, type DecisionModel, type DecisionRequest, type Exchange, type ImageName } from "./decision.ts";
 import { ctx, fileSink, recorded, Recorder, RunDoc, RunIndex, runEntries, TickEntry, type Store, type TickData } from "./record.ts";
-import { readCalibration, SKILL_MARGIN, SKILL_SURE } from "./director.ts";
-import { CLAIMS, ON_DISAGREE } from "./overseer.ts";
-import { CHOICE_TARGET, DEFAULT_CHOICE, readPromptsFile } from "./prompts.ts";
-import type { Skill } from "./skills.ts";
 
 const PAGE = new URL("../ui/index.html", import.meta.url);
-const SKILLS_FILE = new URL("./skills.ts", import.meta.url);
 /** Page loads within this long of the last live frame share it, so several open tabs ask armd for one frame. */
 const LIVE_FRAME_REUSE_MS = 250;
 const LIVE_MAX_SIDE = 960;
@@ -30,7 +27,7 @@ export async function serveUI(opts: UIOptions): Promise<Server> {
 	const frames = new Recorder(store.framesDir, fileSink(join(store.runsDir, "reask.jsonl")));
 	const live = liveArm(config.armdUrl);
 	const teach = teacher(live.arm, join(store.runsDir, "teach"));
-	const library = skillLibrary();
+	const app = appRoutes({ store, config });
 	const deciders = new Map<DeciderKind, Promise<DecisionModel>>();
 	const decider = (kind: DeciderKind) => {
 		if (!deciders.has(kind)) deciders.set(kind, makeDecider(kind, { config, chat: opts.chat }));
@@ -40,6 +37,7 @@ export async function serveUI(opts: UIOptions): Promise<Server> {
 	const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
 	const server = createServer(async (req, res) => {
 		const send = (status: number, body: unknown, type = "application/json", cache = "no-store") => {
+			if (res.headersSent) return void res.end();
 			res.writeHead(status, { "Content-Type": type, "Cache-Control": cache });
 			res.end(type === "application/json" ? JSON.stringify(body) : (body as Buffer));
 		};
@@ -49,13 +47,13 @@ export async function serveUI(opts: UIOptions): Promise<Server> {
 			if (req.method === "POST" && !(req.headers["content-type"] ?? "").startsWith("application/json")) return send(415, { error: "POST bodies are application/json" });
 			const url = new URL(req.url ?? "/", "http://localhost");
 			const parts = url.pathname.split("/").filter(Boolean);
-			if (req.method === "GET" && url.pathname === "/") return send(200, readFileSync(PAGE), "text/html; charset=utf-8");
+			if (await app(req, res, url, send, () => readBody(req))) return;
+			if (req.method === "GET" && url.pathname === "/dev") return send(200, readFileSync(PAGE), "text/html; charset=utf-8");
 			if (req.method === "GET" && parts[0] === "frames" && /^[0-9a-f]{64}\.jpg$/.test(parts[1] ?? "")) {
 				const file = join(store.framesDir, parts[1]!);
 				return existsSync(file) ? send(200, readFileSync(file), "image/jpeg", "max-age=31536000, immutable") : send(404, { error: "no such frame" });
 			}
-			if (req.method === "GET" && url.pathname === "/api/config") return send(200, { deciders: DECIDER_KINDS, decider: config.decider.kind, armd: config.armdUrl, sure: SKILL_SURE, margin: SKILL_MARGIN, calibration: calibrationNow(store.runsDir), claims: CLAIMS, onDisagree: ON_DISAGREE });
-			if (req.method === "GET" && url.pathname === "/api/skills") return send(200, { ...(await library()), prompts: promptsNow(store.runsDir), defaults: { [CHOICE_TARGET]: DEFAULT_CHOICE } });
+			if (req.method === "GET" && url.pathname === "/api/config") return send(200, { deciders: DECIDER_KINDS, decider: config.decider.kind, armd: config.armdUrl });
 			if (req.method === "GET" && url.pathname === "/api/live") {
 				const state = await live.state().catch((e: Error) => e);
 				return send(200, state instanceof Error ? { armd: live.url, error: state.message } : { armd: live.url, state });
@@ -96,6 +94,8 @@ export async function serveUI(opts: UIOptions): Promise<Server> {
 				const body = JSON.parse(await readBody(req)) as { do: "start" | "stop" };
 				return send(200, body.do === "start" ? teach.start() : teach.stop());
 			}
+			// The whole run as one page, pictures inlined: to read, save or hand on.
+			if (req.method === "GET" && parts[0] === "api" && parts[1] === "runs" && parts[3] === "export") return send(200, (await exportRun(store, Number(parts[2]))).html, "text/html; charset=utf-8");
 			if (req.method === "GET" && parts[0] === "api" && parts[1] === "runs" && parts[2]) return send(200, await runDetail(store, frames, Number(parts[2]) as ConversationId));
 			if (req.method === "POST" && url.pathname === "/api/reask") {
 				const body = JSON.parse(await readBody(req)) as { run: number; entry: string; state?: DecisionRequest["state"]; questions?: DecisionRequest["questions"]; decider: DeciderKind };
@@ -125,7 +125,7 @@ export async function serveUI(opts: UIOptions): Promise<Server> {
 	});
 }
 
-type ArmCommand = { do: "hold" | "relax" | "open" | "close" | "park" };
+type ArmCommand = { do: "hold" | "relax" | "open" | "close" | "park" } | { do: "jaws"; by: number };
 
 /** Where Park takes the jaws: centred, pulled in and up, clear of anything on the desk. */
 const PARK: Motion = { kind: "to", pan_deg: 0, reach_m: 0.16, height_m: 0.14, pitch_deg: 50 };
@@ -143,25 +143,20 @@ async function command(arm: ArmClient, c: ArmCommand): Promise<{ state: ArmState
 		if (!r.ok) throw new Error(r.refused ?? r.stopped ?? "the move did not finish");
 		return { state: r.after };
 	};
+	// A step of the jaws from where they are: they go to that opening and stop there, without squeezing harder.
+	if (c.do === "jaws") {
+		const by = Number(c.by);
+		if (!Number.isFinite(by) || Math.abs(by) > 20) throw new Error("jaws: by is a step in percent of the gripper's travel, at most 20");
+		const now = await arm.state();
+		return act({ kind: "grip", to: "open", pct: Math.max(0, Math.min(100, Math.round((now.gripper_pct + by) * 10) / 10)) });
+	}
 	if (c.do === "open" || c.do === "close") return act({ kind: "grip", to: c.do, ...(c.do === "open" ? { pct: 85 } : {}) });
 	if (c.do === "park") return act(PARK);
 	throw new Error(`unknown arm command ${JSON.stringify(c)}`);
 }
 
-const alive = (pid: number | null | undefined): boolean => {
-	if (!pid) return false;
-	try {
-		process.kill(pid, 0);
-		return true;
-	} catch {
-		return false;
-	}
-};
-
 /** The run whose process is still driving the arm, if any (a run left "running" by a killed process does not count). */
-async function runningRun(store: Store) {
-	return (await listRuns(store)).runs.find((r) => r.status === "running" && alive(r.pid)) ?? null;
-}
+const runningRun = liveRun;
 
 const TEACH_STATE_MS = 200;
 const TEACH_FRAME_MS = 1000;
@@ -245,61 +240,6 @@ function liveArm(url: string) {
 			return last.bytes;
 		},
 	};
-}
-
-interface LibrarySkill {
-	name: string;
-	says: string;
-	amount: { says: string; unit: string; levels: number[] } | null;
-	/** The body of the skill's `ready`, in terms of the facts; null when it is always offered. */
-	ready: string | null;
-}
-
-/** The skill library as brain/skills.ts has it now, re-read when the file changes, so the page shows cards being edited. */
-function skillLibrary() {
-	let loaded: { mtime: number; skills: LibrarySkill[]; error: string | null } | undefined;
-	return async () => {
-		const mtime = statSync(SKILLS_FILE).mtimeMs;
-		if (loaded?.mtime !== mtime) {
-			try {
-				const { SKILLS } = (await import(`${SKILLS_FILE.href}?v=${mtime}`)) as { SKILLS: readonly Skill[] };
-				loaded = { mtime, skills: SKILLS.map(describeSkill), error: null };
-			} catch (e) {
-				loaded = { mtime, skills: loaded?.skills ?? [], error: `brain/skills.ts did not load: ${(e as Error).message}` };
-			}
-		}
-		return { file: "brain/skills.ts", ...loaded };
-	};
-}
-
-function describeSkill(k: Skill): LibrarySkill {
-	return { name: k.name, says: k.says, amount: k.amount ? { says: k.amount.says, unit: k.amount.unit, levels: [...k.amount.levels] } : null, ready: k.ready ? precondition(k.ready) : null };
-}
-
-/** `(f) => f.object_held && !f.at_set_down_height` reads as `object_held && !at_set_down_height`. */
-function precondition(ready: NonNullable<Skill["ready"]>): string {
-	const src = ready.toString();
-	const arrow = /^\(?\s*(\w+)\s*\)?\s*=>\s*([\s\S]*)$/.exec(src);
-	return arrow ? arrow[2]!.replace(new RegExp(`\\b${arrow[1]}\\.`, "g"), "").trim() : src;
-}
-
-/** The words the deciders read (brain/prompts.ts): shared, and per decider id; or why they could not be read. */
-function promptsNow(runsDir: string) {
-	const file = join(runsDir, "prompts.json");
-	try {
-		return { file, ...readPromptsFile(runsDir) };
-	} catch (e) {
-		return { file, texts: {}, history: [], deciders: {}, error: `${file} did not parse: ${(e as Error).message}` };
-	}
-}
-
-/** Each decider's thresholds (runs/calibration.json); empty when there are none or they do not parse. */
-function calibrationNow(runsDir: string) {
-	try {
-		return readCalibration(runsDir);
-	} catch {
-		return {};
-	}
 }
 
 async function listRuns(store: Store) {

@@ -29,8 +29,8 @@ offsets, linear sag, a rigid mount. Real backlash and hysteresis will leave more
 cannot be seen by a camera on the wrist (1.6 deg left after the fit), since it trades exactly against a turn of the
 mount.
 
-Everything ran in simulation (valet-sim, pinned at commit 681bdeb: `main` has since replaced it with armd's
-`--sim`, which has no tag or error knobs yet); nothing touched the arm. The geometry experiments used no model at all.
+Everything ran in simulation (valet-sim, pinned at commit 681bdeb; `main` has since removed the simulator and
+tests on the real arm only); nothing touched the arm. The geometry experiments used no model at all.
 Team 6's program used the local H2O-Lightning-4B for `localize`, at $0. The only API spend was about 15 Jev calls,
 made while trying Jev as the policy's check (about $0.03); there was no Claude spend.
 

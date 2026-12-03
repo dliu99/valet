@@ -71,18 +71,21 @@ class Cam:
     def __init__(self):
         import mujoco
 
+        from valet.armd.armmodel import WRIST_CAMERA, build
         from valet.armd.kinematics import MOTORS, Kinematics
-        from valet.armd.simscene import WRIST_CAMERA, SceneSpec, build
+        from valet.armd.locate import REAL_CAMERA
 
         self.mj = mujoco
         self.kin = Kinematics()
-        self.model = build(SceneSpec())
+        self.model = build()
         self.data = mujoco.MjData(self.model)
         self.qadr = [self.model.jnt_qposadr[mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_JOINT, j)] for j in MOTORS]
         self.cam = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_CAMERA, WRIST_CAMERA)
-        self.pos0 = self.model.cam_pos[self.cam].copy()
-        self.quat0 = self.model.cam_quat[self.cam].copy()
-        self.fovy0 = float(self.model.cam_fovy[self.cam])
+        # A fit starts from the camera armd uses now.
+        self.pos0 = np.array(REAL_CAMERA.pos)
+        self.quat0 = np.array(REAL_CAMERA.quat)
+        self.fovy0 = REAL_CAMERA.fovy_deg
+        self.k10 = REAL_CAMERA.barrel_k1
         self.motors = MOTORS
 
     def set(self, x: np.ndarray) -> None:
@@ -138,7 +141,7 @@ def fit() -> None:
         if keep.sum() >= 12:
             pairs.append((i, j, pa[keep], pb[keep]))
     h, w = views[0][1].shape[:2]
-    x0 = np.array([cam.fovy0, -0.205, 0, 0, 0, 0, 0, 0])
+    x0 = np.array([cam.fovy0, cam.k10, 0, 0, 0, 0, 0, 0])
 
     def residual(x):
         cam.set(x)

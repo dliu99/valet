@@ -5,50 +5,50 @@ description: Pick up slices of bread (or other flat, soft layers) by squeezing t
 
 # Stacking slices with the spoons
 
-The only grip that works: **squeeze the slice's two side edges between the two spoons, coming down from well above.**
-Not on top of it, not under it.
+The only grip: **squeeze the slice's two side edges between the two spoons, coming straight down from above with
+the spoons already set to the right opening.**
 
-## What goes wrong
+## What has been seen on the arm (2026-12-02)
 
-- **Going too low.** The spoons end up beside the container's glass or on its floor, and close on glass. The top
-  slice is the highest thing there: the spoons never need to go below its top face by more than its own thickness.
-  A spoon that stops early when told to close has met something **hard** (glass, the desk, the other spoon). Bread is
-  too soft to stop a spoon: it gives. A stall is never the pinch.
-- **The moving spoon riding high.** The moving (right) spoon swings on a hinge: opened one slice wide its tip is
-  2-3 cm further back along the spoons than the fixed (left) tip, so pointing down it is higher (an estimate; trust
-  the picture). A more negative roll (from -90 toward -105) brings the moving tip down and the fixed one up.
-- **Fooling yourself.** Ask the fast vision model plain questions about what is visible, never a question that
-  contains what you hope ("is it squeezed and held?"). Prefer `choose` with the real alternatives. When its answer
-  disagrees with what you expected, believe it and look again. Never carry on a guess.
-
-## Where a spoon is, with one camera
-
-- A spoon that moves in **over** the bread while the bread stays still is **above** it.
-- A spoon that meets the bread's edge and the edge **moves or dents** is **at its level**. That is the pinch level.
+- **Set the opening while above, never down in a container.** Closing from wide open while low brought the moving
+  spoon in from outside the glass: it pressed on the wall and dragged the whole container. Down low, the spoons only
+  ever close a few percent, onto the slice.
+- **The window is narrow.** For one slice of sandwich bread in the glass container, 36% put the moving spoon on the
+  slice's right edge and 39% put it in the gap between the slice and the glass, with the fixed spoon in the left gap.
+  The spoons look further apart from above than they are at the slice: what looks like clear room at 11 cm up is
+  barely enough at the slice's level.
+- **The two spoon tips are not at the same height.** At roll -90 the moving (right) spoon is the higher one; at
+  roll -105 the fixed (left) one is. They are level somewhere between; -97 is the next thing to try. The lower spoon
+  meets the container floor first and stops the descent with the other still too high.
+- **Height.** With the fixed tip 3.0-3.7 cm above the desk beside a two-slice stack, closing from 39% met the slice
+  at about 36%: the slice slid over against the fixed spoon and the gripper's current rose a little. That is the
+  pinch.
+- **A light pinch does not hold.** Squeezed only 2% past first touch, the slice stayed down when the spoons rose, and
+  the spoons closed further on their own as it slipped out. How much more squeeze holds it is not yet known.
+- **A 2 cm lift proves nothing in the picture.** The slice looks the same between the spoons whether or not it came
+  up. Rise 5 cm or more before judging, and watch the opening: spoons that close further while rising have lost it.
+- A spoon that stops well short of where it was sent has met something **hard** (glass, the other spoon). Bread
+  gives; it only slows the spoon a little.
 
 ## Procedure
 
-1. **Way above.** Rise until both spoon tips are clearly above everything (10 cm or more above the bread), pointing
-   as steeply down as the arm can reach there, wrist rolled to about -100. Open to about 40%.
-2. **Line up from above.** The slice between the two tips with clear room both sides; the tips about half way along
-   the slice's side edges. Sideways moves happen here, never lower down.
-3. **Come down beside it, spoons open.** Lower 1-2 cm at a time, looking each time, until the tips are level with
-   the top slice's side edges. Do not close on the way down, not even to test. If the tips come within 2 cm of where
-   the container's floor would be, you are too low: go back to step 1.
-4. **Confirm the position before closing anything.** Both must hold, each asked with `choose`:
-   - the left spoon: "left of the bread's left edge, not over the bread" (against "over the bread" and "touching the
-     glass");
-   - the right spoon: "right of the bread's right edge, not over the bread" (against "over the bread" and "touching
-     the glass").
-   If either fails, rise to step 1's height and line up again. Closing from a wrong position only pushes the bread.
-   Then pinch: close 2% at a time (`step_until`, question: "Has the bread been pushed narrower between the two
-   spoons?") and stop at the first yes.
-5. **Lift and verify.** Rise 1 cm at a time (`step_until`, question: "Is there a gap of empty space under the
-   bread?"), at most 4 steps. Then `choose`: "the bread is in the air between the spoons", "the bread is lying where
-   it was". Only the first answer lets you go on. Otherwise open, go back to step 1, and say what you will change.
-6. **Carry.** Rise until the slice clears everything, then move over the spot. Keep tilt and roll as they are:
-   changing them swings the slice out of the pinch.
-7. **Set down.** Lower until the slice rests on the spot, judged from the picture; open the spoons to about 45%, and
-   rise straight up before moving away.
+1. **Way above.** Tips 10 cm or more above the bread, spoons pointing about 47° down, wrist rolled to about -97.
+2. **Set the opening here.** Just wider than the slice: both tips must come down inside the container's walls and
+   outside the slice's edges. Start near 39% for a slice of sandwich bread.
+3. **Line up from above.** The fixed (left) tip over the gap to the left of the slice's left edge; both tips about
+   half way along the slice's sides. The fixed spoon comes down along the line straight below its tip in the
+   picture; the moving spoon lands left of where it appears. Sideways moves happen only here.
+4. **Come straight down, spoons untouched,** 2 cm at a time, looking each time, until the fixed tip is beside the
+   slice's left edge, below its top face. If a spoon is over the slice or outside the glass, go back up and fix it
+   from above: do not correct down low.
+5. **Pinch.** Close 2% at a time (`step_until`, question: "Has the bread been pushed narrower between the two
+   spoons?"). Once the slice has moved against the fixed spoon, squeeze a few percent further.
+6. **Lift and verify.** Rise 5 cm slowly. Then `choose`: "the bread is in the air between the spoons", "the bread is
+   lying where it was". Only the first lets you go on. Otherwise open a few percent, rise, and start again from
+   step 1, saying what you will change.
+7. **Carry.** Keep tilt and roll as they are; move over the spot.
+8. **Set down.** Lower until the slice rests on the spot, judged from the picture; open a few percent, and rise
+   straight up before moving away.
 
-For a stack: the first slice goes on the spot; each next slice is set down centred on the one before.
+Ask the fast vision model plain questions about what is visible, with the real alternatives; never a question that
+contains the answer you hope for. Never carry on a guess.

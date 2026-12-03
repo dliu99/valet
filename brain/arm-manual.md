@@ -25,13 +25,12 @@ move that would put a part of the hand into the desk is refused too.
 ## The spoons
 
 One spoon is fixed; the other swings on a hinge to open and close. `spoons` sets the opening as a percentage: 10% is
-nearly shut, about 28% is one slice of bread apart at the tips, 42% is well wider than a slice, and past about 50% the
-moving spoon swings out of the picture. The spoons close **left-right** at roll -90: the fixed spoon on the arm's
-left, the moving one closing in from the right.
+nearly shut (the spoons touch), 36-39% is about one slice of sandwich bread apart at the tips, and past about 50% the
+moving spoon swings out of the picture. The spoons close **left-right**: the fixed spoon on the arm's left, the
+moving one closing in from the right.
 
-The moving spoon's tip swings back along the spoons as it opens, so with the spoons pointing down it rides **higher**
-than the fixed one's, more the wider they are open and the steeper they point. Rolling the wrist to a more negative
-roll (from -90 toward -105) brings the moving spoon's tip down and the fixed one's up.
+The moving spoon's tip swings back along the spoons as it opens, so the two tips are not at the same height. At roll
+-90 the moving (right) tip is the higher one; at roll -105 the fixed (left) tip is. They are level somewhere between.
 
 ## The camera
 

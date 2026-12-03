@@ -71,6 +71,29 @@ export interface StepData {
 	ms: number;
 }
 
+/** One turn of the planner in `valet agent`, recorded as its reply arrives, before the tools it called run. */
+export interface TurnData {
+	[key: string]: Json;
+	task: string;
+	turn: number;
+	model: string;
+	t: number;
+	/** What the model said with its tool calls. */
+	thought: string;
+	calls: { name: string; arguments: Json }[];
+	ms: number;
+}
+
+/** SAM 3's boxes from one segment() or candidates() call, in u, v of the upright wrist frame (0..1). */
+export interface SamData {
+	[key: string]: Json;
+	task: string;
+	t: number;
+	prompts: string[];
+	found: { prompt: string; n: number | null; score: number; box: { left: number; top: number; right: number; bottom: number } }[];
+	ms: number;
+}
+
 export interface LlmRequestData {
 	[key: string]: Json;
 	model: string;
@@ -83,6 +106,8 @@ export const TickEntry = defineEntry<TickData>("valet.tick");
 export const MotionEntry = defineEntry<MotionData>("valet.motion");
 export const StepEntry = defineEntry<StepData>("valet.step");
 export const LlmRequestEntry = defineEntry<LlmRequestData>("valet.llm_request");
+export const TurnEntry = defineEntry<TurnData>("valet.turn");
+export const SamEntry = defineEntry<SamData>("valet.sam");
 
 /** "run", "ask" and "replay" are kinds of older runs, kept so their records still read. */
 export type RunKind = "do" | "skill" | "run" | "ask" | "replay";
@@ -143,9 +168,11 @@ export async function openStore(runsDir: string, opts: { readOnly?: boolean; mod
 	const framesDir = join(runsDir, "frames");
 	mkdirSync(framesDir, { recursive: true });
 	const storage = await openNodeSqliteStorage(join(runsDir, "valet.sqlite"));
+	// A read-only store watches runs another process writes: its documents are read from storage each time, not kept
+	// (by default one read in the last ten minutes keeps serving the version first read).
 	const harness = await Harness.open(
 		storage,
-		{ models: opts.models ?? createModels(), registry: opts.registry ?? createRegistry(), readOnly: opts.readOnly },
+		{ models: opts.models ?? createModels(), registry: opts.registry ?? createRegistry(), readOnly: opts.readOnly, ...(opts.readOnly ? { settings: { documentRetentionMs: 0 } } : {}) },
 		ctx,
 	);
 	return { harness, runsDir, framesDir, readOnly: Boolean(opts.readOnly), close: () => harness.close(ctx) };
@@ -287,6 +314,14 @@ export class Recorder {
 
 	step(data: StepData): Promise<void> {
 		return this.sink.append(StepEntry.kind, data);
+	}
+
+	turn(data: TurnData): Promise<void> {
+		return this.sink.append(TurnEntry.kind, data);
+	}
+
+	sam(data: SamData): Promise<void> {
+		return this.sink.append(SamEntry.kind, data);
 	}
 
 	llmRequest(model: { provider: string; id: string; api: string }, body: unknown): Promise<void> {

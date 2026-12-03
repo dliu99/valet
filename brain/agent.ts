@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import type { AssistantMessage, ImageContent, Message, TextContent, Tool, ToolCall } from "@earendil-works/pi-ai";
 import type { Frame } from "./arm.ts";
 import type { ChatModels } from "./models.ts";
@@ -38,26 +38,84 @@ const FRAME_SIDE = 768;
 const KEEP_IMAGES = 6;
 const MAX_MOVE_CM = 10;
 
+/** How sure the decision model must be for step_until to take its yes. */
+const SURE = 0.7;
+/** A spoon that stops this far short of the opening it was sent to has met something. */
+const STALL_PCT = 2;
+
 const MANUAL = readFileSync(new URL("./arm-manual.md", import.meta.url), "utf8");
+
+/**
+ * Agent skills (the SKILL.md convention): each folder under skills/ has a SKILL.md whose front matter gives a name and
+ * a description. The planner is shown only those; it loads a skill's body when the task calls for it.
+ */
+interface AgentSkill {
+	name: string;
+	description: string;
+	body: string;
+}
+function loadSkills(): AgentSkill[] {
+	const dir = new URL("../skills/", import.meta.url);
+	if (!existsSync(dir)) return [];
+	return readdirSync(dir, { withFileTypes: true }).flatMap((d) => {
+		const file = new URL(`${d.name}/SKILL.md`, dir);
+		if (!d.isDirectory() || !existsSync(file)) return [];
+		const m = /^---\n([\s\S]*?)\n---\n([\s\S]*)$/.exec(readFileSync(file, "utf8"));
+		const field = (k: string) => new RegExp(`^${k}:\\s*(.+)$`, "m").exec(m?.[1] ?? "")?.[1]?.trim();
+		const [name, description] = [field("name"), field("description")];
+		return m && name && description ? [{ name, description, body: m[2]!.trim() }] : [];
+	});
+}
+const AGENT_SKILLS = loadSkills();
 
 const SYSTEM = `You plan and drive a real SO-101 robot arm on a desk to carry out a person's command.
 
 ${MANUAL}
 
+## Skills
+
+${AGENT_SKILLS.map((k) => `- ${k.name}: ${k.description}`).join("\n") || "(none)"}
+
+A skill is a written procedure for one kind of task. Load the one that fits with the skill tool before you move anything, and follow it.
+
 ## Your tools
 
 - move, move_to: move the spoon tips. Each returns the picture after.
-- spoons: set how far apart the spoons are. Returns the picture after.
-- check: a yes/no question to a fast vision model about the wrist picture now (about 1 s), with the probability of yes. Use it for instant feedback between small steps ("Is a slice of bread held between the two spoons, lifted off the stack?").
+- spoons: set how far apart the spoons are. Returns the picture after, and says when they stopped early on something.
+- step_until: repeat one small step (close, open, down, up, left, right, out, in) until a fast vision model answers yes to your question about the picture, or the step count runs out, or the arm meets something. It runs without you in between, a couple of seconds a step: use it whenever you would otherwise step and look several times for one yes/no fact.
+- check: one yes/no question to the fast vision model about the picture now, with the probability of yes.
 - look: the picture and the arm's state now.
 
 ## How to work
 
-- Start with a short plan from the picture and the manual. Then carry it out step by step, one small move at a time near the food.
-- After every step, look at the picture it returns and compare with what you expected; when they differ, say why and revise.
+- **Before every tool call, write two short sentences: what you see in the picture that matters, and why this action follows.** A tool call with no words is a mistake.
+- Start with a short plan. Carry it out one small move at a time near the food.
+- After every step, compare the picture with what you expected. When they differ, say why and change the plan: never repeat an attempt that failed without changing something and saying what.
 - Call done when the command is carried out (or when you are sure it cannot be), with a short summary.`;
 
+const STEPS = { close: "pct", open: "pct", down: "cm", up: "cm", left: "cm", right: "cm", out: "cm", in: "cm" } as const;
+type StepKind = keyof typeof STEPS;
+
 const TOOLS: Tool[] = [
+	{
+		name: "skill",
+		description: `Loads a skill's full instructions. Skills: ${AGENT_SKILLS.map((k) => k.name).join(", ") || "none"}.`,
+		parameters: { type: "object", properties: { name: { type: "string", enum: AGENT_SKILLS.map((k) => k.name) } }, required: ["name"] },
+	},
+	{
+		name: "step_until",
+		description: `Repeats one small step until the fast vision model answers yes (probability ${SURE} or more) to a yes/no question about the wrist picture, asked after every step. step: close or open (the spoons, by size percent), or down, up, left, right, out, in (the spoon tips, by size cm). Stops early when the arm or a spoon meets something. Returns each step's probability and the picture at the end.`,
+		parameters: {
+			type: "object",
+			properties: {
+				step: { type: "string", enum: Object.keys(STEPS) },
+				size: { type: "number", description: "One step: percent for close/open (1-5), cm for the others (0.3-2)." },
+				question: { type: "string", description: "Yes/no, about what the picture shows, e.g. 'Is the slice of bread squeezed between the two spoons?'" },
+				max_steps: { type: "integer", description: "At most this many steps (1-10)." },
+			},
+			required: ["step", "size", "question", "max_steps"],
+		},
+	},
 	{
 		name: "check",
 		description: "Asks the fast vision model a yes/no question about the wrist picture now (about 1 s). Returns the probability of yes.",
@@ -120,6 +178,14 @@ export async function runAgent(o: AgentOptions): Promise<AgentReport> {
 		return look.frames.wrist;
 	};
 	const seen = async (lead: string) => [text(`${lead}\n${await state()}`), image(await picture())];
+	/** Sends the spoons to an opening; closing that stops short of it has met something. */
+	const setSpoons = async (pct: number) => {
+		const to = Math.max(0, Math.min(100, pct));
+		const g = await r.grip("open", to);
+		const stalled = g.arm.gripper_pct - to > STALL_PCT;
+		return { stalled, said: stalled ? `stopped early at ${g.arm.gripper_pct}%: the moving spoon met something` : `at ${g.arm.gripper_pct}%` };
+	};
+
 	/** Runs one tool call; returns its result content and a one-line account. */
 	const call = async (c: ToolCall): Promise<{ content: (TextContent | ImageContent)[]; line: string; end?: AgentReport }> => {
 		const a = c.arguments as Record<string, unknown>;
@@ -143,10 +209,48 @@ export async function runAgent(o: AgentOptions): Promise<AgentReport> {
 				const m = await r.moveTo(Object.fromEntries(Object.entries(p).filter(([, v]) => v !== undefined)));
 				return { content: await seen(`Moved: ${m.result}.`), line: `move_to ${JSON.stringify(a)}: ${m.result}` };
 			}
+			case "skill": {
+				const k = AGENT_SKILLS.find((x) => x.name === a.name);
+				return k ? { content: [text(k.body)], line: `skill ${k.name}: loaded` } : { content: [text(`No skill ${String(a.name)}.`)], line: `skill ${String(a.name)}: unknown` };
+			}
 			case "spoons": {
 				const pct = Math.max(0, Math.min(100, num(a.pct) ?? 0));
-				const g = await r.grip("open", pct);
-				return { content: await seen(`Spoons set to ${pct}%: ${g.result}; they are at ${g.arm.gripper_pct}%.`), line: `spoons ${pct}%: at ${g.arm.gripper_pct}%` };
+				const s = await setSpoons(pct);
+				return { content: await seen(`Spoons sent to ${pct}%: ${s.said}.`), line: `spoons ${pct}%: ${s.said}` };
+			}
+			case "step_until": {
+				const kind = String(a.step) as StepKind;
+				const unit = STEPS[kind];
+				const question = String(a.question ?? "");
+				if (!unit || !question) return { content: [text("step_until needs a step and a question.")], line: "step_until: bad arguments" };
+				const size = unit === "pct" ? Math.max(1, Math.min(5, num(a.size) ?? 2)) : Math.max(0.3, Math.min(2, num(a.size) ?? 1));
+				const max = Math.max(1, Math.min(10, Math.round(num(a.max_steps) ?? 5)));
+				const trace: string[] = [];
+				let ended = `no yes after ${max} steps`;
+				for (let i = 1; i <= max; i++) {
+					let met = "";
+					if (unit === "pct") {
+						const now = await r.arm();
+						const s = await setSpoons(now.gripper_pct + (kind === "open" ? size : -size));
+						if (s.stalled) met = s.said;
+					} else {
+						const now = await r.arm();
+						const pan = kind === "left" || kind === "right" ? ((kind === "right" ? size : -size) / Math.max(now.reach_cm, 5)) * (180 / Math.PI) : 0;
+						const m = await r.move({ ...(pan ? { pan_deg: pan } : {}), ...(kind === "out" || kind === "in" ? { reach_cm: kind === "out" ? size : -size } : {}), ...(kind === "up" || kind === "down" ? { height_cm: kind === "up" ? size : -size } : {}) });
+						if (m.result !== "moved") met = m.result;
+					}
+					const p = await r.check(question);
+					trace.push(`step ${i}: p(yes) ${p}${met ? ` (${met})` : ""}`);
+					if (p >= SURE) {
+						ended = `yes after ${i} step${i > 1 ? "s" : ""} (p ${p})`;
+						break;
+					}
+					if (met) {
+						ended = `stopped after ${i} step${i > 1 ? "s" : ""}: ${met}`;
+						break;
+					}
+				}
+				return { content: await seen(`${kind} ${size} ${unit} at a time until "${question}": ${ended}.\n${trace.join("\n")}`), line: `step_until ${kind} ${size} ${unit} "${question}": ${ended}` };
 			}
 			case "done": {
 				const report = { done: true, success: Boolean(a.success), summary: String(a.summary ?? ""), turns: 0 };

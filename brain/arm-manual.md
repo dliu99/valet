@@ -29,8 +29,9 @@ nearly shut, about 28% is one slice of bread apart at the tips, 42% is well wide
 moving spoon swings out of the picture. The spoons close **left-right** at roll -90: the fixed spoon on the arm's
 left, the moving one closing in from the right.
 
-The moving spoon's tip rides **higher** than the fixed one's, by a centimetre or more, and more the wider it is open.
-With the fixed tip low beside a stack, the moving spoon can still be above the stack's top.
+The moving spoon's tip swings back along the spoons as it opens, so with the spoons pointing down it rides **higher**
+than the fixed one's, more the wider they are open and the steeper they point. Rolling the wrist to a more negative
+roll (from -90 toward -105) brings the moving spoon's tip down and the fixed one's up.
 
 ## The camera
 
@@ -52,20 +53,3 @@ the arm moves; everything else does. The picture lags the arm by about 0.7 s (th
 The fast vision model (`check`) answers plain yes/no questions about what is in the picture well ("Is a slice of
 bread lifted off the stack between the spoons?"). It cannot judge a centimetre of alignment: do that yourself from
 the picture.
-
-## Picking up a flat, soft thing (a slice of bread) from the top of a stack
-
-Squeeze its two side edges between the spoons, from above:
-
-1. Go above it, the spoons pointing as steeply down as the arm can there, open wider than the slice.
-2. Line up from above: the slice between the two spoon tips, with room on both sides. Sideways moves only while the
-   spoons are above everything.
-3. Come down in small steps, looking each time, until both spoon tips are beside the slice's side edges, at its
-   level and not over it. Mind the moving spoon riding higher, and the walls of a container.
-4. Close a little at a time (2-3% a step), until both spoons touch the slice's edges and it is pinched lightly. Bread
-   crushes: stop as soon as it is held.
-5. Lift a couple of centimetres and `check` that one slice came up between the spoons. If not, open, and try again
-   lower or better centred.
-
-To set it down: carry it above the spot, lower until it rests there (a move reports `stopped` when the arm presses on
-something), open the spoons wide, and rise straight up before moving sideways.

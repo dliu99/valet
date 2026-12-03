@@ -22,6 +22,8 @@ const HELP = `valet: a planner drives the SO-101's spoons from the wrist picture
   valet ui                  the debug UI: every run in runs/valet.sqlite, the live arm, and buttons for torque, the
                             jaws, small moves, stopping a run and recording moves made by hand
 
+  valet cycle               the benchmark: carries the bread from one station to another and back, --cycles times,
+                            timing each leg and scoring it from the gripper (stations: [cycle] in valet.toml)
   valet export <run>        a run as files to read or hand on: runs/exports/run-<n>/trace.html (one page with every
                             turn, tool output and picture), trace.md with frames/, and trace.json (--out <dir>)
 
@@ -48,12 +50,15 @@ async function main(): Promise<number> {
 			port: { type: "string" },
 			ui: { type: "boolean" },
 			out: { type: "string" },
+			cycles: { type: "string" },
+			label: { type: "string" },
+			squeeze: { type: "string" },
 			model: { type: "string" },
 			help: { type: "boolean", short: "h" },
 		},
 	});
 	const [cmd, arg] = positionals;
-	if (values.help || !cmd || !["agent", "app", "ui", "export"].includes(cmd)) {
+	if (values.help || !cmd || !["agent", "app", "ui", "export", "cycle"].includes(cmd)) {
 		process.stdout.write(HELP);
 		return cmd && !values.help ? 2 : 0;
 	}
@@ -87,6 +92,7 @@ async function main(): Promise<number> {
 		return new Promise(() => {});
 	}
 
+	if (cmd === "cycle") return cycleCommand(config, armClient(config.armdUrl), chatModels(config), { cycles: Number(values.cycles ?? 1), label: values.label ?? "", squeeze: values.squeeze ? Number(values.squeeze) : undefined });
 	return agentCommand(arg, values.model ?? "anthropic/claude-opus-5-5", config, armClient(config.armdUrl), chatModels(config), Boolean(values.ui));
 }
 
@@ -111,6 +117,33 @@ agent ${modelSpec}, armd ${arm.url}`);
 		await updateRun(store, id, (r) => Object.assign(r, { status: report.success ? "done" : report.summary.startsWith("stopped") ? "stopped" : "failed", endedAt: Date.now(), summary: report.summary }));
 		console.log(`run #${id}: ${report.success ? "done" : "not done"} after ${report.turns} turns: ${report.summary}`);
 		return report.success ? 0 : 1;
+	} finally {
+		await store.close();
+	}
+}
+
+/** `valet cycle`: the stations and the hover come from [cycle] in valet.toml; each leg is recorded as a step of one run. */
+async function cycleCommand(config: Config, arm: ArmClient, chat: ChatModels, o: { cycles: number; label: string; squeeze?: number }): Promise<number> {
+	const { parse } = await import("smol-toml");
+	const { readFileSync } = await import("node:fs");
+	const { runCycles } = await import("./cycle.ts");
+	const c = (config.file ? (parse(readFileSync(config.file, "utf8")) as { cycle?: Record<string, any> }).cycle : undefined) ?? undefined;
+	if (!c?.a || !c?.b) throw new Error("valet cycle needs [cycle], [cycle.a] and [cycle.b] in valet.toml (see valet.example.toml)");
+	const station = (s: Record<string, any>) => ({ name: String(s.name), spot: { pan_deg: Number(s.pan_deg), reach_cm: Number(s.reach_cm) }, ...(s.container ? { container: String(s.container) } : {}), feel_from_cm: Number(s.feel_from_cm), floor_cm: Number(s.floor_cm), release_cm: Number(s.release_cm), pitch_deg: Number(s.pitch_deg ?? c.pitch_deg ?? 47) });
+	const decider = await makeDecider(config.decider.kind, { config, chat });
+	const store = await openStore(config.runsDir, { models: chat.models });
+	try {
+		await stopUnfinishedRuns(store);
+		await arm.hold();
+		const goal = `cycle x${o.cycles}: ${c.what ?? "bread"} between ${c.a.name} and ${c.b.name}${o.label ? ` [${o.label}]` : ""}`;
+		const id = await startRun(store, { pid: process.pid, kind: "do", goal, planner: "none (valet cycle)", decider: config.decider.kind });
+		console.log(`run #${id}: ${goal}`);
+		const recorder = new Recorder(store.framesDir, conversationSink(store, id));
+		const deps: ProgramDeps = { arm, model: recorded(decider, recorder), recorder, view: config.viewpoints.wrist };
+		const report = await runCycles({ what: String(c.what ?? "bread"), a: station(c.a), b: station(c.b), cycles: o.cycles, hover_cm: Number(c.hover_cm ?? 9.5), roll_deg: Number(c.roll_deg ?? -97), open_pct: Number(c.open_pct ?? 42), squeeze_pct: o.squeeze ?? Number(c.squeeze_pct ?? 8), label: o.label, log: join(config.runsDir, "bench.jsonl"), deps, recorder, signal: stopOnCtrlC(), say: (l) => console.log(l) }).catch((e: Error) => ({ legs: [], done: 0, summary: `failed: ${e.message}` }));
+		await updateRun(store, id, (r) => Object.assign(r, { status: report.done === o.cycles ? "done" : "failed", endedAt: Date.now(), summary: report.summary }));
+		console.log(`run #${id}: ${report.summary}`);
+		return report.done === o.cycles ? 0 : 1;
 	} finally {
 		await store.close();
 	}

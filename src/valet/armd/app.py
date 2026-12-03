@@ -113,6 +113,8 @@ class Armd:
             result["floor"] = outcome.floor
         if outcome.stopped:
             result["stopped"] = outcome.stopped
+        if outcome.info is not None:
+            result["info"] = outcome.info
         return result
 
     def teleop(self, body: dict) -> dict:

@@ -1,0 +1,100 @@
+import { appendFileSync, mkdirSync } from "node:fs";
+import { dirname } from "node:path";
+import { pick, place, tracer, type Grip, type Spot } from "./hands.ts";
+import { makeRobot, type ProgramDeps } from "./program.ts";
+import type { Recorder } from "./record.ts";
+
+/**
+ * The measure the hands are tuned against: a thing carried back and forth between two stations, each leg timed and
+ * scored by the gripper (did a grip hold through the lift; was it still held when let go). After a cycle the desk is
+ * as it began, so cycles repeat without a person. One line per leg goes to `log` (runs/bench.jsonl).
+ */
+
+export interface Station {
+	name: string;
+	/** Where the spoon tips go to be over the thing here; corrected to where each grip was actually taken. */
+	spot: Spot;
+	/** What it lies in, when its walls limit the spoons. */
+	container?: string;
+	/** Where the descent stops and feeling for the thing starts, as low as the spoons go here, and where a carried thing is let go. */
+	feel_from_cm: number;
+	floor_cm: number;
+	release_cm: number;
+	/** The spoons' tilt for a pick here: close in and low the arm only reaches steeper tilts. */
+	pitch_deg: number;
+}
+
+export interface CycleOptions {
+	what: string;
+	a: Station;
+	b: Station;
+	cycles: number;
+	/** The pose and opening the spoons hover with before coming down. */
+	hover_cm: number;
+	roll_deg: number;
+	open_pct: number;
+	squeeze_pct: number;
+	label: string;
+	log: string;
+	deps: ProgramDeps;
+	recorder: Recorder;
+	signal: AbortSignal;
+	say: (line: string) => void;
+}
+
+export interface CycleReport {
+	legs: { cycle: number; leg: string; ok: boolean; why: string; s: number }[];
+	done: number;
+	summary: string;
+}
+
+export async function runCycles(o: CycleOptions): Promise<CycleReport> {
+	const log: string[] = [];
+	const r = makeRobot("cycle", o.deps, o.signal, log);
+	const legs: CycleReport["legs"] = [];
+	let step = 0;
+	mkdirSync(dirname(o.log), { recursive: true });
+	const note = async (cycle: number, leg: string, ok: boolean, why: string, ms: number, lines: string[], extra: Record<string, unknown>) => {
+		legs.push({ cycle, leg, ok, why, s: Math.round(ms / 100) / 10 });
+		o.say(`  cycle ${cycle} ${leg}: ${ok ? "ok" : "FAILED"} in ${(ms / 1000).toFixed(1)} s: ${why}`);
+		appendFileSync(o.log, `${JSON.stringify({ t: new Date().toISOString(), label: o.label, cycle, leg, ok, s: Math.round(ms / 100) / 10, why, ...extra })}\n`);
+		const frame = (await o.deps.arm.frames(["wrist"], 768)).frames.wrist;
+		await o.recorder.step({ task: "cycle", step: ++step, goal: `${o.what}: ${o.a.name} <-> ${o.b.name}`, what: o.what, skill: `agent:${leg.split(" ")[0]}`, amount: null, unit: null, p: null, ok, why: `cycle ${cycle} ${leg}: ${why}`, result: extra as never, log: log.splice(0), held: null, ms: Math.round(ms), frame: frame ? o.recorder.saveFrame(frame).sha256 : null, output: lines.join("\n") });
+	};
+	const hover = async (s: Station) => {
+		const now = await r.arm();
+		if (now.height_cm < o.hover_cm - 0.5) await r.moveTo({ height_cm: o.hover_cm }, { speed_dps: 30 });
+		await r.grip("open", o.open_pct);
+		await r.moveTo({ pan_deg: s.spot.pan_deg, reach_cm: s.spot.reach_cm, height_cm: o.hover_cm, pitch_deg: s.pitch_deg, roll_deg: o.roll_deg }, { speed_dps: 40 });
+	};
+	/** One leg: the thing from `from` to `to`. False when it could not be picked up or was lost on the way. */
+	const carry = async (cycle: number, from: Station, to: Station): Promise<boolean> => {
+		const t = tracer();
+		const t0 = performance.now();
+		await hover(from);
+		const got = await pick(r, { what: o.what, ...(from.container ? { container: from.container } : {}), feel_from_cm: from.feel_from_cm, floor_cm: from.floor_cm, squeeze_pct: o.squeeze_pct }, t);
+		await note(cycle, `pick at ${from.name}`, got.ok, got.why, performance.now() - t0, t.lines, { tries: got.tries, grip: got.grip ?? null });
+		if (!got.ok || !got.grip) return false;
+		// The grip was taken where the corrections ended, which is where the thing is: the next visit starts there.
+		const at = await r.arm();
+		from.spot = { pan_deg: at.pan_deg, reach_cm: at.reach_cm };
+		from.release_cm = got.grip.height_cm;
+		const t1 = performance.now();
+		const t2 = tracer();
+		const put = await place(r, { to: to.spot, carry_cm: o.hover_cm, down_cm: to.release_cm, grip: got.grip as Grip }, t2);
+		await note(cycle, `place at ${to.name}`, put.ok, put.why, performance.now() - t1, t2.lines, {});
+		return put.ok;
+	};
+	let done = 0;
+	for (let c = 1; c <= o.cycles; c++) {
+		if (o.signal.aborted) break;
+		if (!(await carry(c, o.a, o.b))) break;
+		if (!(await carry(c, o.b, o.a))) break;
+		done++;
+	}
+	const ok = legs.filter((l) => l.ok);
+	const picks = legs.filter((l) => l.leg.startsWith("pick"));
+	const mean = (xs: number[]) => (xs.length ? (xs.reduce((a, b) => a + b, 0) / xs.length).toFixed(1) : "-");
+	const summary = `${done} of ${o.cycles} cycles; ${ok.length} of ${legs.length} legs ok; picks ${picks.filter((l) => l.ok).length}/${picks.length} at ${mean(picks.filter((l) => l.ok).map((l) => l.s))} s, places at ${mean(legs.filter((l) => l.ok && l.leg.startsWith("place")).map((l) => l.s))} s`;
+	return { legs, done, summary };
+}

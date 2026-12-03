@@ -69,7 +69,7 @@ export function makeRobot(id: string, deps: ProgramDeps, stop: AbortSignal, log:
 			const r = await deps.arm.act(m).finally(() => void (movedAt = performance.now()));
 			await deps.recorder.motion({ task: id, tick: calls, motion: m, result: r as never, error: null, ms: Math.round(performance.now() - t0) });
 			if (!r.ok && !r.stopped) throw Object.assign(new Error(`refused: ${r.refused}`), r.floor ? { floor: r.floor } : {});
-			return { result: r.ok ? "moved" : `stopped: ${r.stopped}`, arm: armSummary(r.after) };
+			return { result: r.ok ? "moved" : `stopped: ${r.stopped}`, arm: armSummary(r.after), info: r.info, ms: r.ms };
 		} catch (e) {
 			const error = e instanceof ArmError ? `${e.kind}: ${e.message}` : (e as Error).message;
 			await deps.recorder.motion({ task: id, tick: calls, motion: m, result: null, error, ms: Math.round(performance.now() - t0) });
@@ -94,8 +94,16 @@ export function makeRobot(id: string, deps: ProgramDeps, stop: AbortSignal, log:
 		},
 		arm: async () => (live(), armSummary(await deps.arm.state())),
 		// The agent's moves stop where the arm presses on something (it sets things down by touch); the debug UI's do not.
-		moveTo: async (p: Pose, o: { speed_dps?: number; contact_deg?: number } = {}) => (live(), motion({ kind: "to", ...metres(p), stop_on_contact: true, ...o })),
-		move: async (p: Pose, o: { speed_dps?: number; contact_deg?: number } = {}) => (live(), motion({ kind: "delta", ...metres(p), stop_on_contact: true, ...o })),
+		moveTo: async (p: Pose, o: { speed_dps?: number; contact_deg?: number; watch_grip?: boolean } = {}) => (live(), motion({ kind: "to", ...metres(p), stop_on_contact: true, ...o })),
+		move: async (p: Pose, o: { speed_dps?: number; contact_deg?: number; watch_grip?: boolean } = {}) => (live(), motion({ kind: "delta", ...metres(p), stop_on_contact: true, ...o })),
+		/** Every option's probability for one choice question about the live wrist frame, for a caller that weighs them itself. */
+		chooseAll: async (question: string, options: Record<string, string>): Promise<Record<string, number>> => {
+			live();
+			const { answers } = await ask({ which: { type: "choice", instructions: question, criteria: options } });
+			return answers.which?.type === "choice" ? answers.which.probabilities : {};
+		},
+		/** armd's gentle close: until the moving jaw is held back by something, then `squeeze_pct` further. */
+		pinch: async (o: { max_close_pct?: number; squeeze_pct?: number } = {}) => (live(), motion({ kind: "pinch", ...o })),
 		pose: async (name: string) => (live(), motion({ kind: "pose", name })),
 		grip: async (to: "open" | "close", pct?: number) => {
 			live();

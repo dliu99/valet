@@ -1,6 +1,6 @@
 import { appendFileSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
-import { pick, place, tracer, type Grip, type Spot } from "./hands.ts";
+import { closeIn, pick, place, tracer, type Grip, type Spot } from "./hands.ts";
 import { makeRobot, type ProgramDeps } from "./program.ts";
 import type { Recorder } from "./record.ts";
 
@@ -100,6 +100,20 @@ export async function runCycles(o: CycleOptions): Promise<CycleReport> {
 		if (put.ok) to.open_pct = got.grip.open_pct;
 		return put.ok;
 	};
+	// A thing carried to a place that already holds one goes on top of it, so the spoons first find where that one
+	// lies: set down a few centimetres off it, the two could not be straddled together and the next pick there failed.
+	if (o.b.container) {
+		const t = tracer(snap);
+		const t0 = performance.now();
+		await hover(o.b);
+		const found = await closeIn(r, o.what, t).catch((e: Error) => ({ ok: false, why: e.message }));
+		if (found.ok) {
+			const at = await r.arm();
+			o.b.spot = { pan_deg: at.pan_deg, reach_cm: o.b.spot.reach_cm };
+		}
+		await note(0, `look at ${o.b.name}`, found.ok, found.ok ? `the ${o.what} there is at pan ${o.b.spot.pan_deg}°` : `nothing found there (${found.why}); keeping the spot as given`, performance.now() - t0, t.lines, {});
+		await r.moveTo({ height_cm: o.hover_cm }, { speed_dps: 30 });
+	}
 	let done = 0;
 	for (let c = 1; c <= o.cycles; c++) {
 		if (o.signal.aborted) break;

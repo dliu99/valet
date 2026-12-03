@@ -1,27 +1,21 @@
 {
-	"over": {
+	"past": {
 		"type": "bool",
-		"instructions": "Is a metal spoon covering part of the bread in the picture?",
+		"instructions": "Two metal spoons reach up from the bottom of the picture. Do the tips of the spoons reach past the far edge of the slice of bread, so that the bread lies entirely below the tips in the picture?",
 		"criteria": { "true": "Yes.", "false": "No, or the image does not show it." }
 	},
-	"outside": {
+	"beyond": {
 		"type": "bool",
-		"instructions": "Is the right-hand metal spoon outside the glass container, beyond its right wall?",
+		"instructions": "Two metal spoons reach up from the bottom of the picture. Does the slice of bread between them extend further up the picture than the tips of the spoons?",
 		"criteria": { "true": "Yes.", "false": "No, or the image does not show it." }
 	},
-	"rim": {
-		"type": "bool",
-		"instructions": "Are the tips of both metal spoons down inside the glass container, below its rim?",
-		"criteria": { "true": "Yes.", "false": "No, or the image does not show it." }
-	},
-	"beside": {
-		"type": "bool",
-		"instructions": "Is the tip of a metal spoon right next to the side of the bread, touching or almost touching its crust?",
-		"criteria": { "true": "Yes.", "false": "No, or the image does not show it." }
-	},
-	"above": {
-		"type": "bool",
-		"instructions": "Are the metal spoons held high above the bread, well clear of it?",
-		"criteria": { "true": "Yes.", "false": "No, or the image does not show it." }
+	"along": {
+		"type": "choice",
+		"instructions": "Two metal spoons reach up from the bottom of the picture, one on each side of a slice of bread. Where along the bread's sides are the spoon tips?",
+		"criteria": {
+			"near": "Beside the near end of the bread: most of the bread is further up the picture than the tips.",
+			"middle": "Beside the middle of the bread's sides.",
+			"far": "Beside the far end of the bread, or past it: most of the bread is lower in the picture than the tips."
+		}
 	}
 }

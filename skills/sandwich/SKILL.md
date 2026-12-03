@@ -32,16 +32,17 @@ Not on top of it, not under it.
    as steeply down as the arm can reach there, wrist rolled to about -100. Open to about 40%.
 2. **Line up from above.** The slice between the two tips with clear room both sides; the tips about half way along
    the slice's side edges. Sideways moves happen here, never lower down.
-3. **Come down to the top of the bread, no further.** Lower 1-2 cm at a time. After each step, test the level: close
-   by 4%, look, and open back.
-   - The right spoon slid over the bread and nothing moved: still above. Lower another step.
-   - The bread's right edge moved or dented: this is the level. Stop lowering.
-   Use `choose` for the test, with the alternatives "the right spoon is over the top of the bread", "the right spoon
-   is touching the bread's right edge", "the right spoon is clear of the bread, to its right". If the tips are within
-   2 cm of the desk height the container floor would be at and you have not found the level, stop: you are too low
-   or off to one side. Go back to step 1.
-4. **Pinch.** At that level, close 2% at a time (`step_until`, question: "Has the bread been pushed narrower between
-   the two spoons?") and stop at the first yes, or after 4 steps past where the right spoon first touched.
+3. **Come down beside it, spoons open.** Lower 1-2 cm at a time, looking each time, until the tips are level with
+   the top slice's side edges. Do not close on the way down, not even to test. If the tips come within 2 cm of where
+   the container's floor would be, you are too low: go back to step 1.
+4. **Confirm the position before closing anything.** Both must hold, each asked with `choose`:
+   - the left spoon: "left of the bread's left edge, not over the bread" (against "over the bread" and "touching the
+     glass");
+   - the right spoon: "right of the bread's right edge, not over the bread" (against "over the bread" and "touching
+     the glass").
+   If either fails, rise to step 1's height and line up again. Closing from a wrong position only pushes the bread.
+   Then pinch: close 2% at a time (`step_until`, question: "Has the bread been pushed narrower between the two
+   spoons?") and stop at the first yes.
 5. **Lift and verify.** Rise 1 cm at a time (`step_until`, question: "Is there a gap of empty space under the
    bread?"), at most 4 steps. Then `choose`: "the bread is in the air between the spoons", "the bread is lying where
    it was". Only the first answer lets you go on. Otherwise open, go back to step 1, and say what you will change.

@@ -22,9 +22,6 @@ const HELP = `valet: a planner drives the SO-101's spoons from the wrist picture
   valet ui                  the debug UI: every run in runs/valet.sqlite, the live arm, and buttons for torque, the
                             jaws, small moves, stopping a run and recording moves made by hand
 
-  valet cycle               the benchmark: carries the bread from one station to another and back, --cycles times,
-                            timing each leg and scoring it from the gripper (stations: [cycle] in valet.toml;
-                            --start b begins at station b, --label names the variant in runs/bench.jsonl)
   valet export <run>        a run as files to read or hand on: runs/exports/run-<n>/trace.html (one page with every
                             turn, tool output and picture), trace.md with frames/, and trace.json (--out <dir>)
 
@@ -51,16 +48,12 @@ async function main(): Promise<number> {
 			port: { type: "string" },
 			ui: { type: "boolean" },
 			out: { type: "string" },
-			cycles: { type: "string" },
-			label: { type: "string" },
-			start: { type: "string" },
-			at: { type: "string" },
 			model: { type: "string" },
 			help: { type: "boolean", short: "h" },
 		},
 	});
 	const [cmd, arg] = positionals;
-	if (values.help || !cmd || !["agent", "app", "ui", "export", "cycle"].includes(cmd)) {
+	if (values.help || !cmd || !["agent", "app", "ui", "export"].includes(cmd)) {
 		process.stdout.write(HELP);
 		return cmd && !values.help ? 2 : 0;
 	}
@@ -94,7 +87,6 @@ async function main(): Promise<number> {
 		return new Promise(() => {});
 	}
 
-	if (cmd === "cycle") return cycleCommand(config, armClient(config.armdUrl), chatModels(config), { cycles: Number(values.cycles ?? 1), label: values.label ?? "", startAtB: values.start === "b", at: values.at });
 	return agentCommand(arg, values.model ?? "anthropic/claude-opus-5-5", config, armClient(config.armdUrl), chatModels(config), Boolean(values.ui));
 }
 
@@ -115,44 +107,10 @@ async function agentCommand(command: string | undefined, modelSpec: string, conf
 agent ${modelSpec}, armd ${arm.url}`);
 		const recorder = new Recorder(store.framesDir, conversationSink(store, id));
 		const deps: ProgramDeps = { arm, model: recorded(decider, recorder), recorder, view: config.viewpoints.wrist };
-		const report = await runAgent({ command, model: modelSpec, chat, deps, recorder, signal: stopOnCtrlC(), say: (l) => console.log(l) }).catch((e: Error) => ({ done: false, success: false, summary: `failed: ${e.message}`, turns: 0 }));
+		const report = await runAgent({ command, model: modelSpec, chat, deps, recorder, bench: join(config.runsDir, "bench.jsonl"), signal: stopOnCtrlC(), say: (l) => console.log(l) }).catch((e: Error) => ({ done: false, success: false, summary: `failed: ${e.message}`, turns: 0 }));
 		await updateRun(store, id, (r) => Object.assign(r, { status: report.success ? "done" : report.summary.startsWith("stopped") ? "stopped" : "failed", endedAt: Date.now(), summary: report.summary }));
 		console.log(`run #${id}: ${report.success ? "done" : "not done"} after ${report.turns} turns: ${report.summary}`);
 		return report.success ? 0 : 1;
-	} finally {
-		await store.close();
-	}
-}
-
-/** `valet cycle`: the stations and the hover come from [cycle] in valet.toml; each leg is recorded as a step of one run. */
-async function cycleCommand(config: Config, arm: ArmClient, chat: ChatModels, o: { cycles: number; label: string; startAtB: boolean; at?: string }): Promise<number> {
-	const { parse } = await import("smol-toml");
-	const { readFileSync } = await import("node:fs");
-	const { runCycles } = await import("./cycle.ts");
-	const c = (config.file ? (parse(readFileSync(config.file, "utf8")) as { cycle?: Record<string, any> }).cycle : undefined) ?? undefined;
-	if (!c?.a || !c?.b) throw new Error("valet cycle needs [cycle], [cycle.a] and [cycle.b] in valet.toml (see valet.example.toml)");
-	const station = (s: Record<string, any>): import("./cycle.ts").Station => ({ name: String(s.name), spot: { pan_deg: Number(s.pan_deg), reach_cm: Number(s.reach_cm) }, ...(s.container ? { container: String(s.container) } : {}), floor_cm: Number(s.floor_cm), release_cm: Number(s.release_cm), aside_cm: Number(s.aside_cm ?? -8), pitch_deg: Number(s.pitch_deg ?? c.pitch_deg ?? 47) });
-	const decider = await makeDecider(config.decider.kind, { config, chat });
-	const store = await openStore(config.runsDir, { models: chat.models });
-	try {
-		await stopUnfinishedRuns(store);
-		await arm.hold();
-		const goal = `cycle x${o.cycles}: ${c.what ?? "bread"} between ${c.a.name} and ${c.b.name}${o.label ? ` [${o.label}]` : ""}`;
-		const id = await startRun(store, { pid: process.pid, kind: "do", goal, planner: "none (valet cycle)", decider: config.decider.kind });
-		console.log(`run #${id}: ${goal}`);
-		const recorder = new Recorder(store.framesDir, conversationSink(store, id));
-		const deps: ProgramDeps = { arm, model: recorded(decider, recorder), recorder, view: config.viewpoints.wrist };
-		const [first, second] = o.startAtB ? [station(c.b), station(c.a)] : [station(c.a), station(c.b)];
-		// --at "pan,reach": where the thing lies now at the first station, when a run left it off its spot.
-		if (o.at) {
-			const [pan_deg, reach_cm] = o.at.split(",").map(Number);
-			if (!Number.isFinite(pan_deg) || !Number.isFinite(reach_cm)) throw new Error('--at is "pan_deg,reach_cm"');
-			first.at = { pan_deg: pan_deg as number, reach_cm: reach_cm as number };
-		}
-		const report = await runCycles({ what: String(c.what ?? "bread"), a: first, b: second, cycles: o.cycles, hover_cm: Number(c.hover_cm ?? 9.5), roll_deg: Number(c.roll_deg ?? -97), open_pct: Number(c.open_pct ?? 42), label: o.label, log: join(config.runsDir, "bench.jsonl"), deps, recorder, signal: stopOnCtrlC(), say: (l) => console.log(l) }).catch((e: Error) => ({ legs: [], done: 0, summary: `failed: ${e.message}` }));
-		await updateRun(store, id, (r) => Object.assign(r, { status: report.done === o.cycles ? "done" : "failed", endedAt: Date.now(), summary: report.summary }));
-		console.log(`run #${id}: ${report.summary}`);
-		return report.done === o.cycles ? 0 : 1;
 	} finally {
 		await store.close();
 	}

@@ -361,22 +361,31 @@ export async function runGoal(goal: Goal, deps: ProgramDeps, signal: AbortSignal
 	} catch (e) {
 		return end("failed", `armd would not hold: ${(e as Error).message}`);
 	}
-	// One slow call up front: Claude plans the grasp and names the special-purpose skills the goal needs.
-	if (more.overseer && !scratch.plan) {
+	/**
+	 * One slow call, once the object is found and measured: Claude plans the grasp from where it stands (top or side
+	 * depends on how far out it is) and names the special-purpose skills the goal needs.
+	 */
+	let planTried = false;
+	const planNow = async () => {
+		if (!more.overseer || scratch.plan || !scratch.target || planTried) return;
+		planTried = true;
 		try {
+			await settled();
 			const look = await deps.arm.frames(["wrist"]);
-			const plan = look.frames.wrist && (await more.overseer.plan({ goal: goal.text, what: goal.what, ...(goal.to ? { to: goal.to } : {}), frame: look.frames.wrist, skills: skills.map((k) => ({ name: k.name, says: k.says, planned: Boolean(k.planned) })) }));
+			const scene = { object: scratch.target, ...(scratch.size ? { size_cm: scratch.size } : {}), others: scratch.others ?? [] };
+			const plan = look.frames.wrist && (await more.overseer.plan({ goal: goal.text, what: goal.what, ...(goal.to ? { to: goal.to } : {}), frame: look.frames.wrist, scene, skills: skills.map((k) => ({ name: k.name, says: k.says, planned: Boolean(k.planned) })) }));
 			if (plan) {
 				scratch.plan = { grasp: plan.grasp, skills: plan.skills.filter((name) => skills.some((k) => k.name === name && k.planned)), steps: plan.steps };
 				const note: GoalStep = { skill: "claude:plan", p: 1, ok: true, why: `grasp ${plan.grasp}; skills ${scratch.plan.skills.join(", ") || "none extra"}; ${plan.steps}`, ms: 0 };
 				ran.push(note);
-				await record(0, note);
+				await record(n, note);
 			}
 		} catch (e) {
-			await record(0, { skill: "claude:plan", p: 0, ok: false, why: `Claude could not plan: ${(e as Error).message}`, ms: 0 });
+			await record(n, { skill: "claude:plan", p: 0, ok: false, why: `Claude could not plan: ${(e as Error).message}`, ms: 0 });
 		}
-	}
+	};
 	for (n = 1; n <= max; n++) {
+		await planNow();
 		if (signal.aborted) return end("interrupted", "stopped from outside");
 		let reading: GoalReading | undefined;
 		let only = false;
@@ -427,7 +436,8 @@ export async function runGoal(goal: Goal, deps: ProgramDeps, signal: AbortSignal
 		if (!skill) {
 			await record(n, { skill: choice, p, ok: choice === "done", why: choice === "done" ? "Jev judged the goal accomplished" : "Jev judged the goal out of reach of these skills", ms: 0 });
 			if (choice === "done") {
-				const v = await check("done");
+				// Not check() when Claude is there: the decider would grade its own call on the same picture.
+				const v = more.overseer ? await oversee("done") : await check("done");
 				if (v && !v.agree) continue;
 				return end("done", `Jev chose done (p ${p.toFixed(2)})${v ? "; Claude agreed" : ""}`);
 			}

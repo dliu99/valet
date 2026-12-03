@@ -237,7 +237,6 @@ export async function runAgent(o: AgentOptions): Promise<AgentReport> {
 
 	/** What the spoons hold since the last pick_up, for letting it go; and the pictures the hands keep on the way. */
 	let held: import("./hands.ts").Grip | null = null;
-	const widths = new Map<string, number>();
 	const snap = async (label: string) => {
 		const frame = (await o.deps.arm.frames(["wrist"], FRAME_SIDE)).frames.wrist;
 		if (frame) await o.recorder.step({ task: "agent", step: 0, goal: o.command, what: "", skill: "agent:look", amount: null, unit: null, p: null, ok: true, why: label, result: {}, log: [], held: null, ms: 0, frame: o.recorder.saveFrame(frame).sha256, output: label });
@@ -292,11 +291,8 @@ export async function runAgent(o: AgentOptions): Promise<AgentReport> {
 				const what = String(a.what ?? "").trim();
 				if (!what) return { content: [text("pick_up needs what.")], line: "pick_up: bad arguments" };
 				const t = tracer(snap);
-				const width_pct = widths.get(what);
-				const got = await pick(r, { what, fingers: o.fingers ?? "metal spoon", walled: Boolean(a.walled), ...(width_pct !== undefined ? { width_pct } : {}) }, t);
+				const got = await pick(r, { what, fingers: o.fingers ?? "metal spoon", walled: Boolean(a.walled) }, t);
 				held = got.grip ?? null;
-				// What a pinch felt is how wide these things are: the next one starts just wider than that, with no search.
-				if (got.grip) widths.set(what, got.grip.touched_pct);
 				bench("pick", got.ok, got.ms, got.why, { what, walled: Boolean(a.walled), phases: got.phases, grip: got.grip ?? null });
 				return { content: await seen(`pick_up ${what}: ${got.ok ? "ok" : "failed"} in ${(got.ms / 1000).toFixed(1)} s: ${got.why}\n${t.lines.join("\n")}`), line: `pick_up ${what}: ${got.ok ? "ok" : "failed"}: ${got.why}` };
 			}

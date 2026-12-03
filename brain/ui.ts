@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import { join } from "node:path";
 import type { ConversationId } from "@earendil-works/pi-durable";
@@ -8,13 +8,8 @@ import { DECIDER_KINDS, type Config, type DeciderKind } from "./config.ts";
 import type { ChatModels } from "./models.ts";
 import { makeDecider, type DecisionModel, type DecisionRequest, type Exchange, type ImageName } from "./decision.ts";
 import { ctx, fileSink, recorded, Recorder, RunDoc, RunIndex, runEntries, TickEntry, type Store, type TickData } from "./record.ts";
-import { readCalibration, SKILL_MARGIN, SKILL_SURE } from "./director.ts";
-import { CLAIMS, ON_DISAGREE } from "./overseer.ts";
-import { CHOICE_TARGET, DEFAULT_CHOICE, readPromptsFile } from "./prompts.ts";
-import type { Skill } from "./skills.ts";
 
 const PAGE = new URL("../ui/index.html", import.meta.url);
-const SKILLS_FILE = new URL("./skills.ts", import.meta.url);
 /** Page loads within this long of the last live frame share it, so several open tabs ask armd for one frame. */
 const LIVE_FRAME_REUSE_MS = 250;
 const LIVE_MAX_SIDE = 960;
@@ -31,7 +26,6 @@ export async function serveUI(opts: UIOptions): Promise<Server> {
 	const frames = new Recorder(store.framesDir, fileSink(join(store.runsDir, "reask.jsonl")));
 	const live = liveArm(config.armdUrl);
 	const teach = teacher(live.arm, join(store.runsDir, "teach"));
-	const library = skillLibrary();
 	const app = appRoutes({ store, config });
 	const deciders = new Map<DeciderKind, Promise<DecisionModel>>();
 	const decider = (kind: DeciderKind) => {
@@ -58,8 +52,7 @@ export async function serveUI(opts: UIOptions): Promise<Server> {
 				const file = join(store.framesDir, parts[1]!);
 				return existsSync(file) ? send(200, readFileSync(file), "image/jpeg", "max-age=31536000, immutable") : send(404, { error: "no such frame" });
 			}
-			if (req.method === "GET" && url.pathname === "/api/config") return send(200, { deciders: DECIDER_KINDS, decider: config.decider.kind, armd: config.armdUrl, sure: SKILL_SURE, margin: SKILL_MARGIN, calibration: calibrationNow(store.runsDir), claims: CLAIMS, onDisagree: ON_DISAGREE });
-			if (req.method === "GET" && url.pathname === "/api/skills") return send(200, { ...(await library()), prompts: promptsNow(store.runsDir), defaults: { [CHOICE_TARGET]: DEFAULT_CHOICE } });
+			if (req.method === "GET" && url.pathname === "/api/config") return send(200, { deciders: DECIDER_KINDS, decider: config.decider.kind, armd: config.armdUrl });
 			if (req.method === "GET" && url.pathname === "/api/live") {
 				const state = await live.state().catch((e: Error) => e);
 				return send(200, state instanceof Error ? { armd: live.url, error: state.message } : { armd: live.url, state });
@@ -237,61 +230,6 @@ function liveArm(url: string) {
 			return last.bytes;
 		},
 	};
-}
-
-interface LibrarySkill {
-	name: string;
-	says: string;
-	amount: { says: string; unit: string; levels: number[] } | null;
-	/** The body of the skill's `ready`, in terms of the facts; null when it is always offered. */
-	ready: string | null;
-}
-
-/** The skill library as brain/skills.ts has it now, re-read when the file changes, so the page shows cards being edited. */
-function skillLibrary() {
-	let loaded: { mtime: number; skills: LibrarySkill[]; error: string | null } | undefined;
-	return async () => {
-		const mtime = statSync(SKILLS_FILE).mtimeMs;
-		if (loaded?.mtime !== mtime) {
-			try {
-				const { SKILLS } = (await import(`${SKILLS_FILE.href}?v=${mtime}`)) as { SKILLS: readonly Skill[] };
-				loaded = { mtime, skills: SKILLS.map(describeSkill), error: null };
-			} catch (e) {
-				loaded = { mtime, skills: loaded?.skills ?? [], error: `brain/skills.ts did not load: ${(e as Error).message}` };
-			}
-		}
-		return { file: "brain/skills.ts", ...loaded };
-	};
-}
-
-function describeSkill(k: Skill): LibrarySkill {
-	return { name: k.name, says: k.says, amount: k.amount ? { says: k.amount.says, unit: k.amount.unit, levels: [...k.amount.levels] } : null, ready: k.ready ? precondition(k.ready) : null };
-}
-
-/** `(f) => f.object_held && !f.at_set_down_height` reads as `object_held && !at_set_down_height`. */
-function precondition(ready: NonNullable<Skill["ready"]>): string {
-	const src = ready.toString();
-	const arrow = /^\(?\s*(\w+)\s*\)?\s*=>\s*([\s\S]*)$/.exec(src);
-	return arrow ? arrow[2]!.replace(new RegExp(`\\b${arrow[1]}\\.`, "g"), "").trim() : src;
-}
-
-/** The words the deciders read (brain/prompts.ts): shared, and per decider id; or why they could not be read. */
-function promptsNow(runsDir: string) {
-	const file = join(runsDir, "prompts.json");
-	try {
-		return { file, ...readPromptsFile(runsDir) };
-	} catch (e) {
-		return { file, texts: {}, history: [], deciders: {}, error: `${file} did not parse: ${(e as Error).message}` };
-	}
-}
-
-/** Each decider's thresholds (runs/calibration.json); empty when there are none or they do not parse. */
-function calibrationNow(runsDir: string) {
-	try {
-		return readCalibration(runsDir);
-	} catch {
-		return {};
-	}
 }
 
 async function listRuns(store: Store) {

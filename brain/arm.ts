@@ -72,63 +72,7 @@ export class ArmError extends Error {
 	}
 }
 
-export interface Ray {
-	origin_m: number[];
-	dir: number[];
-}
-export type Located = ({ hit: true; xyz_m: number[]; pan_deg: number; reach_m: number; height_m: number } | { hit: false; why: string }) & { ray: Ray };
-/** A point of the upright frame: u across, v down, each 0..1. */
-export interface UV {
-	u: number;
-	v: number;
-}
-export type Side = "left" | "right" | "top" | "bottom";
-/** SAM 3's best mask for one prompt. `whole` is false when the mask reaches the frame's edge (`touches` says which). */
-export type Segment =
-	| { found: false; score: number; count: 0 }
-	| {
-			found: true;
-			score: number;
-			count: number;
-			whole: boolean;
-			touches: Side[];
-			area: number;
-			bbox_px: [number, number, number, number];
-			box: { left: number; top: number; right: number; bottom: number };
-			centroid: UV;
-			top: UV;
-			bottom: UV;
-			left: UV;
-			right: UV;
-			mask_png_b64?: string;
-	  };
-/** One whole object some prompt found, numbered as `outlined` draws it. */
-export type Candidate = Extract<Segment, { found: true }> & { n: number; prompt: string };
-export interface Segmentation {
-	frame: Omit<Frame, "data_b64"> & { data_b64?: string };
-	size: number;
-	ms: number;
-	load_ms?: number;
-	results: Record<string, Segment>;
-	/** With `candidates`: every whole object any prompt found, and the frame with each outlined and numbered. */
-	candidates?: Candidate[];
-	outlined?: Frame;
-}
-export interface SegmentOptions {
-	cam?: Cam;
-	size?: 336 | 504 | 672 | 1008;
-	maxSide?: number;
-	mask?: boolean;
-	frame?: boolean;
-	/** A recorded upright frame (base64 JPEG) to segment instead of the live one, and the wrist roll it was turned at. */
-	image?: string;
-	wrist_roll_deg?: number;
-	candidates?: boolean;
-}
-export const SEGMENT_TIMEOUT_MS = 60_000;
 export const ACT_TIMEOUT_MS = 90_000;
-
-export type Triangulated = { ok: true; xyz_m: number[]; pan_deg: number; reach_m: number; height_m: number; gap_m: number; angle_deg: number } | { ok: false; why: string; angle_deg: number };
 
 export interface ArmClient {
 	readonly url: string;
@@ -144,10 +88,6 @@ export interface ArmClient {
 	 */
 	teleop(v: Record<string, number>): Promise<{ running: boolean }>;
 	poses(): Promise<Poses>;
-	/** Where (u, v) of the upright wrist frame lies on a plane heightM above the table, at the live joints or the given ones. */
-	locate(u: number, v: number, aspect: number, heightM: number, joints?: Record<string, number>): Promise<Located>;
-	triangulate(a: Ray, b: Ray): Promise<Triangulated>;
-	segment(prompts: string[], opts?: SegmentOptions): Promise<Segmentation>;
 }
 
 export function armClient(url: string, timeoutMs = 15_000): ArmClient {
@@ -180,17 +120,11 @@ export function armClient(url: string, timeoutMs = 15_000): ArmClient {
 		url,
 		state: () => call("GET", "/state"),
 		frames: (cams, maxSide) => call("POST", "/frames", maxSide ? { cams, max_side: maxSide } : { cams }),
-		// A slow move (set_down lowers at 12°/s) outlasts the default wait.
+		// A slow move outlasts the default wait.
 		act: (motion) => call("POST", "/act", { motion }, Math.max(timeoutMs, ACT_TIMEOUT_MS)),
 		hold: () => call("POST", "/hold"),
 		relax: () => call("POST", "/relax"),
 		teleop: (v) => call("POST", "/teleop", v),
 		poses: () => call("GET", "/poses"),
-		locate: (u, v, aspect, heightM, joints) => call("POST", "/locate", { u, v, aspect, height_m: heightM, ...(joints ? { joints } : {}) }),
-		triangulate: (a, b) => call("POST", "/triangulate", { a, b }),
-		segment: (prompts, opts = {}) => {
-			const { maxSide, ...rest } = opts;
-			return call("POST", "/segment", { prompts, ...rest, ...(maxSide ? { max_side: maxSide } : {}) }, Math.max(timeoutMs, SEGMENT_TIMEOUT_MS));
-		},
 	};
 }

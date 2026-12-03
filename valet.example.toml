@@ -15,12 +15,7 @@ side = "runs/live/side.jpg"
 wrist_view = "on the gripper, looking along the jaws"
 side_view = "fixed, beside the table"
 
-[servo]                                 # image-space servoing for `center`
-kx_deg = 80.0
-ky_m = 0.32
-window = { center_x = 0.47, center_y = 0.62, width = 0.08, height = 0.12 }
-
-[decider]                               # who picks each step: one line picks the model
+[decider]                               # who answers the agent's yes/no checks: one line picks the model
 kind = "h2o"                            # h2o (local, the default) | jev (TYPESAFE_API_KEY) | gemini (GEMINI_API_KEY) | chat
 base_url = ""                           # empty: the default; h2o: http://127.0.0.1:8741/v1
 # model = "jev-latest"                  # jev: jev-latest; gemini: gemini-decision-1; h2o: h2o-lightning-4b
@@ -29,9 +24,6 @@ base_url = ""                           # empty: the default; h2o: http://127.0.
                                         # TWO_WAY=0 serves one-way only and answers a two-way request with 400
 # chat = "anthropic/claude-haiku-5-5"   # kind = "chat": any provider/model that takes images, as a benchmark:
                                         # anthropic/..., google/... (GEMINI_API_KEY), local/<ollama model>
-
-[overseer]                              # who checks the key states in `valet do`: a chat model with tools and images
-model = "anthropic/claude-opus-5-5"     # ANTHROPIC_API_KEY; or google/..., local/<ollama model>
 
 [local]                                 # the OpenAI-compatible server behind local/<model>
 base_url = "http://127.0.0.1:11434/v1"  # Ollama

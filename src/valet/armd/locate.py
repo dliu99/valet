@@ -27,7 +27,6 @@ class Camera:
 # (tools/calib.py).
 REAL_CAMERA = Camera((0.00831, 0.05303, -0.03891), 46.6, (0.978327, -0.205435, -0.003679, 0.025671), 0.5722)
 MIN_RAY_DOWN = 0.05
-MIN_TRIANGULATION_DEG = 5.0
 
 
 class Locator:
@@ -79,17 +78,3 @@ class Locator:
             return {"hit": False, "why": "that point of the image does not look down onto the plane", "ray": ray}
         p = origin + d * (plane - origin[2]) / d[2]
         return {"hit": True, "xyz_m": [round(float(c), 4) for c in p], **self.place(p), "height_m": round(height_m, 4), "ray": ray}
-
-    def triangulate(self, a: dict, b: dict) -> dict:
-        """The point nearest two rays (each {origin_m, dir}) and how far apart they pass."""
-        o1, d1, o2, d2 = (np.array(x, float) for x in (a["origin_m"], a["dir"], b["origin_m"], b["dir"]))
-        angle = math.degrees(math.acos(max(-1.0, min(1.0, float(d1 @ d2)))))
-        w = o1 - o2
-        aa, bb, cc, dd, ee = d1 @ d1, d1 @ d2, d2 @ d2, d1 @ w, d2 @ w
-        den = aa * cc - bb * bb
-        if den < 1e-9 or angle < MIN_TRIANGULATION_DEG:
-            return {"ok": False, "why": f"the two views are {angle:.1f}° apart; move the camera at least 5 cm sideways or up between them", "angle_deg": round(angle, 1)}
-        s, t = (bb * ee - cc * dd) / den, (aa * ee - bb * dd) / den
-        p1, p2 = o1 + s * d1, o2 + t * d2
-        p = (p1 + p2) / 2
-        return {"ok": True, "xyz_m": [round(float(c), 4) for c in p], **self.place(p), "gap_m": round(float(np.linalg.norm(p1 - p2)), 4), "angle_deg": round(angle, 1)}

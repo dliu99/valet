@@ -1,34 +1,15 @@
 # Tools
 
-Helpers used while tuning valet on the real arm. Run them from the repo root; their output goes under the ignored `runs/`.
-
-## Runs on the arm
-
-- `batch.sh right left ...`: one pick, move and place goal per side for the white supplement bottle, with Claude's checks; prints one line per run.
-- `batchbox.sh right left ...`: the same for the white box.
-- `mixed.sh "white box:right" "glass pill jar:left" ...`: one goal per `object:side` pair, after any running goal ends.
-- `lying.sh`: picks up a jar that may be lying on its side, then sets it down to the right and to the left.
-- `wait.sh N [seconds]`: waits until the latest run has more than N programs or has ended.
-
-## Arm programs
-
-- `node tools/prog.ts tools/programs/park.js [seconds]`: runs one arm program with the same helpers skills use (`moveTo`, `move`, `grip`, `segment`, `find`, `check`, `log`). It saves the last wrist picture to `runs/prog/prog.jpg`.
-- `tools/programs/` holds the programs used along the way. `park.js` parks the arm. Some call skills that no longer exist (`pick`, `place_right`).
+Helpers used while tuning valet on the real arm. Run them from the repo root.
 
 ## Reading runs
 
-- `node tools/checkpoints.ts <run>`: Claude's checks in a run, with frame hashes and any jaw move.
-- `node tools/whys.ts <run> ...`: Claude's found, gripped and done verdicts for several runs.
-- `node tools/progs.ts [run] [from] [--talk]`: a run's programs and logs, and optionally Claude's replies.
 - `node tools/endat.ts <run>`: when a run ended.
-
-## Offline perception
-
-- `node tools/samfacts.ts [--prompt bottle] [--out file.jsonl]`: SAM 3 over every frame of the labelled eval set through a running `valet-armd serve --fake` (cached in `runs/sam/`), and a copy of the set with facts from the mask added, for `npm run eval -- --set runs/eval/<file>`. The header says what it measured.
 
 ## Camera and geometry
 
-These are Python tools. Run them with `uv run --no-sync python tools/<name>.py`.
+These are Python tools. Run them with `uv run --no-sync python tools/<name>.py`. Nothing in the brain uses the camera
+model they fit and check; `experiments/aspire` does.
 
 - `calib.py capture | fit`: moves the arm through set poses and saves frames to `tools/calib/`. It then fits the wrist camera from table features seen across views; `REAL_CAMERA` in `src/valet/armd/locate.py` came from it.
 - `validate.py`: compares where the camera model puts the cap seen in earlier views with where the grasp found the bottle.

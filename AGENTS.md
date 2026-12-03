@@ -1,11 +1,10 @@
 # Agent instructions
 
-- Jev picks every step and how far it goes (`valet do`, `brain/director.ts`) from small code skills
-  in `brain/skills.ts`; Claude writes the skills. Each skill does its own careful motion and has a
-  `ready(facts)` precondition, so Jev is only offered steps that can run; when one step is possible
-  it runs without asking. Add capability as a new small skill, not a longer script. SAM 3's masks
-  (armd POST /segment) locate an object; decision models answer only yes/no, choice and score
-  questions; the last centimetres are Jev's nudges. `armd` is the only process on
+- A planner drives the arm (`valet agent`, `brain/agent.ts`): it reads `brain/arm-manual.md`, sees the wrist
+  picture after every action and acts through a few direct tools (move, move_to, spoons, check, look, done).
+  It places things by looking at the wrist picture; nothing else locates an object. Decision models answer
+  only yes/no, choice and score questions (the agent's `check`). Add capability as a tool or as words in
+  the arm manual, not as a script of moves. `armd` is the only process on
   the servo bus; it moves where it is told and only an explicit POST /relax turns torque off.
 - Python 3.12, managed with uv. `uv sync` and plain `uv run` uninstall a hand-installed LeRobot,
   so use `uv run --no-sync`.
@@ -16,17 +15,13 @@
   go-ahead, and look at the run in `valet ui`.
 - Do not write unit tests, in Python or TypeScript, and do not add test files, test doubles,
   fixtures or a test runner. Verify a change by running the real thing (armd over HTTP with
-  `--fake`, the sim, or the arm with the person's go-ahead).
-- The overseer and the chat decider go through pi-ai. Jev and h2o are still called on System One's
+  `--fake`, or the arm with the person's go-ahead).
+- The planner and the chat decider go through pi-ai. Jev and h2o are still called on System One's
   wire format directly (`brain/deciders/systemone.ts`). Every decision is recorded with its exact wire request and
   response. Keep it that way: the debug UI and replay depend on it.
 - Question ids are never sent to the model, so the question text must carry its whole meaning.
 - pi-ai and pi-durable are pinned to 1.5.2, because their APIs change without notice.
 - Nothing in this codebase is sacred: replace a dependency that is the wrong fit, and delete code that is
   unused or unlikely to work.
-- The words Jev reads (`runs/prompts.json`) and the thresholds code acts on are tuned offline against
-  labelled steps (`npm run eval`), never rewritten during a live run. Keep a change only when it wins on
-  steps it was not tuned on, and give every decider its own numbers: Jev, h2o and a chat model are
-  calibrated differently.
 - Never set `allow_motion = true` or run against the real arm unless the person says so.
 - Imports of LeRobot and placo stay inside the functions that need them, so armd runs without them.

@@ -5,7 +5,7 @@ export type Grip = "open" | "holding" | "jammed" | "empty" | "unknown";
 
 export interface ArmState {
 	t: number;
-	kind: "so101" | "fake" | "sim";
+	kind: "so101" | "fake";
 	allow_motion: boolean;
 	joints: { shoulder_pan: number; shoulder_lift: number; elbow_flex: number; wrist_flex: number; wrist_roll: number; gripper: number };
 	tip: { x: number; y: number; z: number };
@@ -34,8 +34,10 @@ export interface Frame {
 }
 
 export type Motion =
-	| { kind: "delta"; pan_deg?: number; reach_m?: number; height_m?: number; pitch_deg?: number; roll_deg?: number; speed_dps?: number; stop_on_contact?: boolean; contact_deg?: number }
-	| { kind: "to"; pan_deg?: number; reach_m?: number; height_m?: number; pitch_deg?: number; roll_deg?: number; speed_dps?: number; stop_on_contact?: boolean; contact_deg?: number }
+	| { kind: "delta"; pan_deg?: number; reach_m?: number; height_m?: number; pitch_deg?: number; roll_deg?: number; speed_dps?: number; stop_on_contact?: boolean; contact_deg?: number; watch_grip?: boolean }
+	| { kind: "to"; pan_deg?: number; reach_m?: number; height_m?: number; pitch_deg?: number; roll_deg?: number; speed_dps?: number; stop_on_contact?: boolean; contact_deg?: number; watch_grip?: boolean }
+	/** A gentle close for soft things: until the moving jaw is held back, then squeeze_pct further. */
+	| { kind: "pinch"; max_close_pct?: number; squeeze_pct?: number; touch_pct?: number; firm_pct?: number; past_touch_pct?: number }
 	| { kind: "pose"; name: string }
 	| { kind: "grip"; to: "open" | "close"; pct?: number }
 	| { kind: "remember"; name: string };
@@ -51,6 +53,8 @@ export interface MotionResult {
 	refused?: string;
 	stopped?: string;
 	floor?: Floor[];
+	/** A pinch: what it met (nothing | soft | hard) and the openings. A move that watched the grip: how far the jaws were held apart at its start and end. */
+	info?: { met?: "nothing" | "soft" | "hard" | "firm" | "weak"; from_pct?: number; touched_pct?: number; sent_pct?: number; held_pct?: number; closed_pct?: number; closed_to_pct?: number; backed_off_pct?: number; held_apart_start_pct?: number; held_apart_end_pct?: number; holding_at_start?: boolean };
 	before: ArmState;
 	after: ArmState;
 	ms: number;
@@ -72,62 +76,7 @@ export class ArmError extends Error {
 	}
 }
 
-export interface Ray {
-	origin_m: number[];
-	dir: number[];
-}
-export type Located = ({ hit: true; xyz_m: number[]; pan_deg: number; reach_m: number; height_m: number } | { hit: false; why: string }) & { ray: Ray };
-/** A point of the upright frame: u across, v down, each 0..1. */
-export interface UV {
-	u: number;
-	v: number;
-}
-export type Side = "left" | "right" | "top" | "bottom";
-/** SAM 3's best mask for one prompt. `whole` is false when the mask reaches the frame's edge (`touches` says which). */
-export type Segment =
-	| { found: false; score: number; count: 0 }
-	| {
-			found: true;
-			score: number;
-			count: number;
-			whole: boolean;
-			touches: Side[];
-			area: number;
-			bbox_px: [number, number, number, number];
-			box: { left: number; top: number; right: number; bottom: number };
-			centroid: UV;
-			top: UV;
-			bottom: UV;
-			left: UV;
-			right: UV;
-			mask_png_b64?: string;
-	  };
-/** One whole object some prompt found, numbered as `outlined` draws it. */
-export type Candidate = Extract<Segment, { found: true }> & { n: number; prompt: string };
-export interface Segmentation {
-	frame: Omit<Frame, "data_b64"> & { data_b64?: string };
-	size: number;
-	ms: number;
-	load_ms?: number;
-	results: Record<string, Segment>;
-	/** With `candidates`: every whole object any prompt found, and the frame with each outlined and numbered. */
-	candidates?: Candidate[];
-	outlined?: Frame;
-}
-export interface SegmentOptions {
-	cam?: Cam;
-	size?: 336 | 504 | 672 | 1008;
-	maxSide?: number;
-	mask?: boolean;
-	frame?: boolean;
-	/** A recorded upright frame (base64 JPEG) to segment instead of the live one, and the wrist roll it was turned at. */
-	image?: string;
-	wrist_roll_deg?: number;
-	candidates?: boolean;
-}
-export const SEGMENT_TIMEOUT_MS = 60_000;
-
-export type Triangulated = { ok: true; xyz_m: number[]; pan_deg: number; reach_m: number; height_m: number; gap_m: number; angle_deg: number } | { ok: false; why: string; angle_deg: number };
+export const ACT_TIMEOUT_MS = 90_000;
 
 export interface ArmClient {
 	readonly url: string;
@@ -143,10 +92,6 @@ export interface ArmClient {
 	 */
 	teleop(v: Record<string, number>): Promise<{ running: boolean }>;
 	poses(): Promise<Poses>;
-	/** Where (u, v) of the upright wrist frame lies on a plane heightM above the table, at the live joints or the given ones. */
-	locate(u: number, v: number, aspect: number, heightM: number, joints?: Record<string, number>): Promise<Located>;
-	triangulate(a: Ray, b: Ray): Promise<Triangulated>;
-	segment(prompts: string[], opts?: SegmentOptions): Promise<Segmentation>;
 }
 
 export function armClient(url: string, timeoutMs = 15_000): ArmClient {
@@ -179,16 +124,11 @@ export function armClient(url: string, timeoutMs = 15_000): ArmClient {
 		url,
 		state: () => call("GET", "/state"),
 		frames: (cams, maxSide) => call("POST", "/frames", maxSide ? { cams, max_side: maxSide } : { cams }),
-		act: (motion) => call("POST", "/act", { motion }),
+		// A slow move outlasts the default wait.
+		act: (motion) => call("POST", "/act", { motion }, Math.max(timeoutMs, ACT_TIMEOUT_MS)),
 		hold: () => call("POST", "/hold"),
 		relax: () => call("POST", "/relax"),
 		teleop: (v) => call("POST", "/teleop", v),
 		poses: () => call("GET", "/poses"),
-		locate: (u, v, aspect, heightM, joints) => call("POST", "/locate", { u, v, aspect, height_m: heightM, ...(joints ? { joints } : {}) }),
-		triangulate: (a, b) => call("POST", "/triangulate", { a, b }),
-		segment: (prompts, opts = {}) => {
-			const { maxSide, ...rest } = opts;
-			return call("POST", "/segment", { prompts, ...rest, ...(maxSide ? { max_side: maxSide } : {}) }, Math.max(timeoutMs, SEGMENT_TIMEOUT_MS));
-		},
 	};
 }

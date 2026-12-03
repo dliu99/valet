@@ -1,44 +1,37 @@
 #!/usr/bin/env node
+import { join } from "node:path";
 import { parseArgs } from "node:util";
-import { createRegistry, type ConversationId } from "@earendil-works/pi-durable";
+import type { ConversationId } from "@earendil-works/pi-durable";
 import { runAgent } from "./agent.ts";
 import { armClient, type ArmClient } from "./arm.ts";
 import { DECIDER_KINDS, loadConfig, loadEnv, type Config, type DeciderKind } from "./config.ts";
 import { makeDecider } from "./decision.ts";
-import { chatModels, splitModel, type ChatModels } from "./models.ts";
-import { runGoal, runSkill, thresholdsFor, type Exit } from "./director.ts";
-import { overseerExtension, startOverseer } from "./overseer.ts";
+import { chatModels, type ChatModels } from "./models.ts";
 import type { ProgramDeps } from "./program.ts";
-import { readPrompts } from "./prompts.ts";
-import { conversationSink, ctx, openStore, recorded, Recorder, startRun, StepEntry, TickEntry, updateRun, type RunStatus, type StepData, type Store, type TickData } from "./record.ts";
-import { skillNamed, SKILLS, type Scratch } from "./skills.ts";
+import { conversationSink, ctx, openStore, recorded, Recorder, startRun, updateRun, type Store } from "./record.ts";
 import { serveUI } from "./ui.ts";
 
-const HELP = `valet: Jev picks every step of the SO-101 from code skills, Claude checks the key states, armd owns the hardware.
+const HELP = `valet: a planner drives the SO-101's spoons from the wrist picture, a fast decision model answers its yes/no questions, armd owns the hardware.
 
-  valet do "<goal>" --what "<object>" [--to "<spot>"] [--steps N] [--no-claude]
-                            Jev picks skills (and how far) toward a goal on the arm, at most N steps (default 24);
-                            --to names the spot to set the object on, found by sight (e.g. "blue square")
-  valet skill <name> --what "<object>" [--to "<spot>"] [--amount N]
-                            run one skill on the arm (find_object, approach, descend, close, lift, ...)
-  valet agent "<command>" [--model <p/m>]
+  valet agent "<command>" [--model <p/m>] [--ui]
                             a vision-language model drives the arm directly: it sees the wrist picture after every
-                            action and acts through general tools (move, tilt, roll, grip, locate); default
+                            action and acts through a few tools (move, move_to, spoons, check, look, done); default
                             anthropic/claude-opus-5-5
-  valet app                 the app: the live cameras with keyboard control, what the decision model and the planner
+  valet app                 the app: the live cameras with keyboard control, what the planner and the decision model
                             are doing over the picture, and a task typed or spoken (Whistle; \`cd voice && uv sync\`)
   valet ui                  the debug UI: every run in runs/valet.sqlite, the live arm, and buttons for torque, the
                             jaws, small moves, stopping a run and recording moves made by hand
 
-  --decider <kind>          jev | gemini | h2o | chat (default from [decider], jev)
+  valet export <run>        a run as files to read or hand on: runs/exports/run-<n>/trace.html (one page with every
+                            turn, tool output and picture), trace.md with frames/, and trace.json (--out <dir>)
+
+  --decider <kind>          who answers the agent's checks: jev | gemini | h2o | chat (default from [decider], h2o)
   --chat <p/m>              with --decider chat: the chat model, e.g. anthropic/claude-haiku-5-5, local/<ollama model>
-  --overseer <p/m>          the model that checks the key states: anthropic/..., google/..., local/<ollama model>
-                            (default from [overseer])
   --armd <url>              armd's URL (default from [armd], http://127.0.0.1:8750)
   --config <file>           valet.toml (default: ./valet.toml if present)
   --runs <dir>              where runs are kept (default runs)
   --port <n>                the app's and debug UI's port (default 8760)
-  --ui                      with do: serve the debug UI while the run goes
+  --ui                      with agent: serve the app and the debug UI while the run goes
 
 Keys (TYPESAFE_API_KEY for jev, GEMINI_API_KEY for gemini and google/..., ANTHROPIC_API_KEY) come from .env here, else from the main checkout's .env.
 `;
@@ -49,23 +42,18 @@ async function main(): Promise<number> {
 		options: {
 			decider: { type: "string" },
 			chat: { type: "string" },
-			overseer: { type: "string" },
 			armd: { type: "string" },
 			config: { type: "string" },
 			runs: { type: "string" },
 			port: { type: "string" },
-			what: { type: "string" },
-			to: { type: "string" },
-			steps: { type: "string" },
-			amount: { type: "string" },
 			ui: { type: "boolean" },
-			"no-claude": { type: "boolean" },
+			out: { type: "string" },
 			model: { type: "string" },
 			help: { type: "boolean", short: "h" },
 		},
 	});
 	const [cmd, arg] = positionals;
-	if (values.help || !cmd || !["do", "skill", "ui", "app", "agent"].includes(cmd)) {
+	if (values.help || !cmd || !["agent", "app", "ui", "export"].includes(cmd)) {
 		process.stdout.write(HELP);
 		return cmd && !values.help ? 2 : 0;
 	}
@@ -80,51 +68,26 @@ async function main(): Promise<number> {
 	if (values.chat) config.decider.chat = values.chat;
 	if (values.armd) config.armdUrl = values.armd;
 
+	if (cmd === "export") {
+		if (!arg || !Number.isInteger(Number(arg))) throw new Error("valet export <run number> [--out <dir>]");
+		const store = await openStore(config.runsDir, { readOnly: true });
+		try {
+			const { writeExport } = await import("./export.ts");
+			console.log(await writeExport(store, Number(arg), values.out ?? join(config.runsDir, "exports", `run-${arg}`)));
+		} finally {
+			await store.close();
+		}
+		return 0;
+	}
 	if (cmd === "ui" || cmd === "app") {
 		const store = await openStore(config.runsDir, { readOnly: true });
 		await serveUI({ store, config, chat: chatModels(config), port: config.uiPort });
 		const base = `http://127.0.0.1:${config.uiPort}`;
-		console.log(cmd === "app" ? `app on ${base}/app (debug UI on ${base})` : `debug UI on ${base} (runs read-only; the console's buttons drive armd); the app is ${base}/app`);
+		console.log(cmd === "app" ? `app on ${base} (debug UI on ${base}/dev)` : `debug UI on ${base}/dev (runs read-only; the console's buttons drive armd); the app is ${base}`);
 		return new Promise(() => {});
 	}
 
-	const arm = armClient(config.armdUrl);
-	const chat = chatModels(config);
-	if (cmd === "agent") return agentCommand(arg, values.model ?? "anthropic/claude-opus-5-5", config, arm, chat, Boolean(values.ui));
-	if (cmd === "do") return doGoal(arg, values.what, values.to, values.steps, config, arm, chat, Boolean(values.ui), values["no-claude"] ? null : (values.overseer ?? config.overseer));
-	return oneSkill(arg, values.what, values.to, values.amount, config, arm, chat);
-}
-
-async function doGoal(text: string | undefined, what: string | undefined, to: string | undefined, stepsArg: string | undefined, config: Config, arm: ArmClient, chat: ChatModels, withUI: boolean, overseerSpec: string | null): Promise<number> {
-	if (!text || !what) throw new Error('valet do "<goal>" --what "<object>" [--steps N]');
-	const steps = stepsArg === undefined ? undefined : Number(stepsArg);
-	if (steps !== undefined && !(Number.isInteger(steps) && steps > 0)) throw new Error("--steps is a whole number above 0");
-	if (overseerSpec) chat.resolve(overseerSpec);
-	const claude = overseerSpec ? splitModel(overseerSpec) : null;
-	const decider = await makeDecider(config.decider.kind, { config, chat });
-	const registry = createRegistry();
-	const store = await openStore(config.runsDir, { models: chat.models, registry });
-	registry.install(overseerExtension({ store }));
-	try {
-		await stopUnfinishedRuns(store);
-		const id = await startRun(store, { pid: process.pid, kind: "do", goal: `${text} (${what}${to ? ` onto ${to}` : ""})`, planner: claude ? `${claude.provider}/${claude.modelId}` : "none", decider: decider.id });
-		if (withUI) {
-			// A standing `valet ui` already shows this run: it reads the same store.
-			const served = await serveUI({ store, config, chat, port: config.uiPort }).catch((e: NodeJS.ErrnoException) => (e.code === "EADDRINUSE" ? null : Promise.reject(e)));
-			console.log(served ? `debug UI on http://127.0.0.1:${config.uiPort}` : `debug UI already serving on http://127.0.0.1:${config.uiPort}`);
-		}
-		console.log(`run #${id}: ${text}\nobject ${what}${to ? `, onto ${to}` : ""}, decider ${decider.id}, armd ${arm.url}`);
-		void follow(store, id);
-		const recorder = new Recorder(store.framesDir, conversationSink(store, id));
-		const overseer = claude ? await startOverseer(store, id, claude, recorder) : undefined;
-		const helpers = { prompts: () => readPrompts(config.runsDir, decider.id), thresholds: thresholdsFor(config.runsDir, decider.id), ...(overseer ? { overseer } : {}) };
-		const report = await runGoal({ text, what, ...(to ? { to } : {}), ...(steps ? { steps } : {}) }, { arm, model: recorded(decider, recorder), recorder, view: config.viewpoints.wrist }, stopOnCtrlC(), SKILLS, {}, helpers);
-		await updateRun(store, id, (r) => Object.assign(r, { status: RUN_STATUS[report.exit], endedAt: Date.now(), summary: `${report.exit}: ${report.reason}` }));
-		console.log(`run #${id}: ${report.exit}: ${report.reason}`);
-		return report.exit === "done" ? 0 : 1;
-	} finally {
-		await store.close();
-	}
+	return agentCommand(arg, values.model ?? "anthropic/claude-opus-5-5", config, armClient(config.armdUrl), chatModels(config), Boolean(values.ui));
 }
 
 async function agentCommand(command: string | undefined, modelSpec: string, config: Config, arm: ArmClient, chat: ChatModels, withUI: boolean): Promise<number> {
@@ -138,13 +101,13 @@ async function agentCommand(command: string | undefined, modelSpec: string, conf
 		const id = await startRun(store, { pid: process.pid, kind: "do", goal: command, planner: modelSpec, decider: `agent:${modelSpec}` });
 		if (withUI) {
 			const served = await serveUI({ store, config, chat, port: config.uiPort }).catch((e: NodeJS.ErrnoException) => (e.code === "EADDRINUSE" ? null : Promise.reject(e)));
-			console.log(served ? `debug UI on http://127.0.0.1:${config.uiPort}` : `debug UI already serving on http://127.0.0.1:${config.uiPort}`);
+			console.log(served ? `debug UI on http://127.0.0.1:${config.uiPort}/dev` : `debug UI already serving on http://127.0.0.1:${config.uiPort}/dev`);
 		}
 		console.log(`run #${id}: ${command}
 agent ${modelSpec}, armd ${arm.url}`);
 		const recorder = new Recorder(store.framesDir, conversationSink(store, id));
 		const deps: ProgramDeps = { arm, model: recorded(decider, recorder), recorder, view: config.viewpoints.wrist };
-		const report = await runAgent({ command, model: modelSpec, chat, deps, recorder, signal: stopOnCtrlC(), say: (l) => console.log(l) }).catch((e: Error) => ({ done: false, success: false, summary: `failed: ${e.message}`, turns: 0 }));
+		const report = await runAgent({ command, model: modelSpec, chat, deps, recorder, bench: join(config.runsDir, "bench.jsonl"), signal: stopOnCtrlC(), say: (l) => console.log(l) }).catch((e: Error) => ({ done: false, success: false, summary: `failed: ${e.message}`, turns: 0 }));
 		await updateRun(store, id, (r) => Object.assign(r, { status: report.success ? "done" : report.summary.startsWith("stopped") ? "stopped" : "failed", endedAt: Date.now(), summary: report.summary }));
 		console.log(`run #${id}: ${report.success ? "done" : "not done"} after ${report.turns} turns: ${report.summary}`);
 		return report.success ? 0 : 1;
@@ -153,36 +116,7 @@ agent ${modelSpec}, armd ${arm.url}`);
 	}
 }
 
-const RUN_STATUS: Record<Exit, RunStatus> = { done: "done", stuck: "stopped", unsure: "stopped", budget: "stopped", interrupted: "stopped", failed: "failed" };
-
-async function oneSkill(name: string | undefined, what: string | undefined, to: string | undefined, amountArg: string | undefined, config: Config, arm: ArmClient, chat: ChatModels): Promise<number> {
-	if (!name || !what) throw new Error('valet skill <name> --what "<object>" [--amount N]');
-	const skill = skillNamed(name);
-	const amount = amountArg === undefined ? undefined : Number(amountArg);
-	if (amount !== undefined && (!skill.amount || !Number.isFinite(amount))) throw new Error(skill.amount ? "--amount is a number" : `${name} takes no amount`);
-	const decider = await makeDecider(config.decider.kind, { config, chat });
-	const store = await openStore(config.runsDir, { models: chat.models });
-	try {
-		await stopUnfinishedRuns(store);
-		await arm.hold();
-		const label = `${name}${skill.amount && amount !== undefined ? ` ${amount} ${skill.amount.unit}` : ""}: ${what}`;
-		const id = await startRun(store, { pid: process.pid, kind: "skill", goal: label, planner: "none", decider: decider.id });
-		const recorder = new Recorder(store.framesDir, conversationSink(store, id));
-		const deps: ProgramDeps = { arm, model: recorded(decider, recorder), recorder, view: config.viewpoints.wrist };
-		const scratch: Scratch = {};
-		const args = { what, ...(to ? { to } : {}), ...(amount !== undefined ? { amount } : {}) };
-		const run = await runSkill(skill, args, scratch, deps, stopOnCtrlC(), "skill");
-		const step: StepData = { task: "skill", step: 1, goal: label, what, skill: name, amount: amount ?? null, unit: (amount !== undefined && skill.amount?.unit) || null, p: null, ok: run.result.ok, why: run.result.why, result: recorder.redact(run.result), log: run.log, held: recorder.redact(scratch.held ?? null), ms: run.ms };
-		await recorder.step(step);
-		await updateRun(store, id, (r) => Object.assign(r, { status: run.result.ok ? "done" : "failed", endedAt: Date.now(), summary: run.result.why }));
-		console.log(JSON.stringify({ run: id, ...run }, null, 2));
-		return run.result.ok ? 0 : 1;
-	} finally {
-		await store.close();
-	}
-}
-
-/** The first Ctrl-C stops the goal or skill at its next arm call and holds the arm; a second one quits at once. */
+/** The first Ctrl-C stops the run at its next arm call and holds the arm; a second one quits at once. */
 function stopOnCtrlC(): AbortSignal {
 	const stop = new AbortController();
 	process.on("SIGINT", () => {
@@ -209,41 +143,6 @@ async function stopUnfinishedRuns(store: Store): Promise<void> {
 			if (r.status === "running") Object.assign(r, { status: "stopped", summary: "left unfinished by an earlier process; stopped when a new run started", endedAt: Date.now() });
 		}).catch(() => undefined);
 	}
-}
-
-async function follow(store: Store, id: ConversationId): Promise<void> {
-	const conv = await store.harness.conversation(id, ctx);
-	if (!conv) return;
-	const watch = await conv.watch(ctx);
-	const seen = new Set<string>();
-	const show = (entries: readonly { id: unknown; kind: string; data?: unknown; model?: readonly unknown[] }[]) => {
-		for (const e of entries) {
-			const key = String(e.id);
-			if (seen.has(key)) continue;
-			seen.add(key);
-			if (e.kind === TickEntry.kind) {
-				const t = e.data as TickData;
-				const r = t.reading as { action?: string; p?: number } | null;
-				const delta = t.motion && (t.motion as { kind?: string }).kind === "delta" ? ` ${JSON.stringify(t.motion).replace(/"kind":"delta",?/, "")}` : "";
-				const what = r?.action ?? Object.keys((t.questions as object | null) ?? {}).join(", ");
-				const line = t.error ? `error: ${t.error}` : `${what}${delta || (t.step ? ` ${t.step}` : "")}${r?.p == null ? "" : ` (p ${r.p.toFixed(2)})`}`;
-				console.log(`  ${t.role} ${t.task}#${t.tick ?? "-"} ${line}  [${t.ms.model} ms]`);
-			} else if (e.kind === StepEntry.kind) {
-				const s = e.data as StepData;
-				console.log(`  -> ${s.skill}${s.amount == null ? "" : ` ${s.amount} ${s.unit}`}: ${s.ok ? "ok" : "not ok"}: ${s.why}  [${(s.ms / 1000).toFixed(1)} s]`);
-			} else if (e.kind === "pi.assistant") {
-				const msg = e.model?.[0] as { content?: { type: string; name?: string; text?: string }[] } | undefined;
-				for (const c of msg?.content ?? []) {
-					if (c.type === "toolCall") console.log(`claude: ${c.name}`);
-					else if (c.type === "text" && c.text?.trim()) console.log(`claude: ${c.text.trim().slice(0, 400)}`);
-				}
-			}
-		}
-	};
-	show(watch.value.entries as never);
-	watch.start(async (call) => {
-		if (call.kind === "value") show(call.value.entries as never);
-	});
 }
 
 main().then(

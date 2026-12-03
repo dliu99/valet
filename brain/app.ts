@@ -7,14 +7,13 @@ import type { ConversationId, EntryRecord } from "@earendil-works/pi-durable";
 import { armClient, CAMS, type ArmClient, type ArmState, type Cam } from "./arm.ts";
 import type { Config } from "./config.ts";
 import type { Answer, Question } from "./decision.ts";
-import { CHOICE_ID } from "./director.ts";
-import { ctx, RunDoc, RunIndex, type RunState, type SamData, type StepData, type Store, type TickData, type TurnData } from "./record.ts";
+import { ctx, RunDoc, RunIndex, type RunState, type StepData, type Store, type TickData, type TurnData } from "./record.ts";
 
 /**
  * The app (ui/app.html): the person's page for the arm. The live cameras fill it; over them, who is acting in the
- * running run, the decision model's latest answers, the planner's words and SAM 3's boxes; keys drive the arm; a task
- * typed or spoken (Whistle, voice/) starts a run as `valet agent` or `valet do` in a child process.
- * Served by brain/ui.ts beside the debug UI, which keeps every record; this page shows only what is happening now.
+ * running run, the decision model's latest answers and the planner's words; keys drive the arm; a task typed or spoken
+ * (Whistle, voice/) starts a run as `valet agent` in a child process.
+ * Served by brain/ui.ts at / (the debug UI, which keeps every record, is at /dev); this page shows only what is happening now.
  */
 
 const PAGE = new URL("../ui/app.html", import.meta.url);
@@ -60,13 +59,13 @@ export function appRoutes(o: AppOptions): AppRoute {
 			run,
 			task: tasks.view(),
 			voice: voice.status(),
-			...(run ? happening(run, entries, o.config.decider.kind) : { actor: null, decision: null, llm: null, sam: null, feed: [] }),
+			...(run ? happening(run, entries, o.config.decider.kind) : { actor: null, decision: null, llm: null, feed: [] }),
 		};
 	};
 
 	return async (req, res, url, send, body) => {
 		const path = url.pathname;
-		if (req.method === "GET" && path === "/app") {
+		if (req.method === "GET" && path === "/") {
 			send(200, readFileSync(PAGE), "text/html; charset=utf-8");
 			return true;
 		}
@@ -82,9 +81,11 @@ export function appRoutes(o: AppOptions): AppRoute {
 			return true;
 		}
 		if (req.method === "POST" && path === "/api/task") {
-			const t = JSON.parse(await body()) as TaskAsk;
+			const t = JSON.parse(await body()) as { text?: string };
 			const running = await liveRun(o.store);
+			const armd = await feed.state();
 			if (running) send(409, { error: `run #${running.id} is driving the arm: stop it first` });
+			else if (armd.error) send(409, { error: `no arm: ${armd.error}` });
 			else send(...tasks.start(t));
 			return true;
 		}
@@ -194,6 +195,8 @@ function cameraFeed(arm: ArmClient) {
 		while (watchers.size) {
 			const t0 = Date.now();
 			try {
+				const real = await read();
+				if (real.error) throw new Error(real.error);
 				const look = await arm.frames(CAMS, FRAME_SIDE);
 				const frames: Shot["frames"] = {};
 				for (const [cam, f] of Object.entries(look.frames)) frames[cam as Cam] = Buffer.from(f.data_b64, "base64");
@@ -207,6 +210,18 @@ function cameraFeed(arm: ArmClient) {
 		polling = false;
 	};
 	let state: { at: number; value: Promise<{ state: ArmState | null; error: string | null }> } | undefined;
+	/** The arm's state, only from an armd on the servo bus: a fake arm is no arm to this page. */
+	function read() {
+		if (!state || Date.now() - state.at > STATE_MS)
+			state = {
+				at: Date.now(),
+				value: arm.state().then(
+					(s) => (s.kind === "so101" ? { state: s, error: null } : { state: null, error: `armd is running a ${s.kind} arm, not the SO-101's servos: restart it without --${s.kind}` }),
+					(e: Error) => ({ state: null, error: e.message }),
+				),
+			};
+		return state.value;
+	}
 	return {
 		watch(fn: (s: Shot) => void): () => void {
 			watchers.add(fn);
@@ -215,17 +230,7 @@ function cameraFeed(arm: ArmClient) {
 		},
 		/** Each camera: null when it gives frames, else why not; unknown until a page has watched. */
 		cams: (): Partial<Record<Cam, string | null>> => (shot.at ? Object.fromEntries(CAMS.map((c) => [c, shot.frames[c] ? null : (shot.missing[c] ?? "no frame")])) : {}),
-		state() {
-			if (!state || Date.now() - state.at > STATE_MS)
-				state = {
-					at: Date.now(),
-					value: arm.state().then(
-						(s) => ({ state: s, error: null }),
-						(e: Error) => ({ state: null, error: e.message }),
-					),
-				};
-			return state.value;
-		},
+		state: read,
 	};
 }
 
@@ -253,7 +258,7 @@ function stream(req: IncomingMessage, res: ServerResponse, feed: ReturnType<type
 
 // ---- What is happening in the run ----
 
-type Kind = "llm" | "decider" | "skill" | "sam" | "arm" | "idle";
+type Kind = "llm" | "decider" | "arm" | "idle";
 
 interface FeedItem {
 	key: string;
@@ -272,14 +277,10 @@ const str = (v: unknown) => (typeof v === "string" ? v : v == null ? "" : JSON.s
 function callText(c: { name: string; arguments: unknown }): string {
 	const a = (c.arguments ?? {}) as Record<string, unknown>;
 	switch (c.name) {
-		case "skill":
-			return `${str(a.name)}${a.amount != null ? ` ${str(a.amount)}` : ""} · ${str(a.object)}${a.target ? ` → ${str(a.target)}` : ""}`;
 		case "check":
 			return `check “${str(a.question)}”`;
-		case "locate":
-			return `locate ${str(a.what)}`;
-		case "grip":
-			return `grip ${str(a.action)}`;
+		case "spoons":
+			return `spoons ${str(a.pct)}%`;
 		case "done":
 			return `done: ${str(a.summary)}`;
 		case "move":
@@ -295,27 +296,25 @@ function callText(c: { name: string; arguments: unknown }): string {
 /** The actor a planner tool call puts to work. */
 function callActor(c: { name: string; arguments: unknown }, decider: string): { kind: Kind; who: string; text: string } {
 	const a = (c.arguments ?? {}) as Record<string, unknown>;
-	if (c.name === "skill") return { kind: "skill", who: str(a.name), text: `running ${callText(c)}` };
 	if (c.name === "check") return { kind: "decider", who: decider, text: `asking: ${str(a.question)}` };
-	if (c.name === "locate") return { kind: "sam", who: "SAM 3", text: `outlining “${str(a.what)}”` };
 	if (c.name === "done") return { kind: "idle", who: "done", text: callText(c) };
 	return { kind: "arm", who: "arm", text: callText(c) };
 }
 
 const shortModel = (spec: string) => spec.replace(/^agent:/, "").replace(/^[\w-]+\//, "");
 
-/** The run's newest records read for the page: who acts now, the latest decision, the planner's words, SAM's boxes, a feed. */
+/**
+ * The run's newest records read for the page: who acts now, the latest decision, the planner's words, a feed. Only what
+ * `valet agent` records is read; kinds older runs recorded are passed over.
+ */
 function happening(run: RunInfo, entries: EntryRecord[], configured: string) {
-	const agent = run.decider.startsWith("agent:");
-	const planner = shortModel(agent ? run.decider : run.planner);
-	// The decision model an agent's checks go to is not on the run: the configured one until its ticks name it.
-	let decider = agent ? configured : run.decider;
+	const planner = shortModel(run.planner);
+	// The decision model the agent's checks go to is not on the run: the configured one until its ticks name it.
+	let decider = configured;
 	let decision: ReturnType<typeof decisionOf> | null = null;
 	let llm: { key: string; who: string; text: string; calls: string[] } | null = null;
-	let sam: (SamData & { key: string }) | null = null;
 	let actor: { key: string; kind: Kind; who: string; text: string } | null = null;
 	const feed: FeedItem[] = [];
-	let stepN = 0;
 
 	for (const e of entries) {
 		const key = String(e.id);
@@ -325,19 +324,8 @@ function happening(run: RunInfo, entries: EntryRecord[], configured: string) {
 			decider = t.decider;
 			decision = decisionOf(key, t);
 			const top = decision.questions[0];
-			const said = t.error
-				? `failed: ${t.error}`
-				: t.role === "step"
-					? `chose ${str((t.reading as { action?: string } | null)?.action)}${top?.p != null ? ` (p ${r2(top.p)})` : ""}${t.step ? ` · ${t.step}` : ""}`
-					: top?.kind === "bool"
-						? `${cut(top.text, 90)} → yes ${r2(top.p ?? 0)}`
-						: `${cut(top?.text ?? "", 70)} → ${top?.chosen ?? "?"}`;
+			const said = t.error ? `failed: ${t.error}` : top?.kind === "bool" ? `${cut(top.text, 90)} → yes ${r2(top.p ?? 0)}` : `${cut(top?.text ?? "", 70)} → ${top?.chosen ?? "?"}`;
 			feed.push({ key, kind: "decider", who: t.decider, text: said, ...(t.error ? { ok: false } : {}) });
-			if (t.role === "step") {
-				stepN = t.tick ?? stepN;
-				const chosen = str((t.reading as { action?: string } | null)?.action);
-				actor = t.error ? { key, kind: "decider", who: t.decider, text: `the decision failed: ${t.error}` } : { key, kind: "skill", who: chosen, text: `running ${t.step ?? chosen}` };
-			}
 		} else if (e.kind === "valet.turn") {
 			const t = d as TurnData;
 			llm = { key, who: shortModel(t.model), text: t.thought, calls: t.calls.map(callText) };
@@ -346,40 +334,18 @@ function happening(run: RunInfo, entries: EntryRecord[], configured: string) {
 			actor = first ? { key, ...callActor(first, decider) } : { key, kind: "llm", who: planner, text: "thinking" };
 		} else if (e.kind === "valet.step") {
 			const s = d as StepData;
-			if (s.skill.startsWith("agent:")) {
-				const line = s.why.split(" | ")[0] ?? s.why;
-				if (s.skill !== "agent:look") feed.push({ key, kind: s.skill === "agent:skill" ? "skill" : s.skill === "agent:check" ? "decider" : s.skill === "agent:locate" ? "sam" : "arm", who: s.skill.slice(6), text: line, ok: s.ok });
-				actor = { key, kind: "llm", who: planner, text: "looking at the picture and deciding the next step" };
-			} else if (s.skill.startsWith("claude:")) {
-				feed.push({ key, kind: "llm", who: planner, text: `${s.skill.slice(7)}: ${s.why}`, ok: s.ok });
-				actor = { key, kind: "decider", who: decider, text: `choosing step ${s.step + 1}` };
-			} else {
-				feed.push({ key, kind: "skill", who: s.skill, text: `${s.skill}${s.amount != null ? ` ${s.amount} ${s.unit ?? ""}` : ""}: ${s.why}`, ok: s.ok });
-				stepN = s.step;
-				actor = run.kind === "do" ? { key, kind: "decider", who: decider, text: `choosing step ${s.step + 1}` } : null;
-			}
-		} else if (e.kind === "valet.sam") {
-			const s = d as SamData;
-			sam = { key, ...s };
-			feed.push({ key, kind: "sam", who: "SAM 3", text: s.found.length ? `outlined ${s.found.map((f) => `${f.n != null ? `${f.n} ` : ""}${f.prompt} ${r2(f.score)}`).join(", ")}` : `found nothing for ${s.prompts.join(", ")}`, ok: s.found.length > 0 });
+			if (!s.skill.startsWith("agent:")) continue;
+			const line = s.why.split(" | ")[0] ?? s.why;
+			if (s.skill !== "agent:look") feed.push({ key, kind: s.skill === "agent:check" ? "decider" : "arm", who: s.skill.slice(6), text: line, ok: s.ok });
+			actor = { key, kind: "llm", who: planner, text: "looking at the picture and deciding the next step" };
 		} else if (e.kind === "valet.motion") {
 			const m = d as { error?: string | null; task?: string };
 			if (m.error) feed.push({ key, kind: "arm", who: "armd", text: m.error, ok: false });
-		} else if (e.kind === "pi.user" && !agent) {
-			actor = { key, kind: "llm", who: planner, text: `checking step ${stepN} from the pictures` };
-		} else if (e.kind === "pi.assistant") {
-			const msg = e.model?.[0] as { content?: { type: string; name?: string; text?: string; arguments?: unknown }[] } | undefined;
-			const text = (msg?.content ?? []).filter((c) => c.type === "text").map((c) => c.text ?? "").join(" ").trim();
-			const calls = (msg?.content ?? []).filter((c) => c.type === "toolCall").map((c) => c.name ?? "");
-			if (text || calls.length) {
-				llm = { key, who: planner, text, calls };
-				feed.push({ key, kind: "llm", who: planner, text: text || "(no words)", sub: calls.join(" · ") });
-			}
 		}
 	}
 	if (!run.live) actor = { key: `end${run.id}`, kind: "idle", who: run.status, text: run.summary ?? run.status };
-	else if (!actor) actor = agent ? { key: `start${run.id}`, kind: "llm", who: planner, text: "reading the picture and planning" } : { key: `start${run.id}`, kind: "arm", who: "armd", text: "holding the arm and taking the first look" };
-	return { actor, decision, llm, sam, feed: feed.slice(-FEED).map((f) => ({ ...f, text: cut(f.text, 400) })) };
+	else if (!actor) actor = { key: `start${run.id}`, kind: "llm", who: planner, text: "reading the picture and planning" };
+	return { actor, decision, llm, feed: feed.slice(-FEED).map((f) => ({ ...f, text: cut(f.text, 400) })) };
 }
 
 interface QuestionView {
@@ -397,60 +363,43 @@ interface QuestionView {
 function decisionOf(key: string, t: TickData) {
 	const questions = (t.questions ?? {}) as unknown as Record<string, Question>;
 	const answers = (t.answers ?? {}) as unknown as Record<string, Answer>;
-	const chosen = (t.reading as { action?: string } | null)?.action;
-	// A step asks the skill choice and every offered skill's amount; the chosen one's amount is in t.step.
-	const ids = t.role === "step" && questions[CHOICE_ID] ? [CHOICE_ID] : Object.keys(questions);
-	const views: QuestionView[] = ids.map((id) => {
+	const views: QuestionView[] = Object.keys(questions).map((id) => {
 		const q = questions[id]!;
 		const a = answers[id];
-		const text = t.role === "step" && id === CHOICE_ID ? "Which skill next?" : q.instructions;
+		const text = q.instructions;
 		if (a?.type === "choice") {
 			const options = Object.entries(a.probabilities)
 				.sort((x, y) => y[1] - x[1])
 				.slice(0, 5)
 				.map(([name, p]) => ({ name, p: r2(p) }));
-			const pick = chosen && a.probabilities[chosen] !== undefined ? chosen : a.choice;
-			return { id, kind: "choice", text, options, chosen: pick, p: r2(a.probabilities[pick] ?? a.confidence) };
+			return { id, kind: "choice", text, options, chosen: a.choice, p: r2(a.probabilities[a.choice] ?? a.confidence) };
 		}
 		if (a?.type === "bool") return { id, kind: "bool", text, p: r2(a.probability) };
 		if (a?.type === "score") return { id, kind: "score", text, p: r2(a.score) };
 		return { id, kind: q.type, text };
 	});
-	return { key, t: t.t, role: t.role, decider: t.decider, ms: t.ms.model, error: t.error, step: t.step, frame: t.frames[0]?.sha256 ?? null, questions: views };
+	return { key, t: t.t, decider: t.decider, ms: t.ms.model, error: t.error, frame: t.frames[0]?.sha256 ?? null, questions: views };
 }
 
 // ---- Starting a task ----
 
-interface TaskAsk {
-	text?: string;
-	/** agent: a vision-language model plans and calls skills (`valet agent`); do: Jev picks every step (`valet do`). */
-	mode?: "agent" | "do";
-	/** With do: the object, and where to set it. */
-	what?: string;
-	to?: string;
-}
-
-/** The task this page started last, as a child `valet agent` or `valet do`, and what it printed. */
+/** The task this page started last, as a child `valet agent`, and what it printed. */
 function taskRunner(config: Config) {
-	let task: { text: string; mode: string; startedAt: number; child: ChildProcess; out: string[]; exit: { code: number | null; signal: string | null } | null } | null = null;
+	let task: { text: string; startedAt: number; child: ChildProcess; out: string[]; exit: { code: number | null; signal: string | null } | null } | null = null;
 	return {
 		view() {
 			if (!task) return null;
 			// `valet` exits 1 also when a run ends undone; only a "valet: " line says it could not run.
 			const error = task.exit ? ([...task.out].reverse().find((l) => l.startsWith("valet: ")) ?? null) : null;
-			return { text: task.text, mode: task.mode, startedAt: task.startedAt, running: !task.exit, exit: task.exit, error, out: task.out.slice(-6) };
+			return { text: task.text, startedAt: task.startedAt, running: !task.exit, exit: task.exit, error, out: task.out.slice(-6) };
 		},
-		start(t: TaskAsk): [number, unknown] {
+		start(t: { text?: string }): [number, unknown] {
 			const text = (t.text ?? "").trim();
 			if (!text || text.length > 500) return [400, { error: "text: the task, 1 to 500 characters" }];
 			if (task && !task.exit) return [409, { error: "the last task is still starting" }];
-			const mode = t.mode === "do" ? "do" : "agent";
-			const what = (t.what ?? "").trim();
-			if (mode === "do" && !what) return [400, { error: "Jev needs the object to pick up" }];
-			const args = mode === "agent" ? ["agent", text] : ["do", text, "--what", what, ...(t.to?.trim() ? ["--to", t.to.trim()] : [])];
-			args.push(...(config.file ? ["--config", config.file] : []), "--runs", config.runsDir, "--armd", config.armdUrl, "--decider", config.decider.kind, ...(config.decider.kind === "chat" ? ["--chat", config.decider.chat] : []));
+			const args = ["agent", text, ...(config.file ? ["--config", config.file] : []), "--runs", config.runsDir, "--armd", config.armdUrl, "--decider", config.decider.kind, ...(config.decider.kind === "chat" ? ["--chat", config.decider.chat] : [])];
 			const child = spawn(process.execPath, [CLI, ...args], { cwd: process.cwd(), env: process.env, stdio: ["ignore", "pipe", "pipe"] });
-			const mine = { text, mode, startedAt: Date.now(), child, out: [] as string[], exit: null as { code: number | null; signal: string | null } | null };
+			const mine = { text, startedAt: Date.now(), child, out: [] as string[], exit: null as { code: number | null; signal: string | null } | null };
 			for (const s of [child.stdout, child.stderr]) createInterface({ input: s }).on("line", (l) => void (mine.out.push(l), mine.out.length > 200 && mine.out.shift()));
 			child.on("exit", (code, signal) => void (mine.exit = { code, signal }));
 			child.on("error", (e) => void (mine.out.push(`valet: ${e.message}`), (mine.exit ??= { code: 1, signal: null })));

@@ -7,7 +7,7 @@ export type JsonObject = { [key: string]: Json };
 
 export type ImageName = Cam;
 
-/** Decision models answer yes/no, choice and score questions only; locating an object is SAM 3's job (armd /segment). */
+/** Decision models answer yes/no, choice and score questions only; where things are is the planner's to judge from the picture. */
 export type Question = ClassifierQuestion;
 export type Answer = ClassifierAnswer;
 export type Answers = Record<string, Answer>;
@@ -30,8 +30,8 @@ export interface Exchange {
 }
 
 export interface DecideCtx {
-	/** step: a skill choice toward a goal (brain/director.ts); ask: a look inside a skill; replay: a re-ask or an eval. */
-	role: "step" | "ask" | "replay";
+	/** ask: a question about the wrist picture during a run; replay: a re-ask from the debug UI. */
+	role: "ask" | "replay";
 	task?: string;
 	tick?: number;
 	exchange?: (e: Exchange) => void;
@@ -39,16 +39,11 @@ export interface DecideCtx {
 
 export interface Caps {
 	maxSide: number;
-	/** For a decider that reads each question in its own pass (h2o): ask the skill choice alone, then only the chosen
-	 * skill's amount, instead of every offered skill's amount with the choice. */
-	askAmountAfterChoice?: boolean;
 }
 
 export interface DecisionModel {
 	id: string;
 	caps: Caps;
-	/** The exact request it would send for `req`, when that is fixed by `req` alone; the eval caches answers by it. */
-	wire?(req: DecisionRequest): unknown;
 	decide(req: DecisionRequest, ctx: DecideCtx): Promise<Answers>;
 }
 
@@ -85,8 +80,8 @@ export async function makeDecider(kind: DeciderKind, deps: DeciderDeps): Promise
 			apiKey: jev ? requireKey("TYPESAFE_API_KEY", "--decider jev") : undefined,
 			// h2o runs on this Mac: seconds per question, longer while its weights load.
 			timeoutMs: jev ? 20_000 : 120_000,
-			// h2o re-reads the whole prompt for every question: a smaller frame and fewer questions are what make it fast
-			...(jev ? {} : { attentionMode: config.decider.attentionMode || undefined, maxSide: 320, askAmountAfterChoice: true }),
+			// h2o re-reads the whole prompt for every question: a smaller frame is what makes it fast
+			...(jev ? {} : { attentionMode: config.decider.attentionMode || undefined, maxSide: 320 }),
 		});
 	}
 	if (kind === "gemini") {

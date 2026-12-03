@@ -9,7 +9,7 @@
 :root {
   --bg: #07090c; --panel: rgba(13, 16, 22, .7); --panel-solid: #12161d; --line: rgba(255, 255, 255, .09); --line-2: rgba(255, 255, 255, .16);
   --text: #e9edf2; --dim: #8e98a6; --faint: #5b6471;
-  --llm: #b49cff; --decider: #ffb547; --skill: #3fd6b5; --sam: #5cc8ff; --arm: #c3ccd8; --idle: #7d8794;
+  --llm: #b49cff; --decider: #ffb547; --accent: #3fd6b5; --arm: #c3ccd8; --idle: #7d8794;
   --ok: #4ade80; --bad: #ff6b6b; --danger: #ff5d5d;
   --r: 12px;
   --mono: ui-monospace, "SF Mono", Menlo, monospace;
@@ -25,26 +25,25 @@ kbd { font: 600 11px/1 var(--mono); padding: 3px 5px; border-radius: 5px; border
 /* ---- top bar ---- */
 header { display: flex; align-items: center; gap: 8px; padding: 10px 16px 8px; min-width: 0; }
 .brand { font-weight: 700; letter-spacing: .02em; margin-right: 6px; display: flex; align-items: center; gap: 8px; }
-.brand::before { content: ""; width: 10px; height: 10px; border-radius: 50%; background: var(--skill); box-shadow: 0 0 12px var(--skill); }
+.brand::before { content: ""; width: 10px; height: 10px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 12px var(--accent); }
 .spacer { flex: 1; }
 .chip { display: inline-flex; align-items: center; gap: 7px; height: 30px; padding: 0 11px; border-radius: 999px; border: 1px solid var(--line); background: rgba(255,255,255,.03); color: var(--dim); font-size: 12.5px; white-space: nowrap; }
 button.chip:hover { border-color: var(--line-2); color: var(--text); }
 .chip .led { width: 7px; height: 7px; border-radius: 50%; background: var(--faint); }
 .chip.good .led { background: var(--ok); box-shadow: 0 0 8px var(--ok); }
 .chip.warn .led { background: var(--decider); }
+a.chip { text-decoration: none; }
 .chip.bad { color: var(--bad); } .chip.bad .led { background: var(--bad); }
-#keysChip.on { color: var(--text); border-color: color-mix(in srgb, var(--skill) 60%, transparent); background: color-mix(in srgb, var(--skill) 14%, transparent); }
-#keysChip.on .led { background: var(--skill); box-shadow: 0 0 8px var(--skill); }
+#keysChip.on { color: var(--text); border-color: color-mix(in srgb, var(--accent) 60%, transparent); background: color-mix(in srgb, var(--accent) 14%, transparent); }
+#keysChip.on .led { background: var(--accent); box-shadow: 0 0 8px var(--accent); }
 .chip.danger { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 35%, transparent); }
 .chip.danger:hover { background: color-mix(in srgb, var(--danger) 14%, transparent); color: #fff; }
 
 /* ---- stage: the cameras and what is over them ---- */
-#stage { position: relative; margin: 0 12px; border-radius: 16px; background: #000; overflow: hidden; display: grid; place-items: center; border: 1px solid var(--line); }
+#work { display: flex; gap: 10px; min-height: 0; margin: 0 12px; }
+#stage { position: relative; flex: 1; min-width: 0; border-radius: 16px; background: #000; overflow: hidden; display: grid; place-items: center; border: 1px solid var(--line); }
 #frame { position: relative; width: 100%; height: 100%; }
 #frame > img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; display: block; }
-#boxes { position: absolute; inset: 0; pointer-events: none; }
-.box { position: absolute; border: 2px solid var(--sam); border-radius: 6px; box-shadow: 0 0 0 1px rgba(0,0,0,.35), 0 0 18px color-mix(in srgb, var(--sam) 40%, transparent); transition: opacity .6s; }
-.box span { position: absolute; left: -2px; top: -22px; font: 600 11px/1 var(--mono); padding: 4px 6px; border-radius: 5px 5px 5px 0; background: var(--sam); color: #04121c; white-space: nowrap; }
 #nofeed { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; color: var(--dim); padding: 24px; }
 #nofeed b { display: block; color: var(--text); font-size: 16px; margin-bottom: 6px; font-weight: 600; }
 
@@ -61,8 +60,10 @@ button.chip:hover { border-color: var(--line-2); color: var(--text); }
 #actor .since { margin-left: auto; color: var(--dim); font-weight: 400; font-size: 12px; }
 #actor .what { margin-top: 3px; color: var(--text); }
 #actor .goal { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--line); color: var(--dim); font-size: 12.5px; display: flex; gap: 8px; }
-#actor .goal b { color: var(--text); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.k-llm { --c: var(--llm); } .k-decider { --c: var(--decider); } .k-skill { --c: var(--skill); } .k-sam { --c: var(--sam); } .k-arm { --c: var(--arm); } .k-idle { --c: var(--idle); }
+#actor .goal { cursor: pointer; }
+#actor .goal b { color: var(--text); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0; }
+#actor .goal.open b { white-space: normal; overflow: visible; }
+.k-llm { --c: var(--llm); } .k-decider { --c: var(--decider); } .k-arm { --c: var(--arm); } .k-idle { --c: var(--idle); }
 
 /* the side camera */
 #pip { top: 14px; right: 14px; width: clamp(150px, 22%, 320px); margin: 0; overflow: hidden; padding: 0; cursor: pointer; }
@@ -84,7 +85,6 @@ button.chip:hover { border-color: var(--line-2); color: var(--text); }
 .opt .p { text-align: right; font-family: var(--mono); font-size: 11.5px; }
 .opt.chosen { color: var(--text); font-weight: 600; }
 .opt.chosen .bar i { background: var(--decider); box-shadow: 0 0 10px color-mix(in srgb, var(--decider) 60%, transparent); }
-.amount { margin-top: 8px; color: var(--decider); font-weight: 600; }
 .yes { display: grid; grid-template-columns: 1fr auto; gap: 10px; align-items: center; }
 .yes .bar { height: 8px; border-radius: 4px; background: rgba(255,255,255,.07); overflow: hidden; }
 .yes .bar i { display: block; height: 100%; background: linear-gradient(90deg, var(--bad), var(--decider) 50%, var(--ok)); transition: width .5s; }
@@ -94,8 +94,12 @@ button.chip:hover { border-color: var(--line-2); color: var(--text); }
 .derr { color: var(--bad); }
 
 /* the planner's words and what happened */
-#feed { right: 14px; bottom: 62px; width: 360px; max-height: calc(100% - 230px); min-height: 0; display: flex; flex-direction: column; padding: 0; }
-#feed h3 { margin: 0; padding: 10px 13px 6px; font: 700 10px/1 var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--dim); }
+/* What happened: a sidebar beside the picture, not over it; closed with its × or L. */
+#feed { width: 340px; flex: none; min-height: 0; display: flex; flex-direction: column; padding: 0; border-radius: 16px; box-shadow: none; }
+#feed h3 { margin: 0; padding: 11px 13px 7px; font: 700 10px/1 var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--dim); display: flex; align-items: center; }
+#feed h3 button { margin-left: auto; border: 0; background: none; color: var(--dim); font-size: 16px; line-height: 1; padding: 0 2px; }
+#feed h3 button:hover { color: var(--text); }
+#feedList { flex: 1; }
 #feedList { overflow-y: auto; padding: 0 13px 10px; display: flex; flex-direction: column; gap: 7px; scrollbar-width: thin; }
 .item { --c: var(--idle); display: grid; grid-template-columns: 12px 1fr; gap: 0 7px; font-size: 12.5px; color: var(--dim); }
 .item::before { content: ""; width: 7px; height: 7px; margin-top: 6px; border-radius: 2px; background: var(--c); grid-row: span 3; }
@@ -113,9 +117,9 @@ button.chip:hover { border-color: var(--line-2); color: var(--text); }
 .g { padding: 4px 9px; display: flex; flex-direction: column; align-items: center; min-width: 58px; }
 .g span { font: 600 9.5px/1.2 var(--mono); letter-spacing: .07em; text-transform: uppercase; color: var(--faint); }
 .g b { font: 600 13px/1.3 var(--mono); }
-.g.hot b { color: var(--skill); }
+.g.hot b { color: var(--accent); }
 .g.off b { color: var(--danger); }
-#moving { position: absolute; left: 50%; bottom: 66px; transform: translateX(-50%); font: 600 12px/1 var(--mono); color: var(--skill); background: var(--panel); padding: 6px 10px; border-radius: 999px; border: 1px solid color-mix(in srgb, var(--skill) 40%, transparent); }
+#moving { position: absolute; left: 50%; bottom: 66px; transform: translateX(-50%); font: 600 12px/1 var(--mono); color: var(--accent); background: var(--panel); padding: 6px 10px; border-radius: 999px; border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent); }
 
 #toast { left: 50%; top: 14px; transform: translateX(-50%); padding: 9px 14px; max-width: min(560px, calc(100% - 40px)); text-align: center; opacity: 0; transition: opacity .25s; pointer-events: none; z-index: 5; }
 #toast.on { opacity: 1; }
@@ -128,8 +132,8 @@ button.chip:hover { border-color: var(--line-2); color: var(--text); }
 #legend .grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px 18px; }
 #legend .row { display: flex; align-items: center; gap: 8px; color: var(--dim); }
 #legend .row .keys { display: flex; gap: 3px; min-width: 62px; }
-#legend .row.held { color: var(--skill); }
-#legend .row.held kbd { border-color: var(--skill); color: var(--skill); }
+#legend .row.held { color: var(--accent); }
+#legend .row.held kbd { border-color: var(--accent); color: var(--accent); }
 #legend p { color: var(--dim); margin: 4px 0 0; }
 
 /* ---- the task bar ---- */
@@ -138,22 +142,18 @@ form#cmd { display: flex; align-items: center; gap: 10px; padding: 12px 16px 16p
 #mic::after { content: ""; position: absolute; inset: -4px; border-radius: 50%; border: 2px solid var(--bad); opacity: 0; transform: scale(calc(1 + var(--level) * .35)); transition: transform .08s; }
 #mic.listening { background: var(--bad); border-color: var(--bad); color: #fff; }
 #mic.listening::after { opacity: .7; }
-#mic.thinking { color: var(--sam); border-color: var(--sam); }
+#mic.thinking { color: var(--llm); border-color: var(--llm); }
 #mic.thinking svg { animation: blink 1s infinite; }
 #mic:disabled { opacity: .4; cursor: not-allowed; }
 @keyframes blink { 50% { opacity: .35; } }
 #field { flex: 1; position: relative; min-width: 0; }
 #task { width: 100%; height: 48px; border-radius: 12px; border: 1px solid var(--line-2); background: var(--panel-solid); color: var(--text); font-size: 16px; padding: 0 16px; outline: none; }
-#task:focus { border-color: color-mix(in srgb, var(--skill) 70%, transparent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--skill) 18%, transparent); }
+#task:focus { border-color: color-mix(in srgb, var(--accent) 70%, transparent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent); }
 #task::placeholder { color: var(--faint); }
 #partial { position: absolute; left: 17px; right: 16px; top: 50%; transform: translateY(-50%); color: var(--dim); font-size: 16px; pointer-events: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-style: italic; }
 #partial:empty { display: none; }
-.seg { display: flex; padding: 3px; border-radius: 11px; border: 1px solid var(--line-2); background: var(--panel-solid); height: 48px; }
-.seg button { border: 0; background: transparent; padding: 0 12px; border-radius: 8px; color: var(--dim); font-weight: 600; font-size: 13px; }
-.seg button.on { background: rgba(255,255,255,.09); color: var(--text); }
-.small { width: 150px; height: 48px; border-radius: 12px; border: 1px solid var(--line-2); background: var(--panel-solid); color: var(--text); font-size: 14px; padding: 0 12px; outline: none; }
 .go { height: 48px; padding: 0 20px; border-radius: 12px; border: 0; font-weight: 700; display: flex; align-items: center; gap: 8px; }
-#go { background: var(--skill); color: #03140f; }
+#go { background: var(--accent); color: #03140f; }
 #go:disabled { opacity: .35; cursor: not-allowed; }
 #stop { background: var(--danger); color: #fff; }
 .go kbd { background: rgba(0,0,0,.15); border-color: rgba(0,0,0,.25); color: inherit; }
@@ -166,7 +166,6 @@ form#cmd { display: flex; align-items: center; gap: 10px; padding: 12px 16px 16p
   #pip { width: 34%; }
   form#cmd { flex-wrap: wrap; }
   #field { flex-basis: calc(100% - 58px); }
-  .small { flex: 1; }
   #hud .g.x { display: none; }
 }
 </style>
@@ -177,38 +176,36 @@ form#cmd { display: flex; align-items: center; gap: 10px; padding: 12px 16px 16p
     <div class="brand">valet</div>
     <span id="conn" class="chip"><span class="led"></span><span>connecting…</span></span>
     <div class="spacer"></div>
+    <button id="feedChip" class="chip" title="Show or hide what happened in the run (L)">Log <kbd>L</kbd></button>
+    <a id="traceLink" class="chip" target="_blank" hidden title="This run as one page: every turn, tool output and picture, to save or copy">Trace</a>
+    <a id="devLink" class="chip" href="/dev" title="The debug UI: every step of every run, with its wire request and response">Debug</a>
     <button id="keysChip" class="chip" title="Drive the arm from the keyboard (K)"><span class="led"></span><span id="keysText">Keys off</span><kbd>K</kbd></button>
     <button id="helpBtn" class="chip" title="Keys (?)">Keys help <kbd>?</kbd></button>
     <button id="limpBtn" class="chip danger" title="Torque off: the arm goes limp and drops whatever it holds; always allowed">Torque off</button>
   </header>
 
+  <div id="work">
   <main id="stage">
     <div id="frame">
       <img id="wrist" alt="wrist camera">
-      <div id="boxes"></div>
       <div id="nofeed" hidden></div>
     </div>
     <div id="actor" class="ov card k-idle"></div>
     <figure id="pip" class="ov card" hidden title="Click to swap the cameras"><img id="side" alt="side camera"><figcaption id="pipCap">side</figcaption></figure>
     <section id="decision" class="ov card" hidden></section>
-    <section id="feed" class="ov card" hidden><h3>What happened</h3><div id="feedList"></div></section>
     <div id="moving" class="ov" hidden></div>
     <div id="hud" class="ov card"></div>
     <div id="toast" class="ov card"></div>
     <div id="legend" class="ov" hidden></div>
   </main>
+  <aside id="feed" class="card" hidden><h3>What happened<button id="feedClose" title="Close (L)">×</button></h3><div id="feedList"></div></aside>
+  </div>
 
   <form id="cmd" autocomplete="off">
     <button type="button" id="mic" title="Speak a task (hold V)">
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v5"/></svg>
     </button>
     <div id="field"><input id="task" placeholder="Tell the arm what to do  ·  / to type, hold V to speak" maxlength="500"><div id="partial"></div></div>
-    <div class="seg" id="mode">
-      <button type="button" data-mode="agent" title="Claude plans, calls skills and checks each step with the decision model (valet agent)">Agent</button>
-      <button type="button" data-mode="do" title="Jev picks every skill and how far it goes (valet do); name the object">Jev</button>
-    </div>
-    <input id="what" class="small" placeholder="object, e.g. white bottle" hidden>
-    <input id="onto" class="small" placeholder="onto (optional)" hidden>
     <button id="go" class="go" type="submit">Go <kbd>↵</kbd></button>
     <button id="stop" class="go" type="button" hidden>Stop <kbd>Space</kbd></button>
   </form>
@@ -231,7 +228,7 @@ const fx = (v, d = 1) => (typeof v === "number" ? v.toFixed(d) : "–");
 const p2 = (p) => (typeof p === "number" ? p.toFixed(2).replace(/^0/, "") : "–");
 const ago = (ms) => (ms < 1500 ? "now" : ms < 60000 ? `${Math.round(ms / 1000)} s` : `${Math.floor(ms / 60000)} min ${Math.round((ms % 60000) / 1000)} s`);
 const clockOf = (ms) => { const s = Math.max(0, Math.round(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
-const KIND_LABEL = { llm: "LLM", decider: "decision", skill: "skill", sam: "SAM 3", arm: "arm", idle: "" };
+const KIND_LABEL = { llm: "LLM", decider: "decision", arm: "arm", idle: "" };
 
 let now = null;
 let reachable = true;
@@ -264,7 +261,7 @@ for (const img of Object.values(camImgs)) img.addEventListener("error", () => { 
 document.addEventListener("visibilitychange", streamCams);
 $("#pip").addEventListener("click", () => { mainCam = mainCam === "wrist" ? "side" : "wrist"; store.set("valet.app.cam", mainCam); streamCams(); });
 
-// The overlays that belong to the picture (SAM's boxes) sit on the picture as drawn, not on the letterbox around it.
+// The picture's frame is sized to the picture as drawn, so what is laid over it does not sit on the letterbox around it.
 function fit() {
   const img = camImgs.main, stage = $("#stage"), frame = $("#frame");
   const ar = img.naturalWidth && img.naturalHeight ? img.naturalWidth / img.naturalHeight : 16 / 9;
@@ -276,6 +273,8 @@ new ResizeObserver(fit).observe($("#stage"));
 
 // ---- what is happening ----
 const actorBox = $("#actor");
+/** The task under the actor is one line until clicked; then all of it shows. */
+let goalOpen = false;
 let actorKey = null, actorSince = Date.now(), lastLive = null, taskSeen = null;
 function renderActor() {
   const run = now?.run, a = now?.actor;
@@ -285,14 +284,14 @@ function renderActor() {
   const kind = starting ? "arm" : a?.kind ?? "idle";
   actorBox.className = `ov card k-${kind}${live || starting ? " live" : ""}`;
   const who = starting ? "starting" : a ? (a.kind === "idle" ? (live ? "done" : run ? `last run · ${a.who}` : "ready") : a.who) : "ready";
-  const what = starting ? `valet ${now.task.mode === "do" ? "do" : "agent"}: ${now.task.text}`
-    : a ? a.text : now?.armd?.error ? "armd is not answering" : "Type or speak a task below, or press K to drive with the keys.";
-  actorBox.replaceChildren(
+  const what = starting ? `valet agent: ${now.task.text}`
+    : a ? a.text : now?.armd?.error ? `No arm: ${now.armd.error}` : "Type or speak a task below, or press K to drive with the keys.";
+  actorBox.replaceChildren(...[
     h("div", { class: "who" }, h("span", { class: "dot" }), h("span", {}, who), KIND_LABEL[kind] && (live || starting) ? h("span", { class: "kind" }, KIND_LABEL[kind]) : null,
       live ? h("span", { class: "since num" }, ago(Date.now() - actorSince)) : null),
     h("div", { class: "what" }, what),
-    run && (live || a?.kind === "idle") ? h("div", { class: "goal" }, h("span", { class: "num" }, `#${run.id}`), h("b", {}, run.goal),
-      h("span", { class: "num" }, live ? clockOf(Date.now() - run.startedAt) : run.endedAt ? clockOf(run.endedAt - run.startedAt) : "")) : null);
+    run && (live || a?.kind === "idle") ? h("div", { class: `goal${goalOpen ? " open" : ""}`, title: goalOpen ? "Click to shorten" : "Click for the whole task", onclick: () => { goalOpen = !goalOpen; renderActor(); } }, h("span", { class: "num" }, `#${run.id}`), h("b", {}, run.goal),
+      h("span", { class: "num" }, live ? clockOf(Date.now() - run.startedAt) : run.endedAt ? clockOf(run.endedAt - run.startedAt) : "")) : null].filter(Boolean));
 }
 
 let decisionSig = null;
@@ -306,18 +305,17 @@ function renderDecision() {
   if (decisionSig === d.key) { if (msLine) msLine.textContent = msText; return; }
   decisionSig = d.key;
   const q = d.questions[0];
-  const head = h("div", { class: "dhead" }, h("span", { class: "tag" }, d.decider), h("span", { class: "q" }, d.role === "step" ? "picks the next skill" : q?.kind === "bool" ? "checks" : "chooses"), h("span", { class: "ms num" }, msText));
+  const head = h("div", { class: "dhead" }, h("span", { class: "tag" }, d.decider), h("span", { class: "q" }, q?.kind === "bool" ? "checks" : "chooses"), h("span", { class: "ms num" }, msText));
   const body = [];
   if (d.error) body.push(h("div", { class: "derr" }, d.error));
   for (const qq of d.questions.slice(0, 2)) {
-    if (d.role !== "step") body.push(h("div", { class: "question" }, qq.text));
+    body.push(h("div", { class: "question" }, qq.text));
     if (qq.kind === "choice" && qq.options) {
       for (const o of qq.options) body.push(h("div", { class: `opt${o.name === qq.chosen ? " chosen" : ""}` }, h("span", { class: "name" }, o.name), h("span", { class: "bar" }, h("i", { style: `width:0%` })), h("span", { class: "p" }, p2(o.p))));
     } else if (qq.kind === "bool") {
       body.push(h("div", { class: "yes" }, h("span", { class: "bar" }, h("i", { style: "width:0%" })), h("b", {}, `yes ${p2(qq.p)}`)));
     } else if (qq.p != null) body.push(h("div", { class: "yes" }, h("span", { class: "bar" }, h("i", { style: "width:0%" })), h("b", {}, `score ${p2(qq.p)}`)));
   }
-  if (d.step) body.push(h("div", { class: "amount" }, `→ ${d.step}`));
   if (d.frame) body.push(h("div", { class: "saw" }, h("img", { src: `/frames/${d.frame}.jpg`, alt: "" }), "the picture it was shown"));
   box.replaceChildren(head, ...body);
   // Bars grow from zero, so a new decision reads as one.
@@ -328,9 +326,14 @@ function renderDecision() {
 }
 
 let feedSig = null;
+let feedOpen = store.get("valet.app.feed") !== "closed";
+function setFeed(open) { feedOpen = open; store.set("valet.app.feed", open ? "open" : "closed"); feedSig = null; renderFeed(); }
+$("#feedChip").addEventListener("click", () => setFeed(!feedOpen));
+$("#feedClose").addEventListener("click", () => setFeed(false));
 function renderFeed() {
   const items = now?.feed ?? [], box = $("#feed");
-  box.hidden = !items.length;
+  box.hidden = !feedOpen || !items.length;
+  $("#feedChip").classList.toggle("on", feedOpen);
   const sig = items.map((f) => f.key).join(",");
   if (sig === feedSig) return;
   feedSig = sig;
@@ -342,24 +345,9 @@ function renderFeed() {
   list.scrollTop = list.scrollHeight;
 }
 
-let samSig = null, samSeen = 0;
-function renderSam() {
-  const s = now?.sam, boxes = $("#boxes");
-  const show = s && now.run?.live && mainCam === "wrist";
-  if (!show) { boxes.replaceChildren(); samSig = null; return; }
-  if (s.key !== samSig) {
-    samSig = s.key; samSeen = Date.now();
-    boxes.replaceChildren(...s.found.map((f) => h("div", { class: "box", style: `left:${f.box.left * 100}%;top:${f.box.top * 100}%;width:${(f.box.right - f.box.left) * 100}%;height:${(f.box.bottom - f.box.top) * 100}%` },
-      h("span", {}, `${f.n != null ? `${f.n} · ` : ""}${f.prompt} ${p2(f.score)}`))));
-  }
-  // The arm keeps moving after SAM looks, so the boxes fade out over a few seconds.
-  const age = Date.now() - samSeen;
-  boxes.style.opacity = age < 4000 ? "1" : age < 7000 ? String(1 - (age - 4000) / 3000) : "0";
-}
-
 function renderHud() {
   const s = now?.armd?.state, hud = $("#hud");
-  if (!s) { hud.replaceChildren(h("div", { class: "g" }, h("span", {}, "armd"), h("b", {}, now?.armd?.error ? "not answering" : "…"))); return; }
+  if (!s) { hud.replaceChildren(h("div", { class: "g" }, h("span", {}, "armd"), h("b", {}, now?.armd?.error ? "no arm" : "…"))); return; }
   const g = (label, value, cls = "") => h("div", { class: `g ${cls}` }, h("span", {}, label), h("b", { class: "num" }, value));
   hud.replaceChildren(...[
     g("pan", `${fx(s.pan_deg)}°`), g("reach", `${fx(s.reach_m * 100)} cm`), g("height", `${fx(s.height_m * 100)} cm`),
@@ -370,13 +358,16 @@ function renderHud() {
 }
 
 function renderConn() {
+  $("#devLink").href = now?.run ? `/dev?run=${now.run.id}` : "/dev";
+  $("#traceLink").hidden = !now?.run;
+  if (now?.run) $("#traceLink").href = `/api/runs/${now.run.id}/export`;
   const c = $("#conn"), a = now?.armd;
   if (!reachable) { c.className = "chip bad"; c.lastChild.textContent = "app server not answering"; return; }
   if (!a) return;
-  if (a.error) { c.className = "chip bad"; c.lastChild.textContent = `armd not answering`; c.title = `${a.url}: ${a.error}`; return; }
+  if (a.error) { c.className = "chip bad"; c.lastChild.textContent = "no arm"; c.title = `${a.url}: ${a.error}`; return; }
   const s = a.state;
   c.className = `chip ${s.allow_motion ? "good" : "warn"}`;
-  c.lastChild.textContent = `${s.kind === "so101" ? "SO-101" : s.kind}${s.allow_motion ? "" : " · motion off"}`;
+  c.lastChild.textContent = `SO-101 · ${Object.keys(s.joints).length} servos · torque ${s.torque ? "on" : "off"}${s.allow_motion ? "" : " · motion off"}`;
   c.title = `armd ${a.url}${s.allow_motion ? "" : ": allow_motion = false, so it will not move"}`;
 }
 
@@ -385,7 +376,7 @@ function renderNoFeed() {
   const cams = now?.armd?.cams ?? {}, box = $("#nofeed");
   // The side camera was the main view, and it is gone: back to the wrist.
   if (mainCam === "side" && typeof cams.side === "string" && cams.wrist === null) { mainCam = "wrist"; streamCams(); }
-  const why = now?.armd?.error ? `armd at ${now.armd.url} is not answering: ${now.armd.error}` : cams[mainCam];
+  const why = now?.armd?.error ?? cams[mainCam];
   box.hidden = !why;
   if (why) box.replaceChildren(h("div", {}, h("b", {}, `No ${mainCam} picture`), why));
   const pipOk = cams[mainCam === "wrist" ? "side" : "wrist"] === null;
@@ -420,7 +411,7 @@ function notice() {
 }
 
 function render() {
-  renderConn(); renderActor(); renderDecision(); renderFeed(); renderSam(); renderHud(); renderNoFeed(); renderBar(); notice(); fit();
+  renderConn(); renderActor(); renderDecision(); renderFeed(); renderHud(); renderNoFeed(); renderBar(); notice(); fit();
 }
 
 async function poll() {
@@ -433,21 +424,11 @@ async function poll() {
 }
 
 // ---- tasks ----
-let mode = store.get("valet.app.mode") === "do" ? "do" : "agent";
-function setMode(m) {
-  mode = m; store.set("valet.app.mode", m);
-  for (const b of document.querySelectorAll("#mode button")) b.classList.toggle("on", b.dataset.mode === m);
-  $("#what").hidden = $("#onto").hidden = m !== "do";
-}
-for (const b of document.querySelectorAll("#mode button")) b.addEventListener("click", () => setMode(b.dataset.mode));
-setMode(mode);
-
 $("#cmd").addEventListener("submit", async (e) => {
   e.preventDefault();
   const text = $("#task").value.trim();
   if (!text) { $("#task").focus(); return; }
-  if (mode === "do" && !$("#what").value.trim()) { toast("Jev needs the object: name it in the object box", true); $("#what").focus(); return; }
-  const r = await post("/api/task", { text, mode, what: $("#what").value, to: $("#onto").value }).catch(() => null);
+  const r = await post("/api/task", { text }).catch(() => null);
   const d = r ? await r.json().catch(() => ({})) : { error: "the app server is not answering" };
   if (!r?.ok) { toast(d.error ?? `HTTP ${r?.status}`, true); return; }
   $("#task").value = ""; $("#task").blur();
@@ -479,7 +460,11 @@ const JOG_KEYS = {
   q: "tilt up", e: "tilt down", z: "roll left", x: "roll right",
   1: "pan left", 2: "pan right", 3: "shoulder up", 4: "shoulder down", 5: "elbow up", 6: "elbow down", 7: "wrist up", 8: "wrist down", 9: "wrist roll left", 0: "wrist roll right",
 };
-const ONCE_KEYS = { o: [{ do: "open" }, "open the jaws"], c: [{ do: "close" }, "close the jaws"], h: [{ do: "hold" }, "torque on"], p: [{ do: "park" }, "park"] };
+/** One press of O or C moves the jaws this much of their travel; held, it repeats. Shift goes all the way. */
+const JAW_STEP_PCT = 3;
+const ONCE_KEYS = { o: [{ do: "jaws", by: JAW_STEP_PCT }, "jaws a step wider"], c: [{ do: "jaws", by: -JAW_STEP_PCT }, "jaws a step narrower"], h: [{ do: "hold" }, "torque on"], p: [{ do: "park" }, "park"] };
+const SHIFT_KEYS = { o: [{ do: "open" }, "open the jaws wide"], c: [{ do: "close" }, "close the jaws until they stop"] };
+let armBusy = false;
 const held = new Set();
 let teleTimer = null, keysOn = false;
 
@@ -520,11 +505,15 @@ window.addEventListener("blur", () => releaseAll());
 document.addEventListener("visibilitychange", () => { if (document.hidden) releaseAll(); });
 
 async function armDo(cmd, label) {
+  // One at a time: a held O or C repeats faster than the jaws move.
+  if (armBusy) return;
+  armBusy = true;
   toast(`${label}…`);
   try {
     const r = await post("/api/arm", cmd), d = await r.json();
-    toast(r.ok ? `${label}: done` : `${label}: ${d.error}`, !r.ok);
+    toast(r.ok ? `${label}: ${cmd.do === "jaws" ? `${Math.round(d.state.gripper_pct)}%` : "done"}` : `${label}: ${d.error}`, !r.ok);
   } catch (e) { toast(`${label}: ${e.message}`, true); }
+  armBusy = false;
 }
 function setKeys(on) {
   keysOn = on;
@@ -542,13 +531,13 @@ const LEGEND = [
   ["Drive (K turns the keys on; hold, several at once)", [
     [["←", "→"], "left / right", "left|right"], [["↑", "↓"], "out / in", "out|in"], [["W", "S"], "up / down", "up|down"], [["Q", "E"], "tilt up / down", "tilt up|tilt down"],
     [["Z", "X"], "roll the jaws", "roll left|roll right"], [["[", "]"], "slower / faster"],
-    [["O", "C"], "open / close jaws"], [["H"], "torque on (hold)"], [["P"], "park"],
+    [["O", "C"], "jaws a step wider / narrower (hold to repeat)"], [["⇧O", "⇧C"], "open wide / close until they stop"], [["H"], "torque on (hold)"], [["P"], "park"],
   ]],
   ["Joints", [
     [["1", "2"], "base pan", "pan left|pan right"], [["3", "4"], "shoulder", "shoulder up|shoulder down"], [["5", "6"], "elbow", "elbow up|elbow down"],
     [["7", "8"], "wrist", "wrist up|wrist down"], [["9", "0"], "wrist roll", "wrist roll left|wrist roll right"],
   ]],
-  ["Task", [[["/"], "type a task"], [["V"], "hold to speak"], [["↵"], "run it"], [["Space"], "stop the run"], [["Esc"], "keys off"], [["?"], "this help"]]],
+  ["Task", [[["/"], "type a task"], [["V"], "hold to speak"], [["↵"], "run it"], [["Space"], "stop the run"], [["Esc"], "keys off"], [["L"], "show or hide what happened"], [["?"], "this help"]]],
 ];
 $("#legend").append(h("div", { class: "card" },
   h("h2", {}, "Keys"),
@@ -666,6 +655,7 @@ document.addEventListener("keydown", (e) => {
   if (typing(e)) { if (e.key === "Escape") e.target.blur(); return; }
   const k = keyOf(e);
   if (k === "?") { e.preventDefault(); $("#legend").hidden = !$("#legend").hidden; return; }
+  if (k === "l") { e.preventDefault(); if (!e.repeat) setFeed(!feedOpen); return; }
   if (k === "Escape") { e.preventDefault(); setKeys(false); $("#legend").hidden = true; return; }
   if (k === "k") { e.preventDefault(); if (!e.repeat) setKeys(!keysOn); return; }
   if (k === "/" || k === "Enter") { e.preventDefault(); $("#task").focus(); return; }
@@ -676,10 +666,10 @@ document.addEventListener("keydown", (e) => {
     if (!e.repeat) setSpeed(SPEEDS[Math.max(0, Math.min(SPEEDS.length - 1, SPEEDS.indexOf(speed) + (k === "]" ? 1 : -1)))]);
     return;
   }
-  const jog = JOG_KEYS[k], once = ONCE_KEYS[k];
+  const jog = JOG_KEYS[k], once = (e.shiftKey && SHIFT_KEYS[k]) || ONCE_KEYS[k];
   if (!jog && !once) return;
   e.preventDefault();
-  if (e.repeat) return;
+  if (e.repeat && once?.[0].do !== "jaws") return;
   if (!keysOn) { toast("The keys are off: press K to drive the arm from the keyboard"); return; }
   if (jog) press(jog);
   else if (now?.run?.live) toast(`Run #${now.run.id} is driving the arm: stop it first (Space)`, true);
@@ -695,7 +685,7 @@ document.addEventListener("keyup", (e) => {
 streamCams();
 poll();
 fetch("/api/voice").catch(() => {});
-setInterval(() => { renderActor(); renderSam(); }, 1000);
+setInterval(renderActor, 1000);
 </script>
 </body>
 </html>

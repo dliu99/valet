@@ -1,6 +1,7 @@
 """How low the gripper, its jaws and the wrist camera come for a joint reading, from the arm's MuJoCo model. armd
 refuses a move that would drive any of them into the desk. The jaw tips alone are not enough: after a half turn of
-the wrist the camera hangs below the jaws (a flip set the camera down on the desk).
+the wrist the camera hangs below the jaws (a flip set the camera down on the desk). Spoons taped to the jaws are not in the
+model: the Mover adds their tips (motion.py).
 """
 
 from __future__ import annotations
@@ -18,11 +19,11 @@ class Clearance:
     def __init__(self, table_z: float):
         import mujoco
 
-        from .simscene import SceneSpec, build
+        from .armmodel import build
 
         self.mj = mujoco
         self.table_z = table_z
-        self.model = build(SceneSpec(table_z=table_z))
+        self.model = build()
         self.data = mujoco.MjData(self.model)
         self.qadr = [self.model.jnt_qposadr[mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_JOINT, j)] for j in MOTORS]
         body_names = [mujoco.mj_id2name(self.model, mujoco.mjtObj.mjOBJ_BODY, i) for i in range(self.model.nbody)]
@@ -31,7 +32,9 @@ class Clearance:
             body = body_names[self.model.geom_bodyid[g]]
             if body not in BODIES:
                 continue
-            t = self.model.geom_type[g]
+            # A plain int: `x in (enum, ...)` compares enum == numpy int, which is always False (the boxes, spheres
+            # and capsules on the jaws were left out).
+            t = int(self.model.geom_type[g])
             if t == mujoco.mjtGeom.mjGEOM_MESH:
                 mid = self.model.geom_dataid[g]
                 a, n = self.model.mesh_vertadr[mid], self.model.mesh_vertnum[mid]
@@ -44,13 +47,13 @@ class Clearance:
     def lowest(self, q_deg: np.ndarray) -> tuple[float, str]:
         """How high above the desk the lowest point of the wrist, gripper, jaws and camera is, and which part it is."""
         m, d, mj = self.model, self.data, self.mj
-        # The gripper's 0-100 is taken as degrees too, as the sim does (sim.py): it spans the model's jaw range.
+        # The gripper's 0-100 is taken as degrees too: it spans the model's jaw range.
         d.qpos[self.qadr] = np.radians(np.asarray(q_deg, float)[: len(self.qadr)])
         mj.mj_kinematics(m, d)
         best, part = np.inf, ""
         for gid, name, verts in self.geoms:
             pos, rot, size = d.geom_xpos[gid], d.geom_xmat[gid].reshape(3, 3), m.geom_size[gid]
-            t = m.geom_type[gid]
+            t = int(m.geom_type[gid])
             if verts is not None:
                 z = float(np.min(pos[2] + verts @ rot[2]))
             elif t == mj.mjtGeom.mjGEOM_BOX:

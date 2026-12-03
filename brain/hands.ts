@@ -28,6 +28,8 @@ const SHIFT_CM = 0.7;
 /** The first shift toward a covering spoon is a guess at how far off it is; a shift that overshoots is halved back. */
 const FIRST_SHIFT_CM = 1.4;
 const MAX_LOOKS = 16;
+/** Closing in never carries the spoons further than this from where it began: the thing was put under them, and things stand beside the work. */
+const MAX_WANDER_CM = 5;
 const NARROWEST_PCT = 22;
 /** Coming down: how far between looks, and how many corrections at one height. */
 const STEP_DOWN_CM = 1.2;
@@ -109,8 +111,10 @@ const shift = async (r: Robot, cm: number) => {
 export async function closeIn(r: Robot, what: string, t: Trace): Promise<{ ok: boolean; why: string }> {
 	let pushed: Side | null = null;
 	let stride = FIRST_SHIFT_CM;
+	const from = await r.arm();
 	for (let look = 0; look < MAX_LOOKS; look++) {
 		const at = await r.arm();
+		if ((Math.abs(at.pan_deg - from.pan_deg) / DEG) * at.reach_cm > MAX_WANDER_CM) return { ok: false, why: `the ${what} is not within ${MAX_WANDER_CM} cm of where the spoons began` };
 		const over = await covered(r, what);
 		if (over <= CLEAR) {
 			if (at.gripper_pct - NARROW_PCT < NARROWEST_PCT) return { ok: false, why: `nothing covered down to ${at.gripper_pct}%: the ${what} is not between the spoons` };

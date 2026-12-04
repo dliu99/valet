@@ -35,8 +35,9 @@ def pick(name: str) -> str:
     hits = [n for n in names if name.lower() in n.lower()]
     if len(hits) != 1:
         raise SystemExit(f"{len(hits)} cameras named like {name!r} among {names}")
-    if any(r in hits[0].lower() for r in REFUSED):
-        raise SystemExit(f"refusing {hits[0]!r}: only the robot's cameras are opened")
+    # A person's own camera (an iPhone over Continuity, the laptop's) is opened only when it is asked for by that name.
+    if any(r in hits[0].lower() and r not in name.lower() for r in REFUSED):
+        raise SystemExit(f"refusing {hits[0]!r}: only the robot's cameras are opened unless named outright")
     return hits[0]
 
 

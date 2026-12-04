@@ -11,11 +11,11 @@ import type { ProgramDeps } from "./program.ts";
 import { conversationSink, ctx, openStore, recorded, Recorder, startRun, updateRun, type Store } from "./record.ts";
 import { serveUI } from "./ui.ts";
 
-const HELP = `valet: a planner drives the SO-101's spoons from the wrist picture, a fast decision model answers its yes/no questions, armd owns the hardware.
+const HELP = `valet: a planner drives the SO-101's jaws from the wrist picture, a fast decision model answers its yes/no questions, armd owns the hardware.
 
   valet agent "<command>" [--model <p/m>] [--ui]
                             a vision-language model drives the arm directly: it sees the wrist picture after every
-                            action and acts through a few tools (move, move_to, spoons, check, look, done); default
+                            action, writes a plan, points at spots in the picture to go to, and is judged on the result; default
                             anthropic/claude-opus-5-5
   valet app                 the app: the live cameras with keyboard control, what the planner and the decision model
                             are doing over the picture, and a task typed or spoken (Whistle; \`cd voice && uv sync\`)

@@ -261,7 +261,7 @@ export class Recorder {
 		const file = join(this.framesDir, `${sha}.jpg`);
 		if (!existsSync(file)) return undefined;
 		const bytes = readFileSync(file);
-		return { cam, t_capture: 0, age_ms: 0, sha256: sha, ...size, mime: "image/jpeg", data_b64: bytes.toString("base64"), upright: true };
+		return { cam, t_capture: 0, age_ms: 0, sha256: sha, ...size, mime: "image/jpeg", data_b64: bytes.toString("base64") };
 	}
 
 	redact(value: unknown): Json {

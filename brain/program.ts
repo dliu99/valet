@@ -14,7 +14,7 @@ export const SETTLE_MS = 700;
 
 /** How the decider is told to read the wrist picture, with every question. */
 export const WRIST_CONVENTION =
-	"The wrist image is upright: image up is away from the robot's base, image right is the arm's right. With the gripper open only the fixed jaw is in view; the opening is to its right.";
+	"The picture is from a camera on the robot's wrist, looking along its two jaws (black, knitted), which reach in from the bottom of the picture: the fixed jaw on the left, the moving jaw on the right.";
 
 interface Pose {
 	pan_deg?: number;
@@ -51,15 +51,16 @@ export function makeRobot(id: string, deps: ProgramDeps, stop: AbortSignal, log:
 		if (stop.aborted) throw stop.reason;
 		calls++;
 	};
-	const wrist = async (): Promise<Frame> => {
+	/** `plumb`: with the jaws' plumb lines drawn on it, ringed where each tip passes that height (see ArmClient.frames). */
+	const wrist = async (plumb?: { ring_cm: number }): Promise<Frame> => {
 		await settled();
-		const look = await deps.arm.frames(["wrist"], deps.model.caps.maxSide);
+		const look = await deps.arm.frames(["wrist"], deps.model.caps.maxSide, plumb);
 		if (!look.frames.wrist) throw new Error(`no wrist frame (${look.missing.wrist ?? "missing"})`);
 		return look.frames.wrist;
 	};
 	/** The decider's answers about the live wrist frame. */
-	const ask = async (questions: DecisionRequest["questions"]) => {
-		const [arm, frame] = await Promise.all([deps.arm.state(), wrist()]);
+	const ask = async (questions: DecisionRequest["questions"], plumb?: { ring_cm: number }) => {
+		const [arm, frame] = await Promise.all([deps.arm.state(), wrist(plumb)]);
 		const request: DecisionRequest = { state: { camera: `${deps.view}. ${WRIST_CONVENTION}`, arm: armSummary(arm) }, images: { wrist: frame }, questions };
 		return { frame, answers: await deps.model.decide(request, { role: "ask", task: id, tick: calls, arm }) };
 	};
@@ -95,9 +96,16 @@ export function makeRobot(id: string, deps: ProgramDeps, stop: AbortSignal, log:
 			live();
 		},
 		arm: async () => (live(), armSummary(await deps.arm.state())),
+		/** How hard the shoulder and elbow are working, in amps: it rises when the tips press on something. */
+		load: async () => {
+			live();
+			const a = (await deps.arm.state()).amps;
+			return Math.abs(a.shoulder_lift ?? 0) + Math.abs(a.elbow_flex ?? 0);
+		},
 		// The agent's moves stop where the arm presses on something (it sets things down by touch); the debug UI's do not.
 		moveTo: async (p: Pose, o: { speed_dps?: number; contact_deg?: number; watch_grip?: boolean } = {}) => (live(), motion({ kind: "to", ...metres(p), stop_on_contact: true, ...o })),
-		move: async (p: Pose, o: { speed_dps?: number; contact_deg?: number; watch_grip?: boolean } = {}) => (live(), motion({ kind: "delta", ...metres(p), stop_on_contact: true, ...o })),
+		/** `touch`: a slow descent meant to end on the surface, which armd lets go down to it instead of stopping short. */
+		move: async (p: Pose, o: { speed_dps?: number; contact_deg?: number; watch_grip?: boolean; touch?: boolean } = {}) => (live(), motion({ kind: "delta", ...metres(p), stop_on_contact: true, ...o })),
 		/** Every option's probability for one choice question about the live wrist frame, for a caller that weighs them itself. */
 		chooseAll: async (question: string, options: Record<string, string>): Promise<Record<string, number>> => {
 			live();
@@ -112,9 +120,10 @@ export function makeRobot(id: string, deps: ProgramDeps, stop: AbortSignal, log:
 			const r = await motion({ kind: "grip", to, ...(to === "open" && pct !== undefined ? { pct } : {}) });
 			return { ...r, grip: r.arm.grip };
 		},
-		check: async (question: string) => {
+		/** The probability of yes. With `plumb`, the picture asked about has the jaws' plumb lines and landing rings drawn on it. */
+		check: async (question: string, plumb?: { ring_cm: number }) => {
 			live();
-			const { answers } = await ask({ check: { type: "bool", instructions: question, criteria: { true: "Yes.", false: "No, or the image does not show it." } } });
+			const { answers } = await ask({ check: { type: "bool", instructions: question, criteria: { true: "Yes.", false: "No, or the image does not show it." } } }, plumb);
 			return Math.round((yesProbability(answers.check) ?? 0) * 100) / 100;
 		},
 		/** The decider's pick among `options` (id -> what it means) about the live wrist frame, and how sure it is. */

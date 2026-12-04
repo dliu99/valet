@@ -29,6 +29,10 @@ LAST_GRASP_POSE = "last_grasp"
 # show the lag they have in free air at that speed; how much more lag than that is a touch (bread held the moving
 # spoon 0.6-2% back, free air under 0.2%: on the arm, 2026-12-02); and what counts as not giving when
 # squeezed: bread gave 58-70% of the squeeze, the two spoons pressed on each other gave 32% (they flex).
+# A relative move marked `touch` (a slow descent, a step at a time, that stops when a step makes no headway) may bring
+# the gripper this far below where the model has the desk: the model's desk is good to a few millimetres, and jaws
+# that stop 3 mm above a plate slide over a slice lying on it instead of pressing on it.
+TOUCH_FLOOR_M = -0.008
 PINCH_RATE_PCT_S = 8.0
 PINCH_FREE_TICKS = 4
 PINCH_TOUCH_PCT = 0.6
@@ -47,6 +51,11 @@ SLIPPED_TICKS = 5
 DELTA_FIELDS = ("pan_deg", "reach_m", "height_m", "pitch_deg", "roll_deg")
 TELEOP_TIP_AXES = ("side", "reach", "height")
 TELEOP_TILT_AXES = ("pitch", "roll")
+# The jaws, in % of their travel a second. Closing, the goal runs at most this far ahead of where the moving jaw is:
+# on something, the squeeze builds the longer the key is held, up to this, and holds there when it is let go.
+TELEOP_GRIP_AXIS = "gripper"
+TELEOP_GRIP_LEAD_PCT = 12.0
+TELEOP_ACCEL_PCT_S2 = 400.0
 TELEOP_ACCEL_M_S2 = 0.6
 TELEOP_ACCEL_DEG_S2 = 300.0
 TELEOP_IDLE_S = 1.0
@@ -147,7 +156,8 @@ class Mover:
                 target[:ARM_JOINTS] = self.kin.solve(target[PAN], reach, z, now.pitch_deg + d["pitch_deg"], target[ROLL], start, self.guard.limit)
             except Unreachable as e:
                 raise self._unreachable(e, target[PAN], reach, z, target[ROLL], start) from e
-        return self.move_joints(target, speed, bool(motion.get("stop_on_contact")), motion.get("contact_deg"), straight=True, watch_grip=bool(motion.get("watch_grip")), explain=bool(motion.get("explain")))
+        return self.move_joints(target, speed, bool(motion.get("stop_on_contact")), motion.get("contact_deg"), straight=True, watch_grip=bool(motion.get("watch_grip")), explain=bool(motion.get("explain")),
+                                floor_m=TOUCH_FLOOR_M if motion.get("touch") else None)
 
     def to(self, motion: dict) -> Outcome:
         start = self._engaged_goal()
@@ -171,9 +181,15 @@ class Mover:
         in °/s; tilt and roll are held while only the tips move, and where the held tilt cannot reach, up to 40° of it
         gives. Or each joint directly, by its name (`shoulder_lift`...), in °/s. Velocities ease at TELEOP_ACCEL_*, so
         any mix can be held and swapped freely. An empty command (the person let go, or stopped sending) slows to a
-        stop, and after TELEOP_IDLE_S stopped, it ends. Joints stay inside their limits; a /hold ends it at once."""
+        stop, and after TELEOP_IDLE_S stopped, it ends. Joints stay inside their limits; a /hold ends it at once.
+        `gripper`, in %/s, opens (positive) or closes the jaws alongside any of these."""
         start = self._engaged_goal()
-        axes = (*TELEOP_TIP_AXES, *TELEOP_TILT_AXES, *ARM)
+        axes = (*TELEOP_TIP_AXES, *TELEOP_TILT_AXES, *ARM, TELEOP_GRIP_AXIS)
+        latest: list[Reading | None] = [None]
+
+        def seen(r: Reading, goal: np.ndarray) -> bool:
+            latest[0] = r
+            return False
 
         def solve(pan: float, reach: float, z: float, pitch: float, roll: float, seed: np.ndarray) -> np.ndarray:
             for give in (0, *TELEOP_PITCH_GIVE_DEG):
@@ -191,10 +207,17 @@ class Mover:
             while True:
                 want = command()
                 for k in axes:
-                    step = (TELEOP_ACCEL_M_S2 if k in TELEOP_TIP_AXES else TELEOP_ACCEL_DEG_S2) * dt
+                    step = (TELEOP_ACCEL_M_S2 if k in TELEOP_TIP_AXES else TELEOP_ACCEL_PCT_S2 if k == TELEOP_GRIP_AXIS else TELEOP_ACCEL_DEG_S2) * dt
                     cur[k] += float(np.clip(want.get(k, 0.0) - cur[k], -step, step))
-                moving = any(cur.values())
-                idle = 0.0 if moving or any(want.values()) else idle + dt
+                moving = any(v for k, v in cur.items() if k != TELEOP_GRIP_AXIS)
+                idle = 0.0 if any(cur.values()) or any(want.values()) else idle + dt
+                if cur[TELEOP_GRIP_AXIS]:
+                    g = q[GRIPPER] + cur[TELEOP_GRIP_AXIS] * dt
+                    if latest[0] is not None:
+                        at = float(latest[0].q[GRIPPER])
+                        g = min(max(g, at - TELEOP_GRIP_LEAD_PCT), at + TELEOP_GRIP_LEAD_PCT)
+                    q = q.copy()
+                    q[GRIPPER] = float(np.clip(g, 0.0, 100.0))
                 if idle >= TELEOP_IDLE_S:
                     return
                 if any(cur[j] for j in ARM):
@@ -231,7 +254,7 @@ class Mover:
                             cur[k] = 0.0
                 yield q
 
-        followed = self.guard.follow(path())
+        followed = self.guard.follow(path(), stall=seen)
         return Outcome(followed.stopped is None, stopped=followed.stopped)
 
     def _unreachable(self, e: Unreachable, pan: float, reach: float, z: float, roll: float, seed: np.ndarray) -> ArmdError:
@@ -255,7 +278,8 @@ class Mover:
             raise ArmdError(400, "bad_request", str(e)) from e
         return Outcome(True)
 
-    def move_joints(self, target: np.ndarray, speed_dps: float, stop_on_contact: bool = False, contact_deg=None, straight: bool = False, watch_grip: bool = False, explain: bool = False) -> Outcome:
+    def move_joints(self, target: np.ndarray, speed_dps: float, stop_on_contact: bool = False, contact_deg=None, straight: bool = False, watch_grip: bool = False, explain: bool = False,
+                    floor_m: float | None = None) -> Outcome:
         """Eases every joint to `target` (kept inside the joint limits) at up to `speed_dps`. With `stop_on_contact`
         (the skills ask for it), a joint falling behind its goal, as when the arm presses on something, stops it.
         Easing the joints swings the jaws along a curve that can dip below both ends; with `straight`, a move whose
@@ -266,10 +290,10 @@ class Mover:
         speed = min(abs(speed_dps), self.max_speed_dps) or self.max_speed_dps
         target = self._clamped(np.asarray(target, float))
         path = self._eased(start, [target], speed)
-        hit = self._into_desk(start, path)
+        hit = self._into_desk(start, path, floor_m)
         if hit and straight:
             line = self._straight_line(start, target)
-            if line is not None and not self._into_desk(start, eased := self._eased(start, line, speed)):
+            if line is not None and not self._into_desk(start, eased := self._eased(start, line, speed), floor_m):
                 path, hit = eased, None
         if hit:
             if not straight or not explain:
@@ -378,10 +402,11 @@ class Mover:
             low = min(low, (float(self.kin.pose(q).xyz[2]) - self.table_z, "the spoon tips"))
         return low
 
-    def _into_desk(self, start: np.ndarray, path: list[np.ndarray]) -> str | None:
+    def _into_desk(self, start: np.ndarray, path: list[np.ndarray], floor_m: float | None = None) -> str | None:
         """Why the path would drive part of the gripper or the camera into the desk, or None. A path that starts that
         low may go no lower. The pose checked is the goal: the servos are sent it plus the Guard's correction for
-        sag, but the arm ends near the goal, and checking the corrected pose too refused descents 2 cm above the desk."""
+        sag, but the arm ends near the goal, and checking the corrected pose too refused descents 2 cm above the desk.
+        `floor_m` replaces the usual clearance, for a slow descent that is meant to end on the surface."""
         if self.clearance is None:
             return None
         from .clearance import FLOOR_M
@@ -389,11 +414,11 @@ class Mover:
         lowest = self._lowest
 
         start_z, _ = lowest(start)
-        floor = min(FLOOR_M, start_z - 0.001)
+        floor = min(FLOOR_M if floor_m is None else floor_m, start_z - 0.001)
         for q in path[::2] + [path[-1]]:
             z, part = lowest(q)
             if z < floor:
-                return f"{part} would come down to {z * 100:.1f} cm from the desk (it may not go below {FLOOR_M * 100:.1f} cm)"
+                return f"{part} would come down to {z * 100:.1f} cm from the desk (it may not go below {floor * 100:.1f} cm)"
         return None
 
     def grip(self, to: object, pct: object = None) -> Outcome:
@@ -431,12 +456,12 @@ class Mover:
         in free air (it is pressing on something), then closes `squeeze_pct` further and holds. Meeting nothing within
         `max_close_pct`, it opens back to where it started. Something that does not give when squeezed is hard (glass,
         the other jaw): it backs off. `info` says which: met nothing | soft | hard, with the openings."""
-        max_close = float(np.clip(_number(motion, "max_close_pct") or 10.0, 1.0, 40.0))
+        max_close = float(np.clip(_number(motion, "max_close_pct") or 10.0, 1.0, 100.0))
         squeeze = float(np.clip(motion.get("squeeze_pct", 4.0), 0.0, 20.0))
         touch = float(np.clip(_number(motion, "touch_pct") or PINCH_TOUCH_PCT, 0.2, 5.0))
         if motion.get("firm_pct") is not None:
-            return self._pinch_firm(max_close, touch, float(np.clip(_number(motion, "firm_pct"), touch, 8.0)),
-                                    float(np.clip(_number(motion, "past_touch_pct") or PINCH_PAST_TOUCH_PCT, 1.0, 20.0)))
+            return self._pinch_firm(max_close, touch, float(np.clip(_number(motion, "firm_pct"), touch, 15.0)),
+                                    float(np.clip(_number(motion, "past_touch_pct") or PINCH_PAST_TOUCH_PCT, 1.0, 100.0)))
         start = self._engaged_goal()
         from_pct = float(self.guard.read().q[GRIPPER])
         step = PINCH_RATE_PCT_S * self.guard.tick_s

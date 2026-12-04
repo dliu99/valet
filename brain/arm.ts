@@ -30,11 +30,10 @@ export interface Frame {
 	height: number;
 	mime: "image/jpeg";
 	data_b64: string;
-	upright: boolean;
 }
 
 export type Motion =
-	| { kind: "delta"; pan_deg?: number; reach_m?: number; height_m?: number; pitch_deg?: number; roll_deg?: number; speed_dps?: number; stop_on_contact?: boolean; contact_deg?: number; watch_grip?: boolean }
+	| { kind: "delta"; pan_deg?: number; reach_m?: number; height_m?: number; pitch_deg?: number; roll_deg?: number; speed_dps?: number; stop_on_contact?: boolean; contact_deg?: number; watch_grip?: boolean; touch?: boolean }
 	| { kind: "to"; pan_deg?: number; reach_m?: number; height_m?: number; pitch_deg?: number; roll_deg?: number; speed_dps?: number; stop_on_contact?: boolean; contact_deg?: number; watch_grip?: boolean }
 	/** A gentle close for soft things: until the moving jaw is held back, then squeeze_pct further. */
 	| { kind: "pinch"; max_close_pct?: number; squeeze_pct?: number; touch_pct?: number; firm_pct?: number; past_touch_pct?: number }
@@ -81,7 +80,11 @@ export const ACT_TIMEOUT_MS = 90_000;
 export interface ArmClient {
 	readonly url: string;
 	state(): Promise<ArmState>;
-	frames(cams: readonly Cam[], maxSide?: number): Promise<{ frames: Frames; missing: Partial<Record<Cam, string>> }>;
+	/**
+	 * `plumb`: with the line straight down from each jaw tip to the desk drawn on the wrist frame, and a ring where
+	 * each tip passes `ring_cm` above the desk (the top of the thing it is coming down on; the desk by default).
+	 */
+	frames(cams: readonly Cam[], maxSide?: number, plumb?: boolean | { ring_cm: number }, grid?: boolean): Promise<{ frames: Frames; missing: Partial<Record<Cam, string>> }>;
 	act(motion: Motion): Promise<MotionResult>;
 	hold(): Promise<ArmState>;
 	/** Torque off: the arm goes limp. */
@@ -92,7 +95,16 @@ export interface ArmClient {
 	 */
 	teleop(v: Record<string, number>): Promise<{ running: boolean }>;
 	poses(): Promise<Poses>;
+	/**
+	 * Where to send the jaws (pan, reach) so that the fixed jaw's tip (or the middle between the two tips), as the
+	 * camera sees it, comes over a spot picked in a wrist picture: u, v in 0..1 of the frame taken at `joints` (the
+	 * live one when left out), the spot lying `top_m` above the desk.
+	 */
+	aim(spot: { u: number; v: number; aspect: number; top_m: number; joints?: ArmState["joints"]; under?: "fixed jaw" | "middle"; width_m?: number }): Promise<Aim>;
 }
+
+/** `opening`, when a width was asked about: the opening that puts the tips that far apart, and the widest they go. */
+export type Aim = { hit: true; pan_deg: number; reach_m: number; spot: { pan_deg: number; reach_m: number; height_m: number }; opening?: { pct: number; widest_m: number; fits: boolean } } | { hit: false; why: string };
 
 export function armClient(url: string, timeoutMs = 15_000): ArmClient {
 	const call = async <T>(method: "GET" | "POST", path: string, body?: unknown, ms = timeoutMs): Promise<T> => {
@@ -123,12 +135,13 @@ export function armClient(url: string, timeoutMs = 15_000): ArmClient {
 	return {
 		url,
 		state: () => call("GET", "/state"),
-		frames: (cams, maxSide) => call("POST", "/frames", maxSide ? { cams, max_side: maxSide } : { cams }),
+		frames: (cams, maxSide, plumb, grid) => call("POST", "/frames", { cams, ...(maxSide ? { max_side: maxSide } : {}), ...(plumb ? { plumb } : {}), ...(grid ? { grid: true } : {}) }),
 		// A slow move outlasts the default wait.
 		act: (motion) => call("POST", "/act", { motion }, Math.max(timeoutMs, ACT_TIMEOUT_MS)),
 		hold: () => call("POST", "/hold"),
 		relax: () => call("POST", "/relax"),
 		teleop: (v) => call("POST", "/teleop", v),
 		poses: () => call("GET", "/poses"),
+		aim: (spot) => call("POST", "/aim", spot),
 	};
 }

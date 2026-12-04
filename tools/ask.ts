@@ -20,7 +20,7 @@ for (const p of pictures) {
 	const data_b64 = readFileSync(p).toString("base64");
 	const out: string[] = [];
 	for (const [id, q] of Object.entries(questions)) {
-		const a = (await decider.decide({ state: { camera: config.viewpoints.wrist }, images: { wrist: { cam: "wrist", t_capture: 0, age_ms: 0, sha256: p, width: 0, height: 0, mime: "image/jpeg", data_b64, upright: true } }, questions: { [id]: q } }, { role: "ask" }))[id]!;
+		const a = (await decider.decide({ state: { camera: config.viewpoints.wrist }, images: { wrist: { cam: "wrist", t_capture: 0, age_ms: 0, sha256: p, width: 0, height: 0, mime: "image/jpeg", data_b64 } }, questions: { [id]: q } }, { role: "ask" }))[id]!;
 		out.push(`${id}: ${a.type === "bool" ? r2(a.probability) : a.type === "choice" ? Object.entries(a.probabilities).map(([k, v]) => `${k} ${r2(v)}`).join(" ") : r2(a.score)}`);
 	}
 	console.log(`${p.split("/").slice(-1)[0]}  ${out.join(" | ")}`);

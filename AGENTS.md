@@ -1,8 +1,9 @@
 # Agent instructions
 
 - A planner drives the arm (`valet agent`, `brain/agent.ts`): it reads `brain/arm-manual.md`, sees the wrist
-  picture after every action and acts through a few direct tools (move, move_to, spoons, check, look, done).
-  It places things by looking at the wrist picture; nothing else locates an object. Decision models answer
+  picture after every action and acts through a few direct tools (survey, mark, plan, grab, set_down, go_to, move, jaws,
+  lower, pinch, lift, release, check, look, done). It places things by pointing at them in the wrist picture; nothing else
+  locates an object. A run is scored by `brain/judge.ts` from pictures of the desk, not by the planner's own word. Decision models answer
   only yes/no, choice and score questions (the agent's `check`). Add capability as a tool or as words in
   the arm manual, not as a script of moves. `armd` is the only process on
   the servo bus; it moves where it is told and only an explicit POST /relax turns torque off.

@@ -1,8 +1,9 @@
 # valet
 
-An SO-101 arm with a spoon taped to each gripper jaw, driven by a planner (Claude Opus by default): it looks
-through the wrist camera after every action, moves the spoon tips in small steps, and asks a fast decision model
-(h2o by default) yes/no questions about the picture.
+An SO-101 arm driven by a planner (Claude Opus by default): it surveys the desk through the wrist camera, writes
+a plan, puts the jaws where it points in a picture, feels what the hand meets, and looks again after every action.
+A fast decision model (h2o by default) answers its yes/no questions about the picture, and when it stops the desk is
+judged against the command from pictures.
 
 - **armd** (Python, `src/valet/armd/`): the only process on the servo bus. HTTP on `127.0.0.1:8750`.
 - **the brain** (TypeScript, `brain/`): the planner's loop and tools (`agent.ts`), what it knows about the arm
@@ -64,10 +65,13 @@ npm run valet -- agent "put the top slice of bread on the plate" --ui
 ```
 
 `valet agent "<command>"` lets a vision-language model (Claude Opus by default, `--model <provider/model>`) drive the
-arm directly: after every action it sees the wrist picture and the arm's state, and it acts through a few tools: `move`
-and `move_to` the spoon tips (with tilt and roll), `spoons` (how far apart they are), `check` (a yes/no question to
-the decision model about the picture), `look` and `done`. It knows the arm's body from `brain/arm-manual.md`, and it
-places things by looking: nothing else locates an object. Runs are recorded, so `valet ui` shows them.
+arm directly. It starts from three pictures of the desk taken from above (`survey`), names the spots it needs (`mark`),
+writes its plan down (`plan`, `step`), and then acts one tool a turn, seeing the wrist picture and the arm's state after
+each: `grab` and `set_down` (take the thing at a spot it points at in a picture, put it on another), and the single
+steps those are made of: `go_to`, `move`, `jaws`, and the felt primitives `lower`, `pinch`, `lift` and `release`, `check` and `choose` (questions to the decision model about the picture), `look` and `done`. It
+knows the arm's body from `brain/arm-manual.md` and loads know-how for a kind of task from `skills/`. Nothing about the
+desk is configured: it places things by looking. When it stops, `brain/judge.ts` compares pictures of the desk before
+and after with the command; that verdict, not the planner's own, is the run's result (a line in `runs/bench.jsonl`). Runs are recorded, so `valet ui` shows them.
 
 `valet app` serves the person's page at `http://127.0.0.1:8760` (the same server as `valet ui`, whose debug UI is at `/dev`). The live wrist
 camera fills it (the side camera in the corner; click to swap), and over the picture: who is acting in the running run

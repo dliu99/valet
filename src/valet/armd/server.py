@@ -23,12 +23,13 @@ ROUTES: dict[tuple[str, str], Callable[[Armd, dict], dict]] = {
     ("GET", "/state"): lambda app, body: app.state(),
     ("GET", "/poses"): lambda app, body: app.pose_book(),
     ("GET", "/fake/truth"): lambda app, body: app.fake_truth(),
-    ("POST", "/frames"): lambda app, body: app.frames(body.get("cams"), body.get("max_side")),
+    ("POST", "/frames"): lambda app, body: app.frames(body.get("cams"), body.get("max_side"), body.get("plumb"), body.get("grid")),
     ("POST", "/act"): lambda app, body: app.act(body.get("motion")),
     ("POST", "/hold"): lambda app, body: app.hold(),
     ("POST", "/teleop"): lambda app, body: app.teleop(body),
     ("POST", "/relax"): lambda app, body: app.relax(),
     ("POST", "/locate"): lambda app, body: app.locate(body),
+    ("POST", "/aim"): lambda app, body: app.aim(body),
     ("POST", "/fake/reset"): lambda app, body: app.fake_reset(body.get("box")),
 }
 LOGGED = {"/act", "/hold", "/relax", "/fake/reset"}

@@ -12,6 +12,7 @@
   },
   "scripts": {
     "valet": "node brain/cli.ts",
+    "dev": "sh scripts/dev.sh",
     "check": "tsc --noEmit"
   },
   "dependencies": {

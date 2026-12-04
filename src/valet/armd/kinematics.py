@@ -71,10 +71,12 @@ class TipPose:
 
 
 class Kinematics:
-    def __init__(self, urdf: Path = URDF_PATH, tool_m: float = 0.0):
+    def __init__(self, urdf: Path = URDF_PATH, tool_m: float = 0.0, tool_up_m: float = 0.0):
         """`tool_m`: how far past the fixed jaw's tip, along the jaws, the point that pose() and solve() place is (the
-        spoon tips when spoons are fitted)."""
+        spoon tips when spoons are fitted). `tool_up_m`: how far that point is off the jaws' line, toward the camera's
+        side (spoons taped on at an angle to the jaws)."""
         self.tool_m = tool_m
+        self.tool_up_m = tool_up_m
         self.chain = _chain_to(urdf, TIP_LINK)
         movable = [j.name for j in self.chain if j.axis is not None]
         if tuple(movable) != ARM:
@@ -102,7 +104,8 @@ class Kinematics:
         t = self.tip(q)
         fwd = self.forward(q[PAN])
         approach = t[:3, 2]
-        at = t[:3, 3] + self.tool_m * approach
+        # The gripper frame's y axis is the camera's side: up when the jaws are level at roll -90.
+        at = t[:3, 3] + self.tool_m * approach + self.tool_up_m * t[:3, 1]
         reach = float((at[:2] - self.pan_axis_xy) @ fwd)
         pitch = float(np.degrees(np.arctan2(-approach[2], approach[:2] @ fwd)))
         return TipPose(at.copy(), float(q[PAN]), reach, pitch, float(q[ROLL]))

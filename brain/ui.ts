@@ -80,6 +80,7 @@ export async function serveUI(opts: UIOptions): Promise<Server> {
 					const n = Number(x) || 0;
 					if (TELEOP_TIP.includes(k)) out[`${k}_m_s`] = Math.max(-TELEOP_MAX_CM_S, Math.min(TELEOP_MAX_CM_S, n)) / 100;
 					else if (TELEOP_TURN.includes(k)) out[`${k}_deg_s`] = n;
+					else if (k === "jaws") out.gripper_pct_s = Math.max(-TELEOP_MAX_PCT_S, Math.min(TELEOP_MAX_PCT_S, n));
 				}
 				return send(200, await live.arm.teleop(out));
 			}
@@ -130,6 +131,8 @@ type ArmCommand = { do: "hold" | "relax" | "open" | "close" | "park" } | { do: "
 /** Where Park takes the jaws: centred, pulled in and up, clear of anything on the desk. */
 const PARK: Motion = { kind: "to", pan_deg: 0, reach_m: 0.16, height_m: 0.14, pitch_deg: 50 };
 const TELEOP_MAX_CM_S = 20;
+/** The jaws' opening, in % of their travel a second. */
+const TELEOP_MAX_PCT_S = 60;
 const TELEOP_TIP = ["side", "reach", "height"];
 /** Tilt and roll of the jaws, and each joint by name: armd caps them at 90°/s. */
 const TELEOP_TURN = ["pitch", "roll", "shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll"];

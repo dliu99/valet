@@ -5,12 +5,12 @@ from dataclasses import asdict, dataclass, replace
 
 import numpy as np
 
-from .frames import UPRIGHT_VERIFIED_AT_ROLL_DEG
+from .frames import USUAL_ROLL_DEG
 from .guard import Clock
 from .kinematics import ARM, GRIPPER, MOTORS, Kinematics
 
 FAKE_LIMIT_DEG = {"shoulder_pan": 107.0, "shoulder_lift": 97.0, "elbow_flex": 93.8, "wrist_flex": 92.0, "wrist_roll": 157.0}
-START_JOINTS = (0.0, -27.2, -1.0, 88.2, UPRIGHT_VERIFIED_AT_ROLL_DEG, 60.0)
+START_JOINTS = (0.0, -27.2, -1.0, 88.2, USUAL_ROLL_DEG, 60.0)
 SERVO_SPEED_DPS = 360.0
 IDLE_AMPS = 0.1
 AMPS_PER_DEG_BEHIND = 0.02
@@ -45,7 +45,7 @@ DEFAULT_BOX = Box(x=0.279, y=0.0, z=0.025, w=0.04, d=0.04, h=0.05)
 
 
 def jaw_closing_axis_in_gripper(kin: Kinematics) -> np.ndarray:
-    rot = kin.tip(np.array([0.0, 0.0, 0.0, 60.0, UPRIGHT_VERIFIED_AT_ROLL_DEG, 0.0]))[:3, :3]
+    rot = kin.tip(np.array([0.0, 0.0, 0.0, 60.0, USUAL_ROLL_DEG, 0.0]))[:3, :3]
     left_at_zero_pan = np.array([-kin.forward(0.0)[1], kin.forward(0.0)[0], 0.0])
     axis = rot.T @ -left_at_zero_pan
     axis[2] = 0.0

@@ -7,6 +7,8 @@ cd "$(dirname "$0")/.." || exit 1
 PY="${VALET_PYTHON:-.venv/bin/python}"
 [ -x "$PY" ] || { echo "no Python at $PY: set VALET_PYTHON to one with valet's dependencies (or run uv sync)"; exit 1; }
 PORT="${PORT:-8760}"
+mkdir -p runs/live
+[ -f valet.toml ] || echo "warning: no valet.toml here: armd starts with defaults (no motion allowed, default port)"
 pkill -f "valet.armd serve" 2>/dev/null; sleep 1
 PYTHONPATH=src "$PY" -m valet.armd serve ${VALET_CONFIG:+--config "$VALET_CONFIG"} >> runs/armd.log 2>&1 &
 ARMD=$!

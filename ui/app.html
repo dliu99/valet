@@ -450,6 +450,7 @@ const DIRS = {
   "pan left": ["shoulder_pan", -1], "pan right": ["shoulder_pan", 1], "shoulder up": ["shoulder_lift", -1], "shoulder down": ["shoulder_lift", 1],
   "elbow up": ["elbow_flex", -1], "elbow down": ["elbow_flex", 1], "wrist up": ["wrist_flex", -1], "wrist down": ["wrist_flex", 1],
   "wrist roll left": ["wrist_roll", -1], "wrist roll right": ["wrist_roll", 1],
+  "jaws open": ["jaws", 1], "jaws close": ["jaws", -1],
 };
 const TIP_AXES = new Set(["side", "reach", "height"]);
 const TURN_PER_CM = 4;
@@ -458,11 +459,11 @@ let speed = SPEEDS.includes(Number(store.get("valet.jogspeed"))) ? Number(store.
 const JOG_KEYS = {
   ArrowLeft: "left", ArrowRight: "right", ArrowUp: "out", ArrowDown: "in", w: "up", s: "down",
   q: "tilt up", e: "tilt down", z: "roll left", x: "roll right",
+  o: "jaws open", c: "jaws close",
   1: "pan left", 2: "pan right", 3: "shoulder up", 4: "shoulder down", 5: "elbow up", 6: "elbow down", 7: "wrist up", 8: "wrist down", 9: "wrist roll left", 0: "wrist roll right",
 };
-/** One press of O or C moves the jaws this much of their travel; held, it repeats. Shift goes all the way. */
-const JAW_STEP_PCT = 3;
-const ONCE_KEYS = { o: [{ do: "jaws", by: JAW_STEP_PCT }, "jaws a step wider"], c: [{ do: "jaws", by: -JAW_STEP_PCT }, "jaws a step narrower"], h: [{ do: "hold" }, "torque on"], p: [{ do: "park" }, "park"] };
+/** O and C move the jaws while held, like the other keys (closing on something squeezes harder the longer C is held). Shift goes all the way at once. */
+const ONCE_KEYS = { h: [{ do: "hold" }, "torque on"], p: [{ do: "park" }, "park"] };
 const SHIFT_KEYS = { o: [{ do: "open" }, "open the jaws wide"], c: [{ do: "close" }, "close the jaws until they stop"] };
 let armBusy = false;
 const held = new Set();
@@ -531,7 +532,7 @@ const LEGEND = [
   ["Drive (K turns the keys on; hold, several at once)", [
     [["←", "→"], "left / right", "left|right"], [["↑", "↓"], "out / in", "out|in"], [["W", "S"], "up / down", "up|down"], [["Q", "E"], "tilt up / down", "tilt up|tilt down"],
     [["Z", "X"], "roll the jaws", "roll left|roll right"], [["[", "]"], "slower / faster"],
-    [["O", "C"], "jaws a step wider / narrower (hold to repeat)"], [["⇧O", "⇧C"], "open wide / close until they stop"], [["H"], "torque on (hold)"], [["P"], "park"],
+    [["O", "C"], "open / close the jaws (hold; on something, C squeezes harder the longer it is held)", "jaws open|jaws close"], [["⇧O", "⇧C"], "open wide / close until they stop"], [["H"], "torque on (hold)"], [["P"], "park"],
   ]],
   ["Joints", [
     [["1", "2"], "base pan", "pan left|pan right"], [["3", "4"], "shoulder", "shoulder up|shoulder down"], [["5", "6"], "elbow", "elbow up|elbow down"],
@@ -666,10 +667,10 @@ document.addEventListener("keydown", (e) => {
     if (!e.repeat) setSpeed(SPEEDS[Math.max(0, Math.min(SPEEDS.length - 1, SPEEDS.indexOf(speed) + (k === "]" ? 1 : -1)))]);
     return;
   }
-  const jog = JOG_KEYS[k], once = (e.shiftKey && SHIFT_KEYS[k]) || ONCE_KEYS[k];
+  const once = (e.shiftKey && SHIFT_KEYS[k]) || ONCE_KEYS[k], jog = once ? undefined : JOG_KEYS[k];
   if (!jog && !once) return;
   e.preventDefault();
-  if (e.repeat && once?.[0].do !== "jaws") return;
+  if (e.repeat && once) return;
   if (!keysOn) { toast("The keys are off: press K to drive the arm from the keyboard"); return; }
   if (jog) press(jog);
   else if (now?.run?.live) toast(`Run #${now.run.id} is driving the arm: stop it first (Space)`, true);

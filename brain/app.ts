@@ -279,12 +279,25 @@ function callText(c: { name: string; arguments: unknown }): string {
 	switch (c.name) {
 		case "check":
 			return `check “${str(a.question)}”`;
-		case "spoons":
-			return `spoons ${str(a.pct)}%`;
+		case "jaws":
+			return `jaws ${str(a.pct)}%`;
+		case "plan":
+			return `plan: ${(Array.isArray(a.steps) ? a.steps : []).map((s, i) => `${i + 1}. ${str(s)}`).join("  ")}`;
+		case "step":
+			return `step ${str(a.n)} ${str(a.state)}${a.note ? `: ${str(a.note)}` : ""}`;
+		case "mark":
+			return `mark “${str(a.name)}” at ${str(a.picture ?? "")} (${str(a.x)}, ${str(a.y)})`;
+		case "grab":
+			return `grab (${str(a.grip)}) ${a.mark ? `“${str(a.mark)}”` : `${str(a.picture ?? "")} (${str(a.x)}, ${str(a.y)})`}`;
+		case "set_down":
+			return `set down on ${a.mark ? `“${str(a.mark)}”` : `${str(a.picture ?? "")} (${str(a.x)}, ${str(a.y)})`}`;
+		case "go_to":
+			return `go to ${a.mark ? `“${str(a.mark)}”` : `${str(a.picture ?? "")} (${str(a.x)}, ${str(a.y)})`}${a.height_cm !== undefined ? `, ${str(a.height_cm)} cm up` : ""}${a.jaws_pct !== undefined ? `, jaws ${str(a.jaws_pct)}%` : ""}`;
+		case "pinch":
+			return `pinch ${str(a.squeeze)}${a.thin ? ", thin" : ""}`;
 		case "done":
 			return `done: ${str(a.summary)}`;
 		case "move":
-		case "move_to":
 			return `${c.name} ${Object.entries(a)
 				.map(([k, v]) => `${k.replace(/_(cm|deg)$/, "")} ${str(v)}`)
 				.join(", ")}`;

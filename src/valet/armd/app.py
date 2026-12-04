@@ -25,6 +25,7 @@ BOX_FIELDS = ("x", "y", "w", "d", "h")
 TELEOP_DEADMAN_S = 0.3
 TELEOP_MAX_M_S = 0.2
 TELEOP_MAX_DEG_S = 90.0
+TELEOP_MAX_PCT_S = 60.0
 
 
 def _clearance(table_z: float):
@@ -38,7 +39,7 @@ def _clearance(table_z: float):
 
 
 def _kinematics(settings: Settings) -> Kinematics:
-    return Kinematics(tool_m=settings.spoon_m)
+    return Kinematics(tool_m=settings.spoon_m, tool_up_m=settings.spoon_up_m)
 
 
 class Armd:
@@ -50,7 +51,7 @@ class Armd:
         self.guard = Guard(servos, clock)
         self.poses = PoseBook(poses_path)
         self.mover = Mover(self.guard, self.kin, self.poses, settings.speed_dps, settings.table_z, _clearance(settings.table_z))
-        self._locator = None
+        self._located = None
         self.cameras = cameras
         self.fake = fake
         self._motion = threading.Lock()
@@ -80,20 +81,38 @@ class Armd:
             "torque": self.guard.torque(),
         }
 
-    def locate(self, body: dict) -> dict:
-        try:
-            u, v, aspect = (float(body[k]) for k in ("u", "v", "aspect"))
-            height = float(body.get("height_m", 0.0))
-            joints = body.get("joints")
-            q = self.guard.read().q if joints is None else np.array([float(joints[m]) for m in MOTORS])
-        except (KeyError, TypeError, ValueError) as e:
-            raise ArmdError(400, "bad_request", "body is {u, v, aspect, height_m?, joints?}: u, v in 0..1 of the upright wrist "
-                            "image; joints ({motor: deg}, as /state gives them) place a recorded frame instead of the live one") from e
-        if self._locator is None:
+    def _locator(self):
+        if self._located is None:
             from .locate import Locator
 
-            self._locator = Locator(self.kin, self.settings.table_z)
-        return self._locator.locate(q, u, v, aspect, height)
+            self._located = Locator(self.kin, self.settings.table_z, fixed_tip_at=self.settings.fixed_tip_at, moving_tip_line=self.settings.moving_tip_at)
+        return self._located
+
+    def _picked(self, body: dict, height_key: str) -> tuple[float, float, float, float, np.ndarray, np.ndarray]:
+        """A spot picked in a wrist picture: u, v, aspect, its height above the desk, the joints the picture was taken
+        at, and the joints now."""
+        try:
+            u, v, aspect = (float(body[k]) for k in ("u", "v", "aspect"))
+            height = float(body.get(height_key, 0.0))
+            joints = body.get("joints")
+            now = self.guard.read().q
+            seen = now if joints is None else np.array([float(joints[m]) for m in MOTORS])
+        except (KeyError, TypeError, ValueError) as e:
+            raise ArmdError(400, "bad_request", f"body is {{u, v, aspect, {height_key}?, joints?}}: u, v in 0..1 of the wrist "
+                            "image; joints ({motor: deg}, as /state gives them) place a recorded frame instead of the live one") from e
+        return u, v, aspect, height, seen, now
+
+    def locate(self, body: dict) -> dict:
+        u, v, aspect, height, seen, _ = self._picked(body, "height_m")
+        return self._locator().locate(seen, u, v, aspect, height)
+
+    def aim(self, body: dict) -> dict:
+        u, v, aspect, top, seen, now = self._picked(body, "top_m")
+        out = self._locator().aim(seen, now, u, v, aspect, top, "middle" if body.get("under") == "middle" else "fixed jaw")
+        width = body.get("width_m")
+        if out.get("hit") and isinstance(width, (int, float)) and not isinstance(width, bool) and width > 0:
+            out["opening"] = self._locator().opening_for(now, float(width))
+        return out
 
     def act(self, motion: object) -> dict:
         if not isinstance(motion, dict):
@@ -119,13 +138,13 @@ class Armd:
 
     def teleop(self, body: dict) -> dict:
         """Sets the arm's velocity for the next TELEOP_DEADMAN_S (the jaw tips' side, reach and height in m/s, their
-        pitch and roll in °/s, or any joint by name in °/s: see Mover.teleop), starting the
+        pitch and roll in °/s, any joint by name in °/s, the jaws' opening in %/s: see Mover.teleop), starting the
         teleop loop if it is not running. A page holding a key sends this every 100 ms; when the updates stop, the arm
         slows to a stop on its own. Refused while another motion runs."""
         if not self.settings.allow_motion:
             raise ArmdError(403, "motion_not_allowed", "allow_motion = false in valet.toml")
         want = {}
-        fields = [(a, f"{a}_m_s", TELEOP_MAX_M_S) for a in TELEOP_TIP_AXES] + [(a, f"{a}_deg_s", TELEOP_MAX_DEG_S) for a in (*TELEOP_TILT_AXES, *ARM)]
+        fields = [(a, f"{a}_m_s", TELEOP_MAX_M_S) for a in TELEOP_TIP_AXES] + [(a, f"{a}_deg_s", TELEOP_MAX_DEG_S) for a in (*TELEOP_TILT_AXES, *ARM)] + [("gripper", "gripper_pct_s", TELEOP_MAX_PCT_S)]
         for axis, key, most in fields:
             v = body.get(key, 0.0)
             if isinstance(v, bool) or not isinstance(v, (int, float)) or not np.isfinite(v):
@@ -167,12 +186,18 @@ class Armd:
         self.guard.relax("relaxed by request")
         return self.state()
 
-    def frames(self, cams: object, max_side: object = None) -> dict:
+    def frames(self, cams: object, max_side: object = None, plumb: object = None, grid: object = False) -> dict:
+        """`plumb`: draw on the wrist frame the line straight down from each jaw tip to the desk (locate.Locator.plumb);
+        true, or {ring_cm} to ring where each tip passes that height (the top of the thing it is coming down on)."""
         if not isinstance(cams, list) or not all(isinstance(c, str) for c in cams):
             raise ArmdError(400, "bad_request", 'cams is a list of camera names, e.g. ["wrist", "side"]')
         if max_side is not None and (isinstance(max_side, bool) or not isinstance(max_side, int) or max_side < 16):
             raise ArmdError(400, "bad_request", "max_side is an integer of at least 16")
-        return fresh_frames(self.cameras, cams, max_side, float(self.guard.read().q[ROLL]))
+        ring_cm = plumb.get("ring_cm", 0.0) if isinstance(plumb, dict) else 0.0
+        if isinstance(ring_cm, bool) or not isinstance(ring_cm, (int, float)):
+            raise ArmdError(400, "bad_request", "plumb is true or {ring_cm: number}")
+        lines = self._locator().plumb(self.guard.read().q, float(ring_cm) / 100.0) if plumb else None
+        return fresh_frames(self.cameras, cams, max_side, plumb=lines, grid=grid is True)
 
     def pose_book(self) -> dict:
         return self.poses.as_json()

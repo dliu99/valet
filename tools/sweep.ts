@@ -54,7 +54,7 @@ if (a.reask) {
 			const file = row.frames[String(side)];
 			if (!file) continue;
 			const data_b64 = readFileSync(join(a.reask, file)).toString("base64");
-			show(row.at, side, await ask({ cam: "wrist", t_capture: 0, age_ms: 0, sha256: file, width: side, height: side, mime: "image/jpeg", data_b64, upright: true }));
+			show(row.at, side, await ask({ cam: "wrist", t_capture: 0, age_ms: 0, sha256: file, width: side, height: side, mime: "image/jpeg", data_b64 }));
 		}
 	process.exit(0);
 }

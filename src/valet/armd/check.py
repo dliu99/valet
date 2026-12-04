@@ -47,12 +47,10 @@ def state_matches_calibration(app: Armd) -> str:
     return "joints " + " ".join(f"{v:.1f}" for v in a.q) + f", grasp point ({tip[0]:.3f}, {tip[1]:.3f}, {tip[2]:.3f}) m"
 
 
-def cameras_fresh_and_upright(app: Armd) -> str:
+def cameras_fresh(app: Armd) -> str:
     got = app.frames(["wrist", "side"], CHECK_MAX_SIDE)
     if got["missing"]:
         raise CheckFailed("; ".join(f"{cam}: {why}" for cam, why in got["missing"].items()))
-    if not got["frames"]["wrist"]["upright"]:
-        raise CheckFailed(f"wrist roll {app.guard.read().q[ROLL]:.0f}° is not the roll at which upright was verified")
     return ", ".join(f"{cam} {f['age_ms']:.0f} ms old" for cam, f in got["frames"].items())
 
 
@@ -90,7 +88,7 @@ def nudge_each_joint(app: Armd) -> str:
 STEPS = [
     ("bus", bus_and_voltage),
     ("state", state_matches_calibration),
-    ("cameras", cameras_fresh_and_upright),
+    ("cameras", cameras_fresh),
     ("hold", hold_engages),
     ("nudge", nudge_each_joint),
 ]
